@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-status-logo-dark.webp" />
     <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-status-logo.webp" />
-    <img src="assets/branding/opl-status-logo.webp" alt="OPL Status Logo" width="120" decoding="async" />
+    <img src="assets/branding/opl-status-logo.webp" alt="OPL Status logo" width="132" decoding="async" />
   </picture>
 </p>
 
@@ -16,9 +16,9 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-status-overview-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-status-overview.svg" />
-    <img src="assets/branding/opl-status-overview.svg" alt="OPL Status Three-Axis Decoupled Architecture Overview" width="100%" decoding="async" loading="lazy" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-status-overview-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-status-overview.webp" />
+    <img src="assets/branding/opl-status-overview.webp" alt="OPL Status Three-Axis Decoupled Architecture Overview" width="100%" decoding="async" loading="lazy" />
   </picture>
 </p>
 

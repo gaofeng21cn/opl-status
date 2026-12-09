@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-status-logo-dark.webp" />
     <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-status-logo.webp" />
-    <img src="assets/branding/opl-status-logo.webp" alt="OPL Status Logo" width="120" decoding="async" />
+    <img src="assets/branding/opl-status-logo.webp" alt="OPL Status 标志" width="132" decoding="async" />
   </picture>
 </p>
 
@@ -16,9 +16,9 @@ OPL Status 让个人实验室、独立开发者与中小团队在 **3 分钟内�
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-status-overview-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-status-overview.svg" />
-    <img src="assets/branding/opl-status-overview.svg" alt="OPL Status 三轴解耦与双云容灾架构总览" width="100%" decoding="async" loading="lazy" />
+    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/opl-status-overview-dark.webp" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/branding/opl-status-overview.webp" />
+    <img src="assets/branding/opl-status-overview.webp" alt="OPL Status 三轴解耦与双云容灾架构总览" width="100%" decoding="async" loading="lazy" />
   </picture>
 </p>
 
