@@ -2,7 +2,7 @@ export type OplAppId =
   | "portal"
   | "cloud"
   | "gateway"
-  | "remote"
+  | "link"
   | "mailx"
   | "desk"
   | "netfleet"
@@ -32,10 +32,10 @@ export const OPL_SUITE_PRODUCTS: ReadonlyArray<OplSuiteProduct> = [
     svgPath: `<path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4"/><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/>`,
   },
   {
-    id: "remote",
-    name: "Remote",
+    id: "link",
+    name: "Link",
     desc: "远程驾驶舱",
-    subdomain: "remote",
+    subdomain: "link",
     svgPath: `<rect width="14" height="8" x="5" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 18h2"/><path d="M12 18h6"/>`,
   },
   {
