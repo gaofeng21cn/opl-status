@@ -1,18 +1,115 @@
 export type OplExplicitTheme = "light" | "dark";
+export type OplCookieTheme = OplExplicitTheme | "system";
 
 export const OPL_THEME_STORAGE_KEY = "opl-theme";
+export const OPL_THEME_COOKIE_KEY = "opl_theme";
 const LEGACY_THEME_KEYS = ["color-scheme", "opl-netfleet-cloud-theme"] as const;
 
+const SUITE_SUBDOMAINS = new Set([
+  "www",
+  "cloud",
+  "workspace",
+  "gateway",
+  "link",
+  "remote",
+  "mailx",
+  "desk",
+  "netfleet",
+  "status",
+]);
+
+export function resolveOplCookieDomain(hostname: string): string {
+  const host = (hostname || "").trim().toLowerCase();
+  if (
+    !host ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".github.io") ||
+    host.endsWith(".run.app") ||
+    host.endsWith(".workers.dev") ||
+    /^[0-9.]+$/.test(host) ||
+    host.includes(":")
+  ) {
+    return "";
+  }
+  const parts = host.split(".");
+  if (parts.length >= 3 && SUITE_SUBDOMAINS.has(parts[0]!)) {
+    return `.${parts.slice(1).join(".")}`;
+  }
+  if (parts.length === 2) {
+    return `.${host}`;
+  }
+  return "";
+}
+
+export function readOplThemeCookie(): OplCookieTheme | null {
+  if (typeof document === "undefined" || typeof document.cookie !== "string") {
+    return null;
+  }
+  const match = document.cookie.match(/(?:^|;\s*)opl_theme=(light|dark|system)(?:;|$)/);
+  return match ? (match[1] as OplCookieTheme) : null;
+}
+
+export function writeOplThemeCookie(value: OplCookieTheme): void {
+  if (typeof document === "undefined") return;
+  try {
+    const host = typeof location !== "undefined" ? location.hostname || "" : "";
+    const cookieDomain = resolveOplCookieDomain(host);
+    const isHttps = typeof location !== "undefined" && location.protocol === "https:";
+    const domainPart = cookieDomain ? `; Domain=${cookieDomain}` : "";
+    const securePart = cookieDomain || isHttps ? "; Secure" : "";
+    document.cookie = `${OPL_THEME_COOKIE_KEY}=${value}${domainPart}; Path=/; Max-Age=31536000; SameSite=Lax${securePart}`;
+  } catch {
+    // Ignore restricted cookie contexts.
+  }
+}
+
+export function persistOplThemeChoice(choice: OplExplicitTheme | null): void {
+  try {
+    if (choice === "light" || choice === "dark") {
+      localStorage.setItem(OPL_THEME_STORAGE_KEY, choice);
+      localStorage.removeItem("color-scheme");
+      writeOplThemeCookie(choice);
+    } else {
+      localStorage.removeItem(OPL_THEME_STORAGE_KEY);
+      localStorage.removeItem("color-scheme");
+      writeOplThemeCookie("system");
+    }
+  } catch {
+    writeOplThemeCookie(choice ?? "system");
+  }
+}
+
 export function readStoredOplTheme(): OplExplicitTheme | null {
+  const cookieTheme = readOplThemeCookie();
+  if (cookieTheme === "light" || cookieTheme === "dark") {
+    try {
+      localStorage.setItem(OPL_THEME_STORAGE_KEY, cookieTheme);
+    } catch {
+      // Ignore storage restrictions.
+    }
+    return cookieTheme;
+  }
+  if (cookieTheme === "system") {
+    try {
+      localStorage.removeItem(OPL_THEME_STORAGE_KEY);
+      localStorage.removeItem("color-scheme");
+    } catch {
+      // Ignore storage restrictions.
+    }
+    return null;
+  }
   try {
     const direct = localStorage.getItem(OPL_THEME_STORAGE_KEY);
     if (direct === "light" || direct === "dark") {
+      writeOplThemeCookie(direct);
       return direct;
     }
     for (const legacyKey of LEGACY_THEME_KEYS) {
       const legacy = localStorage.getItem(legacyKey);
       if (legacy === "light" || legacy === "dark") {
         localStorage.setItem(OPL_THEME_STORAGE_KEY, legacy);
+        writeOplThemeCookie(legacy);
         return legacy;
       }
     }
@@ -52,17 +149,11 @@ export function initOplThemeToggle(themeToggle: HTMLButtonElement | null): void 
       const renderedDark = resolveEffective(curStored) === "dark";
       const target: OplExplicitTheme = renderedDark ? "light" : "dark";
       const systemPrefers: OplExplicitTheme = media.matches ? "dark" : "light";
-      try {
-        if (target === systemPrefers) {
-          localStorage.removeItem(OPL_THEME_STORAGE_KEY);
-          localStorage.removeItem("color-scheme");
-          applyEffectiveTheme(null);
-        } else {
-          localStorage.setItem(OPL_THEME_STORAGE_KEY, target);
-          localStorage.removeItem("color-scheme");
-          applyEffectiveTheme(target);
-        }
-      } catch {
+      if (target === systemPrefers) {
+        persistOplThemeChoice(null);
+        applyEffectiveTheme(null);
+      } else {
+        persistOplThemeChoice(target);
         applyEffectiveTheme(target);
       }
     });

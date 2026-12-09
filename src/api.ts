@@ -140,6 +140,12 @@ export async function handleHttpRequest(request: Request, env: Env, ctx?: Execut
       headers: securityHeaders("application/javascript; charset=utf-8", assetCacheControl),
     });
   }
+  if (isGetOrHead && path === "/theme-boot.js") {
+    return new Response(method === "HEAD" ? null : EMBEDDED_ASSETS.themeBootJs, {
+      status: 200,
+      headers: securityHeaders("application/javascript; charset=utf-8", assetCacheControl),
+    });
+  }
   if (isGetOrHead && path === "/styles.css") {
     return new Response(method === "HEAD" ? null : EMBEDDED_ASSETS.stylesCss, {
       status: 200,
@@ -162,6 +168,30 @@ export async function handleHttpRequest(request: Request, env: Env, ctx?: Execut
     return new Response(method === "HEAD" ? null : bytes, {
       status: 200,
       headers: securityHeaders("image/webp", assetCacheControl),
+    });
+  }
+  if (isGetOrHead && path === "/apple-touch-icon.png") {
+    const raw = atob(EMBEDDED_ASSETS.appleTouchIconBase64);
+    const bytes = new Uint8Array(new ArrayBuffer(raw.length));
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    return new Response(method === "HEAD" ? null : bytes, {
+      status: 200,
+      headers: securityHeaders("image/png", assetCacheControl),
+    });
+  }
+  if (isGetOrHead && path === "/opl-og-card.png") {
+    const raw = atob(EMBEDDED_ASSETS.ogCardPngBase64);
+    const bytes = new Uint8Array(new ArrayBuffer(raw.length));
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    return new Response(method === "HEAD" ? null : bytes, {
+      status: 200,
+      headers: securityHeaders("image/png", assetCacheControl),
+    });
+  }
+  if (isGetOrHead && path === "/manifest.webmanifest") {
+    return new Response(method === "HEAD" ? null : EMBEDDED_ASSETS.manifestJson, {
+      status: 200,
+      headers: securityHeaders("application/manifest+json; charset=utf-8", "public, max-age=3600"),
     });
   }
 
