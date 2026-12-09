@@ -1,0 +1,639 @@
+import type { HealthState, HomeInfraView } from "../../src/types.ts";
+import {
+  bindTopologyCanvasInteractions,
+  renderBlueprintFrameHeader,
+  resetTopologyCanvasPan,
+} from "../shared/blueprint-topology.ts";
+import { badgeClassForState, esc, fmtLocalTime, infraStateLabel } from "../shared/format.ts";
+import {
+  buildHomeTopologyGraph,
+  buildMultiSiteTopologyGraph,
+  buildSingleSiteTopologyGraph,
+  countExpandableHomeAps,
+} from "./graph-builder.ts";
+import { combineWorstState } from "./layout.ts";
+import { renderBackupsSection, renderInspectorPanel, renderInventorySection, renderOpsSplitSection } from "./panels.ts";
+import { renderTopologySvg } from "./svg-renderer.ts";
+import { HOME_TOPOLOGY_CONFIG, resolveSiteDisplayName } from "./topology-config.ts";
+import type {
+  HomeInfraPageState,
+  HomeInfraRenderCallbacks,
+  InventoryDomainFilter,
+  TopoGraph,
+  TopoOrientation,
+} from "./types.ts";
+
+export {
+  buildHomeTopologyGraph,
+  buildMultiSiteTopologyGraph,
+  buildSingleSiteTopologyGraph,
+  countExpandableHomeAps,
+};
+export type {
+  HomeInfraPageState,
+  HomeInfraRenderCallbacks,
+  InventoryDomainFilter,
+  TopoEdge,
+  TopoGraph,
+  TopoLayoutPreference,
+  TopoMetric,
+  TopoNode,
+  TopoNodeKind,
+  TopoOrientation,
+  TopoZoom,
+} from "./types.ts";
+
+function bindTestAlertBtn(root: HTMLElement, callbacks: HomeInfraRenderCallbacks): void {
+  const btn = root.querySelector<HTMLButtonElement>("#test-home-infra-alert-btn");
+  btn?.addEventListener("click", async () => {
+    await callbacks.onTestAlert(btn);
+  });
+}
+
+const HOME_TAB_ORDER_STORAGE_KEY = "opl_status_home_tab_order_v1";
+
+export function applyTabOrder<T extends { id: string }>(tabs: T[], savedOrder: readonly string[]): T[] {
+  if (!savedOrder || savedOrder.length === 0) return tabs;
+  const byId = new Map(tabs.map((t) => [t.id, t]));
+  const ordered: T[] = [];
+  for (const id of savedOrder) {
+    const item = byId.get(id);
+    if (item) {
+      ordered.push(item);
+      byId.delete(id);
+    }
+  }
+  for (const t of tabs) {
+    if (byId.has(t.id)) ordered.push(t);
+  }
+  return ordered;
+}
+
+function persistTabOrder(order: string[]): void {
+  try {
+    if (order.length === 0) {
+      window.localStorage.removeItem(HOME_TAB_ORDER_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(HOME_TAB_ORDER_STORAGE_KEY, JSON.stringify(order));
+    }
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+function resolveEffectiveOrientation(state: HomeInfraPageState): TopoOrientation {
+  if (state.layoutMode === "vertical" || state.layoutMode === "horizontal") {
+    return state.layoutMode;
+  }
+  return state.activeTab === "multi-site" ? "horizontal" : "vertical";
+}
+
+export function renderHomeInfraPage(
+  root: HTMLElement,
+  data: { generatedAt: string; homeInfra: HomeInfraView },
+  state: HomeInfraPageState,
+  buildDateSeriesFn: (days: number, endIso: string) => string[],
+  callbacks: HomeInfraRenderCallbacks,
+): void {
+  const hi = data.homeInfra;
+  const snap = hi.snapshot;
+
+  const prevCanvas = root.querySelector<HTMLElement>("#topo-canvas-scroll");
+  const prevScroll =
+    prevCanvas && prevCanvas.dataset.tab === state.activeTab
+      ? { left: prevCanvas.scrollLeft, top: prevCanvas.scrollTop }
+      : null;
+
+  const overallBadge = `<span class="badge ${badgeClassForState(hi.overallState)}">${esc(infraStateLabel(hi.overallState))}</span>`;
+  const heartbeatBadge =
+    hi.staleMinutes === null
+      ? `<span class="badge badge-neutral">待采集器首次上报</span>`
+      : hi.isStale
+        ? `<span class="badge badge-bad">心跳失联 ${hi.staleMinutes.toFixed(0)} 分钟（阈值 ${hi.staleThresholdMinutes}m）</span>`
+        : `<span class="badge badge-ok">心跳 ${hi.staleMinutes.toFixed(1)} 分钟前</span>`;
+
+  const noticeHtml = state.notice
+    ? `<div class="notice-bar home-notice-bar" role="status">${esc(state.notice)}</div>`
+    : "";
+
+  const headerHtml = `
+    <section class="home-page-head">
+      <div class="home-page-title-block">
+        <div class="region-title-row">
+          <h1>多站点与私有基础设施</h1>
+          <span class="badge badge-neutral">仅 ${esc(hi.ownerEmail)} 可见</span>
+          ${overallBadge}
+        </div>
+        <p class="region-subtitle">家庭主网 · 实验室 · 医院驻点 多站点 UniFi 网络拓扑、双 PVE 宿主机与异机存储实时遥测</p>
+      </div>
+      <div class="home-page-actions">
+        ${heartbeatBadge}
+        <button type="button" id="test-home-infra-alert-btn" class="btn btn-sm">测试私人告警</button>
+      </div>
+    </section>
+  `;
+
+  if (!snap) {
+    root.innerHTML = `
+      ${headerHtml}
+      ${noticeHtml}
+      <section class="section-card">
+        <h2>等待采集器上报</h2>
+        <p class="home-empty-hint">已启用私有基础设施通道，等待 <code>R76S #2</code> 首次推送本地与多站点实测遥测。</p>
+      </section>
+    `;
+    bindTestAlertBtn(root, callbacks);
+    return;
+  }
+
+  const ownedSites = snap.sites.filter((s) => !s.managedFriend);
+  const ownedOnlineSites = ownedSites.filter((s) => s.connected).length;
+  const ownedOnlineDevs = ownedSites.reduce((acc, s) => acc + s.deviceOnline, 0);
+  const ownedTotalDevs = ownedSites.reduce((acc, s) => acc + s.deviceTotal, 0);
+  const nodesOk = snap.localNodes.filter((n) => n.ok).length;
+  const failingNode = snap.localNodes.find((n) => !n.ok);
+  const backupsOk = snap.backups.filter((b) => b.ok).length;
+  const latestBackup = snap.backups.find((b) => typeof b.ageHours === "number") ?? snap.backups[0];
+
+  const hasWanMbps =
+    typeof snap.wan?.downloadMbps === "number" &&
+    typeof snap.wan?.uploadMbps === "number" &&
+    (snap.wan.downloadMbps > 0 || snap.wan.uploadMbps > 0);
+  const wanValue = hasWanMbps
+    ? `${snap.wan!.downloadMbps!.toFixed(0)} / ${snap.wan!.uploadMbps!.toFixed(0)} Mbps`
+    : typeof snap.wan?.latencyMs === "number"
+      ? `${snap.wan.latencyMs.toFixed(1)} ms`
+      : "--";
+  const wanSub = hasWanMbps
+    ? `延迟 ${typeof snap.wan?.latencyMs === "number" ? `${snap.wan.latencyMs.toFixed(1)}ms` : "--"} · ${snap.wan?.clients ?? "--"} 台活跃终端`
+    : `活跃终端 ${snap.wan?.clients ?? "--"} 台 · ${snap.wan?.source ?? "UniFi SNMP"}`;
+
+  const metricRailHtml = `
+    <section class="home-metric-rail" aria-label="关键运行指标">
+      <div class="rail-cell">
+        <div class="rail-head">
+          <span>家庭主网 WAN 出口</span>
+          <span class="badge ${typeof snap.wan?.latencyMs === "number" ? "badge-ok" : "badge-neutral"}">${esc(snap.wan?.source ?? "WAN")}</span>
+        </div>
+        <div class="rail-val tabular">${esc(wanValue)}</div>
+        <div class="rail-sub">${esc(wanSub)}</div>
+      </div>
+      <div class="rail-cell">
+        <div class="rail-head">
+          <span>自有 UniFi 站点</span>
+          <span class="badge ${ownedOnlineSites === ownedSites.length ? "badge-ok" : "badge-warn"}">${ownedOnlineSites}/${ownedSites.length} 在线</span>
+        </div>
+        <div class="rail-val tabular">${ownedOnlineDevs} / ${ownedTotalDevs} 台设备</div>
+        <div class="rail-sub">家庭主网 · 实验室 · 医院驻点</div>
+      </div>
+      <div class="rail-cell">
+        <div class="rail-head">
+          <span>家庭核心算力与存储</span>
+          <span class="badge ${nodesOk === snap.localNodes.length ? "badge-ok" : "badge-bad"}">${nodesOk}/${snap.localNodes.length} 健康</span>
+        </div>
+        <div class="rail-val tabular">${nodesOk} / ${snap.localNodes.length} 节点</div>
+        <div class="rail-sub">
+          ${
+            failingNode
+              ? `<button type="button" class="btn-inline-link" data-jump-tab="home" data-jump-node="${esc(failingNode.id)}">定位异常：${esc(failingNode.name)} →</button>`
+              : `采集节点 ${esc(snap.collectorHost)} · ${fmtLocalTime(snap.collectedAt)}`
+          }
+        </div>
+      </div>
+      <div class="rail-cell">
+        <div class="rail-head">
+          <span>UNAS 异机冷热备份</span>
+          <span class="badge ${backupsOk === snap.backups.length ? "badge-ok" : "badge-warn"}">${backupsOk}/${snap.backups.length} 就绪</span>
+        </div>
+        <div class="rail-val tabular">${latestBackup && typeof latestBackup.ageHours === "number" ? `${latestBackup.ageHours.toFixed(1)} 小时前` : `${backupsOk}/${snap.backups.length} 项`}</div>
+        <div class="rail-sub">${latestBackup ? esc(latestBackup.name) : "等待首轮快照"}</div>
+      </div>
+    </section>
+  `;
+
+  const homeSite = snap.sites.find((s) => !s.managedFriend && s.name.toLowerCase().includes("home"));
+  const otherSites = snap.sites.filter((s) => s !== homeSite);
+  const defaultTabs: Array<{ id: string; label: string; titleAttr: string; state: HealthState; friend?: boolean; count?: string }> = [
+    {
+      id: "home",
+      label: resolveSiteDisplayName(homeSite?.name ?? "Gaofeng-Home"),
+      titleAttr: homeSite?.name ?? "Gaofeng-Home",
+      state: homeSite ? (homeSite.connected ? homeSite.state : "outage") : hi.overallState,
+      count: homeSite ? `${homeSite.deviceOnline}/${homeSite.deviceTotal}` : undefined,
+    },
+    {
+      id: "multi-site",
+      label: "多站点全景",
+      titleAttr: "多站点全景",
+      state: combineWorstState(ownedSites.map((s) => (s.connected ? s.state : "outage"))),
+      count: `${ownedSites.length} 站`,
+    },
+    ...otherSites.map((s) => ({
+      id: `site:${s.id}`,
+      label: resolveSiteDisplayName(s.name),
+      titleAttr: s.name,
+      state: s.managedFriend ? ("unknown" as HealthState) : s.connected ? s.state : ("outage" as HealthState),
+      friend: Boolean(s.managedFriend),
+      count: `${s.deviceOnline}/${s.deviceTotal}`,
+    })),
+  ];
+
+  const tabs = applyTabOrder(defaultTabs, state.tabOrder);
+  const currentOrderedIds = tabs.map((t) => t.id);
+
+  if (!tabs.some((t) => t.id === state.activeTab)) {
+    state.activeTab = tabs[0]?.id ?? "home";
+  }
+
+  const effectiveOrientation = resolveEffectiveOrientation(state);
+  let graph: TopoGraph;
+  if (state.activeTab === "multi-site") {
+    graph = buildMultiSiteTopologyGraph(snap);
+  } else if (state.activeTab.startsWith("site:")) {
+    const targetId = state.activeTab.slice(5);
+    const targetSite = snap.sites.find((s) => s.id === targetId);
+    graph = targetSite
+      ? buildSingleSiteTopologyGraph(targetSite, { orientation: effectiveOrientation })
+      : buildHomeTopologyGraph(snap, {
+          expandedGroups: state.expandedGroups,
+          orientation: effectiveOrientation,
+        });
+  } else {
+    graph = buildHomeTopologyGraph(snap, {
+      expandedGroups: state.expandedGroups,
+      orientation: effectiveOrientation,
+    });
+  }
+
+  const validNodeIds = new Set(graph.nodes.map((n) => n.id));
+  if (!state.selectedNodeId || !validNodeIds.has(state.selectedNodeId)) {
+    const prevSelected = state.selectedNodeId;
+    if (prevSelected && state.expandedGroups.has(prevSelected)) {
+      const firstExpandedChild = graph.nodes.find((n) => n.expandGroupId === prevSelected);
+      state.selectedNodeId = firstExpandedChild?.id ?? graph.defaultSelectedId;
+    } else if (prevSelected && prevSelected.startsWith("ap:")) {
+      const fallbackGroup = graph.nodes.find((n) => n.expandGroupId);
+      state.selectedNodeId = fallbackGroup?.id ?? graph.defaultSelectedId;
+    } else {
+      state.selectedNodeId = graph.defaultSelectedId;
+    }
+  }
+  const effectiveSelectedId = state.inspectorOpen ? state.selectedNodeId : null;
+  const selectedNode = graph.nodes.find((n) => n.id === state.selectedNodeId);
+
+  const tabButtonsHtml = tabs
+    .map((t, idx) => {
+      const selected = t.id === state.activeTab;
+      const moveBtnsHtml = state.tabReorderMode
+        ? `
+          <button type="button" class="topo-tab-move-btn" data-move-tab="${esc(t.id)}" data-move-dir="-1" aria-label="左移 ${esc(t.label)}" ${idx === 0 ? "disabled" : ""}>←</button>
+          <button type="button" class="topo-tab-move-btn" data-move-tab="${esc(t.id)}" data-move-dir="1" aria-label="右移 ${esc(t.label)}" ${idx === tabs.length - 1 ? "disabled" : ""}>→</button>
+        `
+        : "";
+      return `
+        <div class="topo-tab-item" draggable="true" data-tab-item="${esc(t.id)}">
+          <button type="button" class="topo-tab" role="tab" data-topo-tab="${esc(t.id)}" title="${esc(t.titleAttr)}" aria-selected="${selected ? "true" : "false"}" tabindex="${selected ? "0" : "-1"}">
+            <span class="status-dot status-${esc(t.friend ? "unknown" : t.state)}"></span>
+            <span>${esc(t.label)}</span>
+            ${t.count ? `<span class="topo-tab-count tabular">${esc(t.count)}</span>` : ""}
+          </button>
+          ${moveBtnsHtml}
+        </div>`;
+    })
+    .join("");
+  const tabReorderControlsHtml = `
+    <button type="button" id="topo-tab-reorder-btn" class="btn btn-sm topo-tab-reorder-btn ${state.tabReorderMode ? "btn-toggle-active" : ""}" title="拖拽页签或点击箭头调整顺序">${state.tabReorderMode ? "完成" : "页签排序"}</button>
+    ${state.tabReorderMode && state.tabOrder.length > 0 ? `<button type="button" id="topo-tab-order-reset" class="btn btn-sm topo-tab-reorder-btn">恢复默认</button>` : ""}
+  `;
+
+  const apGroup2703Id = HOME_TOPOLOGY_CONFIG.apGroups.wired2703.id;
+  const apGroup2603Id = HOME_TOPOLOGY_CONFIG.apGroups.wired2603.id;
+  const allApsExpanded = state.expandedGroups.has(apGroup2703Id) && state.expandedGroups.has(apGroup2603Id);
+  const expandableApCount = state.activeTab === "home" ? countExpandableHomeAps(snap) : 0;
+  const expandApsBtnHtml =
+    expandableApCount > 0
+      ? `<button type="button" id="toggle-expand-aps-btn" class="btn btn-sm ${allApsExpanded || state.expandedGroups.size > 0 ? "btn-toggle-active" : ""}" aria-pressed="${allApsExpanded ? "true" : "false"}">${allApsExpanded ? "折叠全部 AP" : `展开全部 AP (${expandableApCount})`}</button>`
+      : "";
+
+  const orientationToggleHtml =
+    state.activeTab !== "multi-site"
+      ? `<button type="button" id="topo-orientation-btn" class="btn btn-sm ${effectiveOrientation === "vertical" ? "btn-toggle-active" : ""}" title="切换纵向分层与横向全景布局">${effectiveOrientation === "vertical" ? "纵向分层" : "横向全景"}</button>`
+      : "";
+
+  const inspectorToggleBtnHtml = `<button type="button" id="topo-inspector-toggle-btn" class="btn btn-sm ${state.inspectorOpen ? "btn-toggle-active" : ""}" aria-expanded="${state.inspectorOpen ? "true" : "false"}">${state.inspectorOpen ? "收起详情" : "节点详情"}</button>`;
+  const fullscreenBtnHtml = `<button type="button" id="topo-fullscreen-btn" class="btn btn-sm ${state.fullscreen ? "btn-toggle-active" : ""}" aria-pressed="${state.fullscreen ? "true" : "false"}">${state.fullscreen ? "退出全屏" : "全屏视图"}</button>`;
+
+  const frameTitle = graph.frameTitle ?? `SYSTEM TOPOLOGY · ${graph.title}`;
+  const workspaceClasses = [
+    "section-card",
+    "topo-workspace",
+    "blueprint-frame",
+    "is-drawer-layout",
+    state.inspectorOpen ? "has-drawer-open" : "",
+    state.fullscreen ? "is-fullscreen" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const topologySectionHtml = `
+    <section class="${workspaceClasses}" aria-label="UniFi 网络与设备拓扑图">
+      ${renderBlueprintFrameHeader(frameTitle, fullscreenBtnHtml)}
+      <div class="topo-toolbar">
+        <div class="topo-tablist-wrap">
+          <div class="topo-tablist" role="tablist" aria-label="站点拓扑视图">${tabButtonsHtml}</div>
+          ${tabReorderControlsHtml}
+        </div>
+        <div class="topo-controls-right">
+          ${orientationToggleHtml}
+          ${expandApsBtnHtml}
+          <div class="topo-zoom-group" role="group" aria-label="画布缩放控制">
+            <button type="button" class="btn btn-sm ${state.zoom === "fit" ? "btn-toggle-active" : ""}" id="topo-zoom-fit" title="适配当前容器宽度（保留字体可读下限）">适配画布</button>
+            <button type="button" class="btn btn-sm" id="topo-zoom-out" aria-label="缩小拓扑">−</button>
+            <button type="button" class="btn btn-sm tabular" id="topo-zoom-reset" title="100% 原始清晰尺寸">${state.zoom === "fit" ? "1:1" : `${Math.round(state.zoom * 100)}%`}</button>
+            <button type="button" class="btn btn-sm" id="topo-zoom-in" aria-label="放大拓扑">+</button>
+          </div>
+          ${inspectorToggleBtnHtml}
+        </div>
+      </div>
+
+      <div class="topo-split">
+        <div class="topo-canvas-pane">
+          <div class="topo-canvas-bar">
+            <div>
+              <strong>${esc(graph.title)}</strong>
+              <span class="topo-canvas-sub">${esc(graph.subtitle)}</span>
+            </div>
+            <div class="topo-legend" aria-hidden="true">
+              <span class="legend-item"><i class="legend-line"></i>实线 有线/主链</span>
+              <span class="legend-item"><i class="legend-line legend-line-dash"></i>虚线 Mesh/备线</span>
+            </div>
+          </div>
+          <div class="topo-canvas-scroll" id="topo-canvas-scroll" data-tab="${esc(state.activeTab)}" tabindex="0">
+            ${renderTopologySvg(graph, effectiveSelectedId, state.zoom)}
+          </div>
+        </div>
+        ${state.inspectorOpen ? renderInspectorPanel(selectedNode, graph, { showCloseBtn: true, drawerMode: true }) : ""}
+      </div>
+
+      <div class="blueprint-caption">
+        <span>${esc(graph.caption ?? graph.subtitle)}</span>
+        <span class="mono">点击节点打开详情抽屉 · 拖拽平移 · Ctrl/⌘+滚轮缩放</span>
+      </div>
+    </section>
+  `;
+
+  root.innerHTML = [
+    headerHtml,
+    noticeHtml,
+    metricRailHtml,
+    topologySectionHtml,
+    renderInventorySection(snap, state),
+    renderBackupsSection(snap),
+    renderOpsSplitSection(hi, snap, data.generatedAt, buildDateSeriesFn),
+  ].join("");
+
+  if (prevScroll) {
+    const nextCanvas = document.getElementById("topo-canvas-scroll");
+    if (nextCanvas) {
+      nextCanvas.scrollLeft = prevScroll.left;
+      nextCanvas.scrollTop = prevScroll.top;
+    }
+  }
+
+  bindTestAlertBtn(root, callbacks);
+
+  root.querySelectorAll<HTMLButtonElement>("[data-topo-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tabId = btn.dataset.topoTab!;
+      if (tabId !== state.activeTab) {
+        state.activeTab = tabId;
+        state.selectedNodeId = null;
+        resetTopologyCanvasPan("home-infra-canvas");
+        callbacks.onStateChange();
+      }
+    });
+
+    btn.addEventListener("keydown", (e) => {
+      const allTabs = [...root.querySelectorAll<HTMLButtonElement>("[data-topo-tab]")];
+      const idx = allTabs.indexOf(btn);
+      if (idx < 0) return;
+      let nextIdx = -1;
+      if (e.key === "ArrowRight") nextIdx = (idx + 1) % allTabs.length;
+      else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + allTabs.length) % allTabs.length;
+      else if (e.key === "Home") nextIdx = 0;
+      else if (e.key === "End") nextIdx = allTabs.length - 1;
+      if (nextIdx >= 0) {
+        e.preventDefault();
+        const nextBtn = allTabs[nextIdx]!;
+        state.activeTab = nextBtn.dataset.topoTab!;
+        state.selectedNodeId = null;
+        callbacks.onStateChange();
+        const refocused = root.querySelector<HTMLButtonElement>(`[data-topo-tab="${CSS.escape(state.activeTab)}"]`);
+        refocused?.focus();
+      }
+    });
+  });
+
+  document.getElementById("topo-tab-reorder-btn")?.addEventListener("click", () => {
+    state.tabReorderMode = !state.tabReorderMode;
+    callbacks.onStateChange();
+  });
+
+  document.getElementById("topo-tab-order-reset")?.addEventListener("click", () => {
+    state.tabOrder = [];
+    persistTabOrder([]);
+    callbacks.onStateChange();
+  });
+
+  const moveTabInOrder = (tabId: string, dir: number) => {
+    const order = [...currentOrderedIds];
+    const fromIdx = order.indexOf(tabId);
+    const toIdx = fromIdx + dir;
+    if (fromIdx < 0 || toIdx < 0 || toIdx >= order.length) return;
+    const [movedItem] = order.splice(fromIdx, 1);
+    order.splice(toIdx, 0, movedItem!);
+    state.tabOrder = order;
+    persistTabOrder(order);
+    callbacks.onStateChange();
+  };
+
+  root.querySelectorAll<HTMLButtonElement>("[data-move-tab]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const tabId = btn.dataset.moveTab;
+      const dir = Number(btn.dataset.moveDir);
+      if (tabId && (dir === -1 || dir === 1)) {
+        moveTabInOrder(tabId, dir);
+      }
+    });
+  });
+
+  let dragSrcTabId: string | null = null;
+  root.querySelectorAll<HTMLElement>("[data-tab-item]").forEach((itemEl) => {
+    itemEl.addEventListener("dragstart", (e) => {
+      dragSrcTabId = itemEl.dataset.tabItem ?? null;
+      itemEl.classList.add("is-dragging");
+      if (e.dataTransfer && dragSrcTabId) {
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", dragSrcTabId);
+      }
+    });
+    itemEl.addEventListener("dragover", (e) => {
+      if (!dragSrcTabId || dragSrcTabId === itemEl.dataset.tabItem) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      itemEl.classList.add("is-drag-over");
+    });
+    itemEl.addEventListener("dragleave", () => {
+      itemEl.classList.remove("is-drag-over");
+    });
+    itemEl.addEventListener("drop", (e) => {
+      e.preventDefault();
+      itemEl.classList.remove("is-drag-over");
+      const targetTabId = itemEl.dataset.tabItem;
+      const srcId = dragSrcTabId || e.dataTransfer?.getData("text/plain") || null;
+      if (!srcId || !targetTabId || srcId === targetTabId) return;
+      const order = [...currentOrderedIds];
+      const fromIdx = order.indexOf(srcId);
+      const toIdx = order.indexOf(targetTabId);
+      if (fromIdx < 0 || toIdx < 0) return;
+      const [movedItem] = order.splice(fromIdx, 1);
+      order.splice(toIdx, 0, movedItem!);
+      state.tabOrder = order;
+      persistTabOrder(order);
+      callbacks.onStateChange();
+    });
+    itemEl.addEventListener("dragend", () => {
+      dragSrcTabId = null;
+      root.querySelectorAll<HTMLElement>("[data-tab-item]").forEach((el) => {
+        el.classList.remove("is-dragging", "is-drag-over");
+      });
+    });
+  });
+
+  document.getElementById("topo-orientation-btn")?.addEventListener("click", () => {
+    state.layoutMode = effectiveOrientation === "vertical" ? "horizontal" : "vertical";
+    resetTopologyCanvasPan("home-infra-canvas");
+    callbacks.onStateChange();
+  });
+
+  document.getElementById("toggle-expand-aps-btn")?.addEventListener("click", () => {
+    if (allApsExpanded) {
+      state.expandedGroups.delete(apGroup2703Id);
+      state.expandedGroups.delete(apGroup2603Id);
+    } else {
+      state.expandedGroups.add(apGroup2703Id);
+      state.expandedGroups.add(apGroup2603Id);
+    }
+    callbacks.onStateChange();
+  });
+
+  document.getElementById("topo-inspector-toggle-btn")?.addEventListener("click", () => {
+    state.inspectorOpen = !state.inspectorOpen;
+    callbacks.onStateChange();
+  });
+
+  document.getElementById("topo-fullscreen-btn")?.addEventListener("click", () => {
+    state.fullscreen = !state.fullscreen;
+    callbacks.onStateChange();
+  });
+
+  root.querySelector<HTMLButtonElement>("[data-inspector-close]")?.addEventListener("click", () => {
+    state.inspectorOpen = false;
+    callbacks.onStateChange();
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-toggle-ap-group]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const gid = btn.dataset.toggleApGroup;
+      if (!gid) return;
+      if (state.expandedGroups.has(gid)) state.expandedGroups.delete(gid);
+      else state.expandedGroups.add(gid);
+      callbacks.onStateChange();
+    });
+  });
+
+  const adjustZoom = (delta: number) => {
+    const base = state.zoom === "fit" ? 1 : state.zoom;
+    state.zoom = Math.max(0.7, Math.min(1.6, Math.round((base + delta) * 100) / 100));
+    callbacks.onStateChange();
+  };
+
+  document.getElementById("topo-zoom-fit")?.addEventListener("click", () => {
+    state.zoom = "fit";
+    resetTopologyCanvasPan("home-infra-canvas");
+    callbacks.onStateChange();
+  });
+  document.getElementById("topo-zoom-out")?.addEventListener("click", () => adjustZoom(-0.15));
+  document.getElementById("topo-zoom-reset")?.addEventListener("click", () => {
+    state.zoom = 1;
+    resetTopologyCanvasPan("home-infra-canvas");
+    callbacks.onStateChange();
+  });
+  document.getElementById("topo-zoom-in")?.addEventListener("click", () => adjustZoom(0.15));
+
+  const focusNode = (nodeId: string) => {
+    state.selectedNodeId = nodeId;
+    state.inspectorOpen = true;
+    callbacks.onStateChange();
+    const refocus = root.querySelector<Element>(`[data-topo-node="${CSS.escape(nodeId)}"]`);
+    if (refocus instanceof SVGElement || refocus instanceof HTMLElement) {
+      refocus.focus({ preventScroll: true });
+    }
+  };
+
+  bindTopologyCanvasInteractions(document.getElementById("topo-canvas-scroll"), {
+    scopeKey: "home-infra-canvas",
+    selectedNodeId: effectiveSelectedId,
+    onSelectNode: focusNode,
+    onClearSelection: () => {
+      if (state.inspectorOpen) {
+        state.inspectorOpen = false;
+        callbacks.onStateChange();
+      }
+    },
+    onWheelZoom: adjustZoom,
+    onEscape: () => {
+      if (state.fullscreen) {
+        state.fullscreen = false;
+        callbacks.onStateChange();
+      } else if (state.inspectorOpen) {
+        state.inspectorOpen = false;
+        callbacks.onStateChange();
+      }
+    },
+  });
+
+  root.querySelectorAll<HTMLElement>("[data-jump-tab]").forEach((el) => {
+    const activate = () => {
+      const tab = el.dataset.jumpTab!;
+      const node = el.dataset.jumpNode ?? null;
+      state.activeTab = tab;
+      state.selectedNodeId = node;
+      state.inspectorOpen = true;
+      callbacks.onStateChange();
+      root.querySelector(".topo-workspace")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    };
+    el.addEventListener("click", activate);
+    if (el.tagName === "TR" || el.getAttribute("role") === "button") {
+      el.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          activate();
+        }
+      });
+    }
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-domain-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.domainFilter = btn.dataset.domainFilter as InventoryDomainFilter;
+      callbacks.onStateChange();
+    });
+  });
+
+  document.getElementById("toggle-friend-devices")?.addEventListener("change", (ev) => {
+    state.showFriendDevices = Boolean((ev.currentTarget as HTMLInputElement).checked);
+    callbacks.onStateChange();
+  });
+}

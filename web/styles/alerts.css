@@ -1,0 +1,229 @@
+.alerts-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.alerts-block {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+  background: var(--bg-page);
+}
+
+.alerts-block h3 {
+  margin: 0 0 10px;
+  font-size: 0.92rem;
+  font-weight: 620;
+}
+
+.alerts-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.check-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.83rem;
+  cursor: pointer;
+}
+
+.input-ctrl {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-size: 0.83rem;
+  min-width: 160px;
+}
+
+.input-wide {
+  width: 240px;
+}
+
+.input-full {
+  width: 100%;
+}
+
+.btn-sm {
+  padding: 3px 8px;
+  font-size: 0.75rem;
+}
+
+.notice-bar {
+  padding: 10px 14px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+  background: var(--bg-subtle);
+  font-size: 0.83rem;
+  margin-bottom: 14px;
+}
+
+.notice-bar-ok {
+  border-color: color-mix(in srgb, var(--ok) 40%, var(--border));
+  background: var(--ok-soft);
+  color: var(--ok-ink);
+}
+
+.notice-bar-warn {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+
+.suggested-email-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--ok) 35%, var(--border));
+  background: var(--ok-soft);
+  color: var(--ok-ink);
+  font-size: 0.8rem;
+}
+
+.opl-link-bind-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.bind-panel {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-card);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.bind-panel .mini-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+}
+
+.alerts-block > .mini-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
+}
+
+.mini-item.is-pending-removal {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--warn) 50%, var(--border));
+  background: var(--warn-soft);
+}
+
+.mini-item.is-staged-addition {
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+  background: var(--ok-soft);
+}
+
+.bind-panel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.84rem;
+}
+
+.qr-bind-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding-top: 6px;
+}
+
+.qr-svg-frame {
+  width: 176px;
+  height: 176px;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #ffffff;
+  flex-shrink: 0;
+}
+
+.qr-svg-frame svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.qr-bind-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.advanced-details {
+  margin-top: 10px;
+  border: 1px dashed var(--border);
+  border-radius: 9px;
+  padding: 8px 12px;
+  background: var(--bg-card);
+}
+
+.advanced-details summary {
+  cursor: pointer;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.alerts-form-footer {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+  margin-top: 4px;
+}
+
+.unsaved-save-bar {
+  position: sticky;
+  bottom: 14px;
+  z-index: 35;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 11px 16px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--warn) 48%, var(--border));
+  background: color-mix(in srgb, var(--bg-card) 92%, var(--warn-soft));
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+  font-size: 0.83rem;
+}
+
+.unsaved-save-bar[hidden] {
+  display: none;
+}
+
+.unsaved-save-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 580;
+}
+
+.unsaved-save-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}

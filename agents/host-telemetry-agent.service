@@ -1,0 +1,10 @@
+[Unit]
+Description=OPL Status Host Telemetry Push Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/default/opl-status-agent
+ExecStart=/bin/sh -c '/usr/bin/python3 /usr/local/bin/host-telemetry-agent.py | /usr/bin/curl -fsS -X POST -H "Authorization: Bearer ${STATUS_INGEST_TOKEN}" -H "Content-Type: application/json" --data-binary @- "${STATUS_INGEST_URL}"'
+TimeoutStartSec=20

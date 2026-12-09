@@ -1,0 +1,38 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "opl-status",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-12-06",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 0.2
+    }
+  },
+  "triggers": {
+    "crons": ["*/5 * * * *"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "opl-status-db",
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ],
+  "vars": {
+    "APP_ORIGIN": "https://status.example.com",
+    "ALERT_EMAIL_FROM": "alerts@example.com",
+    "OIDC_ISSUER": "https://auth.example.com",
+    "OIDC_CLIENT_ID": "status-web",
+    "GCP_PROJECT_ID": "",
+    "GCP_BILLING_ACCOUNT_ID": "",
+    "GCP_BACKUP_BUCKET": "",
+    "GCP_COMPUTE_ZONE": "us-west1-b",
+    "GITHUB_RUNNER_REPOS": "",
+    "TENCENT_MONTHLY_BUDGET_CNY": "1000",
+    "HOME_INFRA_OWNER_EMAIL": "owner@example.com"
+  }
+}

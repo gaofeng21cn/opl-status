@@ -1,0 +1,120 @@
+@media (max-width: 1040px) {
+  .topo-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .topo-canvas-pane {
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .topo-workspace.is-inspector-closed .topo-canvas-pane {
+    border-bottom: 0;
+  }
+  .home-metric-rail {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .rail-cell:nth-child(2) {
+    border-inline-end: 0;
+  }
+  .rail-cell:nth-child(1),
+  .rail-cell:nth-child(2) {
+    border-bottom: 1px solid var(--border);
+  }
+}
+
+@media (max-width: 959px) {
+  .topo-canvas-scroll {
+    max-height: 460px;
+  }
+  .topo-svg.topo-svg-fit {
+    width: 920px;
+    max-height: none;
+    min-width: 920px;
+  }
+  .topo-inspector-drawer {
+    position: static;
+    width: auto;
+    max-width: none;
+    border-inline-start: 0;
+    border-top: 1px solid var(--border);
+    box-shadow: none;
+  }
+  .home-ops-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (forced-colors: active) {
+  .nav-link[aria-current="page"] {
+    border-color: Highlight;
+  }
+  .topo-tab[aria-selected="true"]::after {
+    border-block-end-color: Highlight;
+  }
+  .topo-node.is-selected .topo-node-box {
+    stroke: Highlight;
+  }
+}
+
+@media (max-width: 680px) {
+  .page-shell {
+    padding: 14px 12px 44px;
+  }
+  .region-header,
+  .service-row,
+  .host-strip,
+  .subpack-section {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+  .home-metric-rail,
+  .collector-meters,
+  .kpi-grid,
+  .pack-grid,
+  .pack-grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .host-details-panel,
+  .region-card {
+    max-width: 100%;
+    min-width: 0;
+  }
+  .host-strip-actions {
+    margin-inline-start: 0;
+  }
+  .telemetry-group-sep {
+    display: none;
+  }
+  .metric-pill-value {
+    white-space: normal;
+  }
+  .rail-cell {
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .rail-cell:last-child {
+    border-bottom: 0;
+  }
+  .bars-wrap {
+    gap: 1px;
+  }
+  .bar-cell {
+    border-radius: 1.5px;
+  }
+  .field input.input-wide,
+  .input-wide {
+    width: 100%;
+  }
+  .service-desc {
+    padding-inline-start: 0;
+  }
+  .bars-legend-hint {
+    display: none;
+  }
+  .matrix-window-label {
+    display: none;
+  }
+  .unsaved-save-bar {
+    bottom: 8px;
+    padding: 10px 12px;
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "brand": {
+    "parentName": "Acme Lab",
+    "productName": "Status",
+    "defaultAlertFromAddress": "alerts@example.com",
+    "defaultAlertFromName": "Acme Status Alerts"
+  },
+  "services": [
+    {
+      "id": "core-api",
+      "name": "Acme Core API",
+      "publicName": "Core API",
+      "region": "core",
+      "tier": "p0",
+      "group": "core-apps",
+      "visibility": "public",
+      "kind": "http",
+      "endpoint": "api.example.com",
+      "url": "https://api.example.com/healthz",
+      "expectedStatuses": [200],
+      "description": "Primary REST & GraphQL API cluster",
+      "publicDescription": "Primary REST & GraphQL API"
+    }
+  ]
+}

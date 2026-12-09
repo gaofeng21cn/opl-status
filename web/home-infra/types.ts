@@ -1,0 +1,94 @@
+import type {
+  HealthState,
+  HomeInfraSiteDevice,
+  HomeInfraSiteSummary,
+} from "../../src/types.ts";
+import {
+  aggregateDeviceGroupState,
+  combineWorstState,
+  deviceStatusToHealth,
+  layoutTreeGraph,
+  nodeMetricsFromRecord,
+  type TopoColumn,
+  type TopoEdge,
+  type TopoGraph,
+  type TopoInspectorChild,
+  type TopoMetric,
+  type TopoNode,
+  type TopoNodeKind,
+  type TopoOrientation,
+  type TopoTier,
+  type TopoZoom,
+  type TreeNodeSpec,
+  unifiStatusZh,
+} from "../shared/blueprint-topology.ts";
+
+export type {
+  TopoColumn,
+  TopoEdge,
+  TopoGraph,
+  TopoInspectorChild,
+  TopoMetric,
+  TopoNode,
+  TopoNodeKind,
+  TopoOrientation,
+  TopoTier,
+  TopoZoom,
+  TreeNodeSpec,
+};
+
+export {
+  aggregateDeviceGroupState,
+  combineWorstState,
+  deviceStatusToHealth,
+  layoutTreeGraph,
+  nodeMetricsFromRecord,
+  unifiStatusZh,
+};
+
+export type InventoryDomainFilter = "all" | "network" | "compute" | "storage" | "power";
+export type TopoLayoutPreference = "auto" | "vertical" | "horizontal";
+export type InventoryEntityKind = "host" | "vm" | "lxc" | "physical";
+
+export interface HomeInfraPageState {
+  activeTab: string;
+  tabOrder: string[];
+  tabReorderMode: boolean;
+  selectedNodeId: string | null;
+  expandedGroups: Set<string>;
+  layoutMode: TopoLayoutPreference;
+  inspectorOpen: boolean;
+  fullscreen: boolean;
+  zoom: TopoZoom;
+  domainFilter: InventoryDomainFilter;
+  showFriendDevices: boolean;
+  notice: string;
+}
+
+export interface HomeInfraRenderCallbacks {
+  onStateChange: () => void;
+  onTestAlert: (btn: HTMLButtonElement) => Promise<void>;
+}
+
+export interface InventoryRow {
+  assetId?: string;
+  name: string;
+  modelOrRole: string;
+  domain: "network" | "compute" | "storage" | "power";
+  domains?: Array<"network" | "compute" | "storage" | "power">;
+  domainLabel: string;
+  entityKind: InventoryEntityKind;
+  parentAssetId?: string;
+  guestTag?: string;
+  childCount?: number;
+  siteLabel: string;
+  ip: string;
+  state: HealthState;
+  statusText: string;
+  summary: string;
+  targetTab: string;
+  targetNodeId: string;
+  managedFriend: boolean;
+}
+
+export type HomeInfraTypesKeep = HomeInfraSiteDevice | HomeInfraSiteSummary;

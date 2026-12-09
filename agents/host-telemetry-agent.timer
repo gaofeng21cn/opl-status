@@ -1,0 +1,11 @@
+[Unit]
+Description=Run OPL Status Host Telemetry Push Agent every 5 minutes
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=5m
+AccuracySec=15s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

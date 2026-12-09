@@ -1,0 +1,31 @@
+{
+  "name": "opl-status",
+  "version": "0.1.0",
+  "description": "Decoupled single-runtime & dual-cloud active-passive service status, FinOps billing, and HPKE encrypted alerting platform.",
+  "private": false,
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "init": "node scripts/init.mjs",
+    "check:public": "node scripts/public-release-check.mjs",
+    "build": "node scripts/build-bundle.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/public-release-check.mjs && node scripts/build-bundle.mjs && vitest run",
+    "d1:migrate:local": "wrangler d1 migrations apply opl-status-db --local",
+    "d1:migrate:remote": "wrangler d1 migrations apply opl-status-db --remote",
+    "deploy": "node scripts/deploy.mjs",
+    "deploy:dry-run": "node scripts/deploy.mjs --dry-run",
+    "deploy:gcp": "node scripts/deploy-gcp.mjs"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261203.1",
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.8.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.171.0"
+  },
+  "dependencies": {
+    "uqr": "^0.1.3"
+  }
+}

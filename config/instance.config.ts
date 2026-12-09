@@ -1,0 +1,157 @@
+import endpointsJson from "./endpoints.json" with { type: "json" };
+import type { BillingBaselineItem, MonitoredHostSpec, RegionMeta, ServiceDefinition } from "../src/types.ts";
+
+/**
+ * Starter template for deploying your own Status & Ops platform.
+ * Edit `config/endpoints.json` (or run `npm run init`) for zero-TypeScript quickstart,
+ * or customize `REGIONS`, `MONITORED_HOSTS`, and `BILLING_BASELINE` below for multi-cloud ops.
+ */
+export const REGIONS: readonly RegionMeta[] = [
+  {
+    id: "core",
+    priority: 1,
+    name: "Core Production",
+    publicName: "Core Services",
+    tierLabel: "P0 Core",
+    publicTierLabel: "Core",
+    roleBadge: "Primary Production",
+    subtitle: "API Gateway, Identity & Primary Application Cluster",
+    publicSubtitle: "Authentication, Core API, and Web Application",
+    badgeTone: "ok",
+    sections: [{ group: "core-apps", layout: "service-list", compactRows: false }],
+  },
+  {
+    id: "edge",
+    priority: 2,
+    name: "Global Edge & Docs",
+    publicName: "Web & Docs",
+    tierLabel: "P1 Edge",
+    publicTierLabel: "Edge",
+    roleBadge: "Global CDN",
+    subtitle: "Cloudflare Edge Portal & Documentation",
+    publicSubtitle: "Public Website and Documentation",
+    badgeTone: "neutral",
+    sections: [{ group: "edge-sites", layout: "compact-toggle-list" }],
+  },
+];
+
+export const SERVICES: readonly ServiceDefinition[] =
+  endpointsJson.services as unknown as readonly ServiceDefinition[];
+
+export const PUBLIC_SERVICES = SERVICES.filter((s) => s.visibility === "public");
+export const SERVICE_MAP = new Map(SERVICES.map((s) => [s.id, s]));
+export const BILLING_BASELINE: readonly BillingBaselineItem[] = [];
+export const MONITORED_HOSTS: readonly MonitoredHostSpec[] = [];
+export const HOST_MAP = new Map(MONITORED_HOSTS.map((h) => [h.id, h]));
+
+export const TENCENT_STATIC_BASELINE = {
+  snapshotDate: "2026-01-01",
+  balanceCny: 0,
+  month: "2026-01",
+  monthSpendCny: 0,
+  monthlyBudgetCny: 1000,
+  note: "Optional cloud billing baseline.",
+};
+
+export function normalizeConfiguredHostId(rawHostId: string): string {
+  for (const h of MONITORED_HOSTS) {
+    if (h.id === rawHostId || h.legacyAliases?.includes(rawHostId)) return h.id;
+  }
+  return rawHostId;
+}
+
+export function computeConfiguredFixedMonthlyCny(
+  items: readonly BillingBaselineItem[] = BILLING_BASELINE,
+): number {
+  return items
+    .filter((i) => i.statusTag !== "refunded_recycling" && i.monthlyCnyEstimate > 0)
+    .reduce((acc, i) => acc + i.monthlyCnyEstimate, 0);
+}
+
+const brandParent = endpointsJson.brand?.parentName || "Acme Lab";
+const brandProduct = endpointsJson.brand?.productName || "Status";
+
+export const INSTANCE_CONFIG = {
+  brand: {
+    parentName: brandParent,
+    productName: brandProduct,
+    siteTitle: `${brandProduct} · ${brandParent}`,
+    adminDashboardTitle: `Operations · ${brandProduct} · ${brandParent}`,
+    homeInfraTitle: `Private Topology · ${brandProduct} · ${brandParent}`,
+    alertsTitle: `Alerts · ${brandProduct} · ${brandParent}`,
+    authProviderName: "OIDC SSO",
+    enableOplSwitcher: false,
+    defaultAlertFromAddress: endpointsJson.brand?.defaultAlertFromAddress || "alerts@example.com",
+    defaultAlertFromName: endpointsJson.brand?.defaultAlertFromName || `${brandParent} Status Alerts`,
+    probeUserAgentPrefix: "opl-status-probe/0.1",
+    footerEngine: {
+      publicText: "Automated availability probes every 5 minutes",
+      adminText: "High-availability monitoring engine · 5-minute probe interval",
+    },
+    matrixTitles: {
+      publicText: "Service Availability & Uptime History",
+      adminText: "Infrastructure & Host Status Matrix",
+    },
+    headlines: {
+      operational: {
+        publicTitle: "All Systems Operational",
+        publicSub: "Core APIs and web services are responding normally",
+        adminTitle: "All Core & Edge Services Operational",
+        adminSub: "All monitored endpoints and hosts are healthy",
+      },
+      degradedAuxOnly: {
+        publicTitleTemplate: "Core Systems Operational · {count} Auxiliary Service Degraded",
+        publicSub: "Core APIs remain healthy; affected auxiliary endpoints are highlighted below",
+        adminTitleTemplate: "P0 Core Healthy · {count} Auxiliary Endpoint Degraded",
+        adminSub: "Primary production is stable; check highlighted non-P0 services below",
+      },
+      degradedGeneral: {
+        title: "Partial Performance Degradation",
+        publicSub: "Review active incidents and highlighted services below",
+        adminSub: "Inspect pinned incidents and regional latency metrics below",
+      },
+      outage: {
+        publicTitle: "Core Service Disruption Detected",
+        publicSub: "Active incident details are pinned below while recovery probes continue",
+        adminTitle: "P0 Core Service Outage Detected",
+        adminSub: "Active incident domains are pinned below for immediate triage",
+      },
+      initializing: {
+        title: "Initializing Status Probes",
+        sub: "Availability bars will populate after the first 5-minute probe cycle",
+      },
+    },
+  },
+  regions: REGIONS,
+  services: SERVICES,
+  publicServices: PUBLIC_SERVICES,
+  hosts: MONITORED_HOSTS,
+  gcpSummaryStrip: {
+    region: "gcp" as const,
+    hostSnapshotId: "gcp-summary",
+    runnerSnapshotId: "github-runners",
+    title: "Cloud Project Summary",
+    defaultSpecTag: "default",
+    engineLabel: "Primary Engine",
+    engineValue: "Cloud Run",
+    backupLabel: "Offsite Backups",
+    spotLabel: "CI Compute",
+    runnerLabel: "CI Runners",
+  },
+  billing: {
+    baselineItems: BILLING_BASELINE,
+    tencentStaticBaseline: TENCENT_STATIC_BASELINE,
+    gcpGrant: {
+      monthlyGrantUsd: 0,
+      grantValidUntil: "2099-12-31",
+      defaultSpotSpec: "e2-medium",
+    },
+    shortLabelOverrides: [] as ReadonlyArray<{ readonly match: string; readonly label: string }>,
+  },
+  homeInfra: {
+    enabled: false,
+    defaultOwnerEmail: "owner@example.com",
+    staleThresholdMinutes: 15,
+    criticalNodeIds: [],
+  },
+} as const;

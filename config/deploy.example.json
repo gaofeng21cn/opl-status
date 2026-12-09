@@ -1,0 +1,30 @@
+{
+  "$schema": "./deploy.schema.json",
+  "architecture": "dual-cloud",
+  "appOrigin": "https://status.example.com",
+  "oidc": {
+    "issuer": "https://auth.example.com",
+    "clientId": "status-web",
+    "edgeHandlesAuth": true
+  },
+  "primary": {
+    "provider": "gcp-cloud-run",
+    "projectId": "your-gcp-project-id",
+    "region": "asia-east1",
+    "serviceName": "status-primary",
+    "artifactRepo": "status-repo",
+    "runtimeServiceAccount": "status-runtime@your-gcp-project-id.iam.gserviceaccount.com",
+    "stateGcsBucket": "your-status-state-bucket",
+    "stateGcsObject": "state/status.db",
+    "computeZone": "us-west1-b",
+    "backupBucket": "your-offsite-backups-bucket",
+    "billingAccountId": "000000-000000-000000"
+  },
+  "edge": {
+    "provider": "cloudflare-worker",
+    "accountId": "your-cloudflare-account-id",
+    "workerName": "status-edge",
+    "d1DatabaseName": "status-db",
+    "tokenFile": "~/.config/cloudflare/status.token"
+  }
+}

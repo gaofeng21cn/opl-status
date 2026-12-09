@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
+  <link rel="icon" type="image/webp" href="/opl-app-icon.webp" />
+  <script>
+    try {
+      var savedScheme = localStorage.getItem("opl-theme") || localStorage.getItem("color-scheme");
+      var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+      var effectiveTheme = savedScheme === "light" || savedScheme === "dark" ? savedScheme : (prefersDark ? "dark" : "light");
+      document.documentElement.dataset.theme = effectiveTheme;
+      if (savedScheme === "light" || savedScheme === "dark") {
+        document.querySelector('meta[name="color-scheme"]').content = savedScheme;
+      }
+    } catch (_) {}
+  </script>
+  <title>Status</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body class="is-wide-view">
+  <header class="topbar-wrap">
+    <div class="topbar">
+      <div class="opl-brand-anchor">
+        <div class="opl-switcher" data-opl-switcher data-current="status"></div>
+        <a class="opl-brand-lockup" id="brand-home-link" href="/">
+          <img alt="" class="opl-brand-icon opl-brand-icon--light" width="26" height="26" src="/opl-app-icon.webp" />
+          <img alt="" class="opl-brand-icon opl-brand-icon--dark" width="26" height="26" src="/opl-app-icon-dark.webp" />
+          <span class="opl-brand-wordmark">
+            <span class="opl-brand-parent">Status</span>
+            <span class="opl-brand-sep" aria-hidden="true">/</span>
+            <span class="opl-brand-product">Console</span>
+          </span>
+        </a>
+      </div>
+
+      <nav id="topbar-nav" class="topbar-nav" aria-label="Views" hidden></nav>
+
+      <div class="topbar-controls">
+        <button type="button" id="lang-toggle" class="btn btn-ghost btn-sm" aria-label="Switch language" title="切换中英文 / Switch Language">EN</button>
+        <button type="button" id="theme-toggle" class="opl-theme-btn" aria-label="Toggle theme" title="切换浅色 / 深色外观">
+          <svg class="opl-theme-icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+          </svg>
+          <svg class="opl-theme-icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+          </svg>
+        </button>
+
+        <div id="auth-controls" class="auth-controls"></div>
+      </div>
+    </div>
+  </header>
+
+  <div class="page-shell page-shell-wide">
+    <main id="app-root" class="main-content" aria-live="polite">
+      <section class="banner skeleton-banner" aria-label="System Status">
+        <div class="banner-left">
+          <span class="status-dot-wrap"><span class="status-dot status-unknown"></span></span>
+          <div>
+            <h1>Syncing service status…</h1>
+            <p class="banner-sub">Real-time availability probes &amp; uptime history</p>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="footer-left">
+        <span class="footer-pulse-dot" id="footer-pulse-dot" aria-hidden="true"></span>
+        <span id="footer-engine">Automated availability probes every 5 minutes</span>
+      </div>
+      <div class="footer-right">
+        <span id="last-updated-footer">Syncing…</span>
+        <span id="footer-auth-slot"></span>
+      </div>
+    </footer>
+  </div>
+
+  <div id="bar-tooltip" class="bar-tooltip" role="tooltip" hidden></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
