@@ -68,6 +68,7 @@ npm run deploy
 
 ## 可选进阶能力
 
+- **多租户加密私有空间（Private Spaces，零安装网页直配 + 单文件内网探针）**：每位通过 OIDC 登录的用户均拥有与身份 `sub` 强绑定、`HKDF + AES-256-GCM` 独立密文隔离的专属拓扑与资产空间。既可直接在网页表单填写私有 HTTP/HTTPS 服务由云端每 5 分钟自动巡检（免部署脚本），也可使用内置零依赖单文件探针 `agents/private-probe.py`（支持 macOS、Linux 普通账号免 `sudo` 及 PVE/NAS）上报内网工作站、NAS、备份与 UniFi 多站点。详见 [多租户私有空间配置指南](docs/private-spaces.md)。
 - **Linux 宿主机轻量遥测（零第三方依赖）**：仓库提供纯 Python 3 标准库采集脚本 `agents/host-telemetry-agent.py` 及配套 `agents/host-telemetry-agent.service` / `.timer` 模板，通过环境变量配置 `STATUS_INGEST_URL`、`STATUS_INGEST_TOKEN`、`STATUS_HOST_ID` 与 `STATUS_HOST_REGION`，即可每 5 分钟向 `/api/ingest/host` 上报系统负载、可用内存、磁盘余量与网卡实时吞吐。
 - **双云主备自动容灾（Cloud Run + Cloudflare Edge）**：将 `config/deploy.config.json` 中的 `"architecture"` 切换为 `"dual-cloud"` 并使用内置 `Dockerfile`（`npm run deploy:gcp`）部署 Cloud Run 主站后，在 Cloudflare Worker 配置 `PRIMARY_ORIGIN` 与 `PRIMARY_PROXY_SECRET`。边缘节点会自动反向代理主站、经 `/internal/edge-capability` 安全桥接边缘发信/APNs/账单能力，并在主站升级或异常时毫秒级切换至热备 D1。详见 [架构设计蓝图](docs/architecture.md)。
 

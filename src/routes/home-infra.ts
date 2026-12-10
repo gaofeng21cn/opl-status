@@ -128,12 +128,13 @@ export async function buildHomeInfraView(
     ? await resolveTenantTargetForSession(env, session, nowIso)
     : await resolveFallbackSingleTenant(env, nowIso);
 
-  const [rawSnap, historyRaw, deadmanRaw, savedTopology, tenantSpace] = await Promise.all([
+  const [rawSnap, historyRaw, deadmanRaw, savedTopology, tenantSpace, cloudTargets] = await Promise.all([
     getTenantVaultEntry<HomeInfraStoredSnapshot>(env, target.tenantSub, VAULT_SNAPSHOT_KEY, nowIso),
     getTenantVaultEntry<HomeInfraHistoryDay[]>(env, target.tenantSub, VAULT_HISTORY_KEY, nowIso),
     getTenantVaultEntry<HomeInfraDeadmanState>(env, target.tenantSub, VAULT_DEADMAN_KEY, nowIso),
     getTenantVaultEntry<PrivateTopologyOverride>(env, target.tenantSub, VAULT_TOPOLOGY_KEY, nowIso),
     buildTenantSpaceView(env, { sub: target.tenantSub, email: target.tenantEmail }, nowIso),
+    getTenantVaultEntry<HomeInfraView["cloudTargets"]>(env, target.tenantSub, "home_infra:cloud_targets", nowIso),
   ]);
 
   const snapshot: HomeInfraStoredSnapshot | null = rawSnap
@@ -171,6 +172,7 @@ export async function buildHomeInfraView(
     history,
     deadman,
     tenantSpace,
+    cloudTargets: cloudTargets ?? null,
   };
 }
 

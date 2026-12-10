@@ -169,6 +169,19 @@ async function mirrorTenantMutationToStandbyD1(
     return;
   }
 
+  if (method === "POST" && path === "/api/tenant/demo-snapshot") {
+    const space = await ensureTenantSpace(env, { tenantSub: session.sub, tenantEmail: session.email }, nowIso);
+    const { buildDemoHomeInfraPayload } = await import("./routes/tenant.ts");
+    await persistTenantHomeInfraSnapshot(
+      env,
+      { tenantSub: session.sub, tenantEmail: session.email, space },
+      buildDemoHomeInfraPayload(session.email, nowIso),
+      nowMs,
+      { skipAlertDispatch: true },
+    );
+    return;
+  }
+
   if (!reqBodyBytes || reqBodyBytes.byteLength === 0) return;
   const rawJson = JSON.parse(new TextDecoder().decode(reqBodyBytes)) as Record<string, unknown>;
 
@@ -204,6 +217,20 @@ async function mirrorTenantMutationToStandbyD1(
         nowMs,
       );
     }
+  } else if (method === "PUT" && path === "/api/tenant/cloud-targets") {
+    const targets = Array.isArray(rawJson.targets) ? rawJson.targets.slice(0, 12) : [];
+    await setTenantVaultEntry(
+      env,
+      session.sub,
+      "home_infra:cloud_targets",
+      {
+        siteName: typeof rawJson.siteName === "string" ? rawJson.siteName.slice(0, 48) : "我的私有服务空间",
+        targets,
+        updatedAt: nowIso,
+      },
+      365 * 86_400,
+      nowMs,
+    );
   }
 }
 

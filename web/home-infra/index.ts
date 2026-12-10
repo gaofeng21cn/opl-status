@@ -69,15 +69,61 @@ function bindCommonTenantActions(
   createBtn?.addEventListener("click", async () => {
     if (!callbacks.onCreateToken) return;
     const input = root.querySelector<HTMLInputElement>("#new-tenant-token-label");
-    const label = input?.value?.trim() || "private-collector";
+    const label = input?.value?.trim() || "private-probe";
     createBtn.disabled = true;
-    createBtn.textContent = "签发中…";
+    createBtn.textContent = "生成中…";
     try {
       await callbacks.onCreateToken(label, ["home_infra", "autocast"]);
     } finally {
       createBtn.disabled = false;
-      createBtn.textContent = "签发上报 Token";
+      createBtn.textContent = "生成令牌与安装命令";
     }
+  });
+
+  const demoBtn = root.querySelector<HTMLButtonElement>("#load-demo-snapshot-btn");
+  demoBtn?.addEventListener("click", async () => {
+    if (!callbacks.onLoadDemoSnapshot) return;
+    demoBtn.disabled = true;
+    demoBtn.textContent = "生成预览中…";
+    try {
+      await callbacks.onLoadDemoSnapshot();
+    } finally {
+      demoBtn.disabled = false;
+      demoBtn.textContent = "一键预览示例拓扑";
+    }
+  });
+
+  const saveCloudBtn = root.querySelector<HTMLButtonElement>("#save-cloud-targets-btn");
+  saveCloudBtn?.addEventListener("click", async () => {
+    if (!callbacks.onSaveCloudTargets) return;
+    const siteInput = root.querySelector<HTMLInputElement>("#cloud-targets-site-name");
+    const listArea = root.querySelector<HTMLTextAreaElement>("#cloud-targets-textarea");
+    saveCloudBtn.disabled = true;
+    saveCloudBtn.textContent = "保存并探测中…";
+    try {
+      await callbacks.onSaveCloudTargets(siteInput?.value?.trim() ?? "", listArea?.value ?? "");
+    } finally {
+      saveCloudBtn.disabled = false;
+      saveCloudBtn.textContent = "保存并立即探测";
+    }
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-copy-text]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const text = btn.dataset.copyText ?? "";
+      if (!text) return;
+      const origLabel = btn.textContent || "复制";
+      try {
+        await navigator.clipboard.writeText(text);
+        btn.textContent = "已复制 ✓";
+        setTimeout(() => {
+          btn.textContent = origLabel;
+        }, 1800);
+      } catch {
+        state.notice = "浏览器剪贴板受限，请直接选中命令文本复制。";
+        callbacks.onStateChange();
+      }
+    });
   });
 
   root.querySelectorAll<HTMLButtonElement>("[data-revoke-tenant-token]").forEach((btn) => {
@@ -177,7 +223,7 @@ export function renderHomeInfraPage(
       </div>
       <div class="home-page-actions">
         ${heartbeatBadge}
-        <button type="button" id="toggle-tenant-access-btn" class="btn btn-sm ${state.showTenantAccess ? "btn-toggle-active" : ""}">接入凭证 (${tokenCount})</button>
+        <button type="button" id="toggle-tenant-access-btn" class="btn btn-sm ${state.showTenantAccess || !snap ? "btn-toggle-active" : ""}">接入向导与凭证 (${tokenCount})</button>
         <button type="button" id="test-home-infra-alert-btn" class="btn btn-sm">测试私人告警</button>
       </div>
     </section>

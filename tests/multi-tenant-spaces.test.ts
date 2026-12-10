@@ -630,4 +630,55 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
     expect(statusJson.autoCast?.funnel.prototypeNotesCount).toBe(1);
     expect(statusJson.autoCast?.subheadline).not.toContain("立体剪纸");
   });
+
+  it("serves standalone private-probe.py, creates isolated demo snapshots, and validates cloud-targets URLs", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db);
+    const memberCookie = await issueSignedTestSessionCookie(env, {
+      sub: "77",
+      email: "member77@example.org",
+      name: "Member 77",
+      role: "member",
+    });
+
+    const probeUrl = [env.APP_ORIGIN, "agents", "private-probe.py"].join("/");
+    const demoUrl = [env.APP_ORIGIN, "api", "tenant", "demo-snapshot"].join("/");
+    const cloudTargetsUrl = [env.APP_ORIGIN, "api", "tenant", "cloud-targets"].join("/");
+
+    const probeResp = await handleHttpRequest(new Request(probeUrl), env);
+    expect(probeResp.status).toBe(200);
+    const probeText = await probeResp.text();
+    expect(probeText).toContain("def handle_install()");
+
+    const demoResp = await handleHttpRequest(
+      new Request(demoUrl, {
+        method: "POST",
+        headers: { Origin: env.APP_ORIGIN, Cookie: memberCookie },
+      }),
+      env,
+    );
+    expect(demoResp.status).toBe(200);
+    const demoJson = (await demoResp.json()) as {
+      ok: boolean;
+      homeInfra: { snapshot: { collectorHost: string; localNodes: Array<{ id: string }> } };
+    };
+    expect(demoJson.ok).toBe(true);
+    expect(demoJson.homeInfra.snapshot.collectorHost).toBe("member77-workstation");
+    expect(demoJson.homeInfra.snapshot.localNodes.length).toBe(3);
+
+    const invalidProtoResp = await handleHttpRequest(
+      new Request(cloudTargetsUrl, {
+        method: "PUT",
+        headers: { Origin: env.APP_ORIGIN, Cookie: memberCookie, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          siteName: "Protocol Validation",
+          targets: [{ name: "Unsupported Scheme", url: "ftp://files.example.org/pub" }],
+        }),
+      }),
+      env,
+    );
+    expect(invalidProtoResp.status).toBe(400);
+    const invalidJson = (await invalidProtoResp.json()) as { error: string };
+    expect(invalidJson.error).toBe("unsafe_or_private_url");
+  });
 });

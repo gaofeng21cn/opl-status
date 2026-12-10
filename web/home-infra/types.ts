@@ -72,6 +72,8 @@ export interface HomeInfraRenderCallbacks {
   onTestAlert: (btn: HTMLButtonElement) => Promise<void>;
   onCreateToken?: (label: string, scopes: string[]) => Promise<void>;
   onRevokeToken?: (tokenId: string) => Promise<void>;
+  onLoadDemoSnapshot?: () => Promise<void>;
+  onSaveCloudTargets?: (siteName: string, targetsText: string) => Promise<void>;
 }
 
 export interface InventoryRow {

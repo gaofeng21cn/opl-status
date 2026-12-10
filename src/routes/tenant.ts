@@ -4,13 +4,139 @@ import {
   createTenantIngestToken,
   ensureTenantSpace,
   getTenantVaultEntry,
+  resolveTenantTargetForSession,
   revokeTenantIngestToken,
   setTenantVaultEntry,
 } from "../tenant/vault.ts";
-import type { Env, PrivateTopologyOverride } from "../types.ts";
+import type { Env, HomeInfraPayload, PrivateTopologyOverride } from "../types.ts";
+import { buildHomeInfraView, persistTenantHomeInfraSnapshot } from "./home-infra.ts";
 import { jsonResponse, requireTenantSession } from "./http.ts";
 
 const TENANT_TOPOLOGY_TTL_SEC = 365 * 86_400;
+
+export function buildDemoHomeInfraPayload(tenantEmail: string, nowIso: string): HomeInfraPayload {
+  const shortOwner = (tenantEmail.split("@")[0] || "member").slice(0, 24);
+  return {
+    collectorHost: `${shortOwner}-workstation`,
+    collectedAt: nowIso,
+    wan: {
+      status: "online",
+      downloadMbps: null,
+      uploadMbps: null,
+      latencyMs: 9.4,
+      clients: 4,
+      source: "Demo Preview",
+    },
+    localNodes: [
+      {
+        id: "demo-lan-gw",
+        name: "局域网默认网关",
+        category: "gateway",
+        ip: "10.0.0.1",
+        ok: true,
+        state: "operational",
+        latencyMs: 0.8,
+        summary: "示例默认路由网关 · 0.8ms",
+        metrics: {
+          网关地址: "10.0.0.1",
+          上联延迟: "9.4ms",
+        },
+      },
+      {
+        id: "demo-workstation",
+        name: `${shortOwner} 主力工作站`,
+        category: "pve",
+        ip: "10.0.0.12",
+        ok: true,
+        state: "operational",
+        latencyMs: 0.1,
+        summary: "CPU 14.2% · 内存 31% · 磁盘 42%",
+        metrics: {
+          角色: "主采集节点（示例数据）",
+          CPU负载: "1.12 / 0.96 / 0.84",
+          内存: "19968 / 65536 MiB (31%)",
+          根磁盘: "42.0%",
+        },
+      },
+      {
+        id: "demo-nas",
+        name: "团队 / 个人 NAS 存储",
+        category: "nas",
+        ip: "10.0.0.10",
+        ok: true,
+        state: "operational",
+        latencyMs: 1.3,
+        summary: "TCP :5000 在线 · 1.3ms",
+        metrics: {
+          探测目标: "10.0.0.10:5000",
+          状态: "示例存储节点在线",
+        },
+      },
+    ],
+    sites: [
+      {
+        id: "primary-home",
+        name: `${shortOwner} 私有空间（示例预览）`,
+        model: "Auto-Discovered Topology",
+        connected: true,
+        state: "operational",
+        deviceTotal: 3,
+        deviceOnline: 3,
+        wanSummary: "示例预览 · 保存云端探活地址或启动内网探针后自动替换为真实数据",
+        coreDevices: [],
+        devices: [],
+      },
+    ],
+    backups: [
+      {
+        name: "每日增量备份归档（示例）",
+        ok: true,
+        ageHours: 3.5,
+        sizeBytes: 4_294_967_296,
+        latestFile: "archive-latest.tar.zst",
+        detail: "最近更新 3.5h 前（阈值 26h）",
+      },
+    ],
+    pveHosts: [
+      {
+        id: "demo-workstation",
+        nodeId: "demo-workstation",
+        hostName: `${shortOwner}-workstation`,
+        displayName: `${shortOwner} 主力工作站`,
+        roleLabel: "主采集节点",
+        ip: "10.0.0.12",
+        isCollector: true,
+        ok: true,
+        state: "operational",
+        load1: 1.12,
+        load5: 0.96,
+        load15: 0.84,
+        cpuPct: 14.2,
+        memTotalMib: 65536,
+        memAvailMib: 45568,
+        diskUsedPct: 42.0,
+        tempC: 46.5,
+        uptimeSec: 432_000,
+      },
+    ],
+  };
+}
+
+export async function handleCreateTenantDemoSnapshot(request: Request, env: Env): Promise<Response> {
+  const auth = await requireTenantSession(request, env, { sameOrigin: true });
+  if (!auth.ok) return auth.response;
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const target = await resolveTenantTargetForSession(env, auth.session, nowIso);
+  const demoPayload = buildDemoHomeInfraPayload(target.tenantEmail, nowIso);
+  await persistTenantHomeInfraSnapshot(env, target, demoPayload, nowMs, { skipAlertDispatch: true });
+  const homeInfra = await buildHomeInfraView(env, nowMs, auth.session);
+  return jsonResponse({
+    ok: true,
+    demo: true,
+    homeInfra,
+  });
+}
 
 export async function handleGetTenantSpace(request: Request, env: Env): Promise<Response> {
   const auth = await requireTenantSession(request, env);

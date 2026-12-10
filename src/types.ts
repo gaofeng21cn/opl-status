@@ -748,6 +748,18 @@ export interface HomeInfraDeadmanState {
   recentEvents: HomeInfraDeadmanEvent[];
 }
 
+export interface TenantCloudTargetItem {
+  name: string;
+  url: string;
+  category?: "service" | "gateway" | "router" | "nas" | "pve" | "power";
+}
+
+export interface TenantCloudTargetsConfig {
+  siteName: string;
+  targets: TenantCloudTargetItem[];
+  updatedAt: string;
+}
+
 export interface HomeInfraView {
   tenantSub?: string;
   ownerEmail: string;
@@ -759,6 +771,7 @@ export interface HomeInfraView {
   history: HomeInfraHistoryDay[];
   deadman: HomeInfraDeadmanState;
   tenantSpace?: TenantSpaceView;
+  cloudTargets?: TenantCloudTargetsConfig | null;
 }
 
 export type AutoCastStyleId = "papercut_theatre" | "paper_collage" | (string & {});

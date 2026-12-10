@@ -361,11 +361,61 @@ function renderHomeInfraDedicatedView(data: StatusResponse): void {
           renderHomeInfraDedicatedView(currentData);
         }
       },
+      onLoadDemoSnapshot: async () => {
+        const resp = await fetch("/api/tenant/demo-snapshot", { method: "POST" });
+        if (resp.ok) {
+          const res = (await resp.json()) as { homeInfra?: HomeInfraView };
+          if (currentData && res.homeInfra) {
+            currentData.homeInfra = res.homeInfra;
+          }
+          homeInfraState.showTenantAccess = true;
+          homeInfraState.notice = "已生成加密示例拓扑预览（仅你本人可见）；保存云端监控地址或接入内网探针后会自动覆盖。";
+        } else {
+          homeInfraState.notice = `生成示例拓扑失败 (HTTP ${resp.status})`;
+        }
+        if (currentData && currentView === "home-infra") {
+          renderHomeInfraDedicatedView(currentData);
+        }
+      },
+      onSaveCloudTargets: async (siteName, targetsText) => {
+        const targets = targetsText
+          .split(/\r?\n/)
+          .map((ln) => ln.trim())
+          .filter((ln) => ln && !ln.startsWith("#"))
+          .map((ln) => {
+            const eqIdx = ln.indexOf("=");
+            if (eqIdx > 0 && !ln.slice(0, eqIdx).includes("://")) {
+              return { name: ln.slice(0, eqIdx).trim(), url: ln.slice(eqIdx + 1).trim() };
+            }
+            return { url: ln };
+          });
+        const resp = await fetch("/api/tenant/cloud-targets", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ siteName, targets }),
+        });
+        if (resp.ok) {
+          const res = (await resp.json()) as { homeInfra?: HomeInfraView };
+          if (currentData && res.homeInfra) {
+            currentData.homeInfra = res.homeInfra;
+          }
+          homeInfraState.notice =
+            targets.length > 0
+              ? `已保存 ${targets.length} 项私有监控地址并完成首轮探活，云端将每 5 分钟自动加密巡检。`
+              : "已清空云端零探针监控列表。";
+        } else {
+          const err = (await resp.json().catch(() => null)) as { message?: string } | null;
+          homeInfraState.notice = err?.message || `保存失败 (HTTP ${resp.status})`;
+        }
+        if (currentData && currentView === "home-infra") {
+          renderHomeInfraDedicatedView(currentData);
+        }
+      },
       onTestAlert: async (btn) => {
         btn.disabled = true;
         btn.textContent = "发送中…";
         try {
-          const resp = await fetch("/api/admin/home-infra/test-alert", { method: "POST" });
+          const resp = await fetch("/api/tenant/home-infra/test-alert", { method: "POST" });
           if (resp.ok) {
             const res = (await resp.json()) as {
               result?: { status?: string; detail?: string };
@@ -436,7 +486,7 @@ function renderAutoCastDedicatedView(data: StatusResponse): void {
         btn.disabled = true;
         btn.textContent = "发送中…";
         try {
-          const resp = await fetch("/api/admin/autocast/test-alert", { method: "POST" });
+          const resp = await fetch("/api/tenant/autocast/test-alert", { method: "POST" });
           if (resp.ok) {
             const res = (await resp.json()) as {
               result?: { status?: string; detail?: string };

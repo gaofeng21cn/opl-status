@@ -48,11 +48,17 @@ export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageS
   const space = hi.tenantSpace;
   const tokens = space?.tokens ?? [];
   const origin = typeof window !== "undefined" ? window.location.origin : "https://status.example.com";
+  const probeDownloadHref = [origin, "agents", "private-probe.py"].join("/");
+  const savedSiteName = hi.cloudTargets?.siteName ?? "";
+  const savedTargetsLines = (hi.cloudTargets?.targets ?? []).map((t) => `${t.name} = ${t.url}`).join("\n");
 
   const newTokenBanner = state.newTokenPlaintext
     ? `
       <div class="notice-bar" style="margin-bottom:12px;border-color:var(--ok);background:color-mix(in srgb,var(--ok) 10%,var(--bg-card))">
-        <div style="font-weight:600;margin-bottom:4px">已签发新的私有空间上报令牌（明文仅展示一次，请立即复制保存）：</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
+          <span style="font-weight:600">已签发新的私有空间上报令牌（明文仅展示一次，请立即复制保存）：</span>
+          <button type="button" id="copy-raw-token-btn" class="btn btn-sm btn-primary" data-copy-text="${esc(state.newTokenPlaintext)}">一键复制 Token</button>
+        </div>
         <code class="mono" style="display:block;padding:8px 10px;border-radius:8px;background:var(--bg-subtle);user-select:all;word-break:break-all">${esc(state.newTokenPlaintext)}</code>
       </div>
     `
@@ -76,21 +82,49 @@ export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageS
           .join("")
       : `<div class="mini-item"><span style="color:var(--text-muted)">当前尚未签发自助上报令牌，点击下方按钮生成专属 <code>opls_</code> Bearer Token。</span></div>`;
 
+  const demoBtnHtml = !hi.snapshot
+    ? `<button type="button" id="load-demo-snapshot-btn" class="btn btn-sm" title="免配置在当前加密空间生成一份示例拓扑预览效果">一键预览示例拓扑</button>`
+    : "";
+
   return `
-    <section class="section-card" aria-label="私有空间加密与接入凭证" style="margin-bottom:16px">
-      <div class="subpack-header" style="padding:0;border:0;background:transparent;margin-bottom:10px">
+    <section class="section-card" aria-label="私有空间配置向导与接入凭证" style="margin-bottom:16px">
+      <div class="subpack-header" style="padding:0;border:0;background:transparent;margin-bottom:12px">
         <div>
-          <h2 style="margin:0">私有空间加密金库与接入凭证</h2>
-          <p class="region-subtitle" style="margin:3px 0 0">基于 OIDC <code>sub=${esc(space?.tenantSub ?? hi.tenantSub ?? "self")}</code> 强绑定与 HKDF + AES-256-GCM 独立密文隔离，其他管理员即使拥有数据库只读权限亦无法跨租户解密。</p>
+          <h2 style="margin:0">私有空间快速接入向导与凭证中心</h2>
+          <p class="region-subtitle" style="margin:3px 0 0">基于当前身份 OIDC <code>sub=${esc(space?.tenantSub ?? hi.tenantSub ?? "self")}</code> 与 HKDF + AES-256-GCM 独立密文隔离，仅你本人登录后可见，其他管理员无法跨租户解密。</p>
         </div>
-        <span class="badge badge-ok mono">${esc(space?.encryption ?? "AES-256-GCM")}</span>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          ${demoBtnHtml}
+          <span class="badge badge-ok mono">${esc(space?.encryption ?? "AES-256-GCM")}</span>
+        </div>
       </div>
       ${newTokenBanner}
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
-        <input type="text" id="new-tenant-token-label" placeholder="采集节点备注（如 home-collector / mac-studio）" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-subtle);color:var(--text-primary);min-width:240px;font-size:12.5px" />
-        <button type="button" id="create-tenant-token-btn" class="btn btn-sm btn-primary">签发上报 Token</button>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-bottom:14px">
+        <div style="padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column;gap:8px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+            <strong style="font-size:13px">方式一（推荐 · 零安装）：网页直配云端定时探活</strong>
+            <span class="badge badge-ok">免服务器</span>
+          </div>
+          <p style="margin:0;font-size:12px;color:var(--text-muted)">无需部署脚本或签发 Token。每行填入一个公网可达的 HTTP/HTTPS 地址，由云端每 5 分钟自动加密巡检并绘图：</p>
+          <input type="text" id="cloud-targets-site-name" value="${esc(savedSiteName)}" placeholder="私有空间名称（如：我的实验与个人服务）" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px" />
+          <textarea id="cloud-targets-textarea" rows="4" placeholder="实验接口 = https://lab-demo.example.test/healthz&#10;个人主页 = https://blog.example.test/" class="mono" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12px;resize:vertical">${esc(savedTargetsLines)}</textarea>
+          <div>
+            <button type="button" id="save-cloud-targets-btn" class="btn btn-sm btn-primary">保存并立即探测</button>
+          </div>
+        </div>
+        <div style="padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column;gap:8px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+            <strong style="font-size:13px">方式二（内网主机 / NAS）：单文件零依赖探针上报</strong>
+            <a class="btn btn-sm" href="${esc(probeDownloadHref)}" download="private-probe.py">下载 private-probe.py</a>
+          </div>
+          <p style="margin:0;font-size:12px;color:var(--text-muted)">适合无公网端口的 Mac、实验室共享 GPU 机（支持普通用户免 <code>sudo</code>）、PVE 或 NAS：签发下方 <code>opls_</code> 令牌后运行单文件 Python 标准库探针（带 <code>--install</code> 参数自动每 5 分钟常驻，支持通过 <code>PROBE_NODES</code>、<code>PROBE_BACKUPS</code> 或 <code>UNIFI_API_KEY</code> 扩展局域网设备）：</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <input type="text" id="new-tenant-token-label" placeholder="节点备注（如 lab-gpu、home-mac 或 nas）" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);flex:1;min-width:180px;font-size:12.5px" />
+            <button type="button" id="create-tenant-token-btn" class="btn btn-sm btn-primary">生成令牌与安装命令</button>
+          </div>
+          <div class="home-details-stack" style="margin-top:2px">${tokenRows}</div>
+        </div>
       </div>
-      <div class="home-details-stack" style="margin-bottom:12px">${tokenRows}</div>
       <details style="font-size:12px;color:var(--text-muted)">
         <summary style="cursor:pointer;font-weight:500">查看采集端推送 API 示例（支持随 payload 动态附带自定义 <code>topologyConfig</code>）</summary>
         <pre class="mono" style="margin:8px 0 0;padding:10px 12px;border-radius:8px;background:var(--bg-subtle);border:1px solid var(--border);overflow-x:auto;white-space:pre">curl -fsS -X POST "${esc(origin)}/api/ingest/home-infra" \\

@@ -30,6 +30,11 @@ import {
   type CollectionOptions,
 } from "./routes/status.ts";
 import {
+  evaluateAllTenantCloudTargets,
+  handlePutTenantCloudTargets,
+} from "./routes/tenant-cloud-targets.ts";
+import {
+  handleCreateTenantDemoSnapshot,
   handleCreateTenantToken,
   handleDeleteTenantToken,
   handleGetTenantSpace,
@@ -57,6 +62,8 @@ const TENANT_ROUTES: ReadonlyMap<string, (req: Request, env: Env, ctx?: Executio
     ["POST /api/tenant/tokens", handleCreateTenantToken],
     ["DELETE /api/tenant/tokens", handleDeleteTenantToken],
     ["PUT /api/tenant/topology", handlePutTenantTopology],
+    ["PUT /api/tenant/cloud-targets", handlePutTenantCloudTargets],
+    ["POST /api/tenant/demo-snapshot", handleCreateTenantDemoSnapshot],
     ["POST /api/tenant/home-infra/test-alert", handleTestHomeInfraAlert],
     ["POST /api/tenant/autocast/test-alert", handleTestAutoCastAlert],
   ]);
@@ -247,6 +254,18 @@ export async function handleHttpRequest(request: Request, env: Env, ctx?: Execut
       headers: securityHeaders("application/manifest+json; charset=utf-8", "public, max-age=3600"),
     });
   }
+  if (isGetOrHead && path === "/agents/private-probe.py") {
+    return new Response(method === "HEAD" ? null : EMBEDDED_ASSETS.privateProbePy, {
+      status: 200,
+      headers: securityHeaders("text/x-python; charset=utf-8", "public, max-age=300"),
+    });
+  }
+  if (isGetOrHead && path === "/agents/install-private-probe.sh") {
+    return new Response(method === "HEAD" ? null : EMBEDDED_ASSETS.installPrivateProbeSh, {
+      status: 200,
+      headers: securityHeaders("text/x-shellscript; charset=utf-8", "public, max-age=300"),
+    });
+  }
 
   return jsonResponse({ error: "not_found" }, 404);
 }
@@ -265,6 +284,11 @@ export async function handleScheduledRun(
     includeGcpBackups: includeBilling,
     forceGitHubRefresh: false,
   });
+  try {
+    await evaluateAllTenantCloudTargets(env, scheduledTimeMs);
+  } catch {
+    // Multi-tenant cloud targets probe is fail-open
+  }
   try {
     await evaluateHomeInfraDeadman(env, nowIso);
   } catch {
