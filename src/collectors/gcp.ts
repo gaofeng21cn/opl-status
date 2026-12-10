@@ -274,7 +274,7 @@ export async function collectGcpStatus(
 
         const fresh = evaluateBackupFreshness(latestTs, nowMs);
         if (target.prefix === "hk-hub/") hkAge = fresh.ageHours;
-        else svAge = fresh.ageHours;
+        else if (target.prefix === "sub2api-gateway/") svAge = fresh.ageHours;
 
         checks.push({
           serviceId: target.serviceId,
