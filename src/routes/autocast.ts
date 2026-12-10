@@ -67,6 +67,23 @@ function extractEpNumPrefix(raw: string): string {
   return String(Number(m[1])).padStart(2, "0");
 }
 
+function isStandalonePrototypeRow(
+  row: AutoCastLedgerEntry,
+  occupiedCanonicalNums: Set<string>,
+): boolean {
+  const sName = String(row.seriesDisplayName || "").trim();
+  const epDir = String(row.episodeDir || "").trim();
+  if (!sName || !epDir) return true;
+  const num = extractEpNumPrefix(epDir);
+  const lower = epDir.toLowerCase();
+  if (epDir.includes("立体剪纸版") || epDir.includes("原型") || lower.includes("pilot") || lower.includes("prototype")) {
+    if (!num || occupiedCanonicalNums.has(`${sName}::${num}`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function normalizeSha(raw: string | null | undefined): string | null {
   if (typeof raw !== "string") return null;
   const clean = raw.trim().toLowerCase();
@@ -93,9 +110,40 @@ function reconcileAutoCastSnapshots(
   reconciledSeries: AutoCastReconciledSeries[];
   upgradeCandidates: AutoCastUpgradeCandidate[];
 } {
+  const rawLedgerRows = pub?.ledgerEntries ?? [];
+  const canonicalSeriesNums = new Set<string>();
+  for (const row of rawLedgerRows) {
+    const sName = String(row.seriesDisplayName || "").trim();
+    const epDir = String(row.episodeDir || "").trim();
+    const num = extractEpNumPrefix(epDir);
+    const lower = epDir.toLowerCase();
+    if (
+      sName &&
+      num &&
+      !epDir.includes("立体剪纸版") &&
+      !epDir.includes("原型") &&
+      !lower.includes("pilot") &&
+      !lower.includes("prototype")
+    ) {
+      canonicalSeriesNums.add(`${sName}::${num}`);
+    }
+  }
+
+  let filteredPrototypeCount = Number(pub?.ledgerSummary.prototypeLiveRows ?? 0);
+  const formalLedgerRows: AutoCastLedgerEntry[] = [];
+  for (const row of rawLedgerRows) {
+    if (isStandalonePrototypeRow(row, canonicalSeriesNums)) {
+      if (pub?.ledgerSummary.prototypeLiveRows === undefined) {
+        filteredPrototypeCount += 1;
+      }
+      continue;
+    }
+    formalLedgerRows.push(row);
+  }
+
   const ledgerByExactKey = new Map<string, AutoCastLedgerEntry>();
   const ledgerBySeriesNum = new Map<string, AutoCastLedgerEntry>();
-  for (const row of pub?.ledgerEntries ?? []) {
+  for (const row of formalLedgerRows) {
     const sName = String(row.seriesDisplayName || "").trim();
     const epDir = String(row.episodeDir || "").trim();
     if (!sName || !epDir) continue;
@@ -131,7 +179,12 @@ function reconcileAutoCastSnapshots(
   }
 
   const reconciledSeries: AutoCastReconciledSeries[] = [];
-  let plannedEpisodes = 0;
+  const matchedLedgerKeys = new Set<string>();
+
+  let deliveredSeriesCount = 0;
+  let planningSeriesCount = 0;
+  let planningEpisodesCount = 0;
+  let deliveredPlannedEpisodes = 0;
   let sealedEpisodes = 0;
   let liveAlignedEpisodes = 0;
   let liveOutdatedEpisodes = 0;
@@ -164,6 +217,9 @@ function reconcileAutoCastSnapshots(
         const exactKey = `${displayName}::${epDir}`;
         const fallbackKey = `${displayName}::${numKey}`;
         const ledgerRow = ledgerByExactKey.get(exactKey) ?? ledgerBySeriesNum.get(fallbackKey) ?? null;
+        if (ledgerRow) {
+          matchedLedgerKeys.add(`${ledgerRow.seriesDisplayName}::${ledgerRow.episodeDir}`);
+        }
 
         const localSha = normalizeSha(ep.videoSha256);
         const liveSha = normalizeSha(ledgerRow?.videoSha256);
@@ -213,7 +269,7 @@ function reconcileAutoCastSnapshots(
           stage,
           localStyleId: ep.styleId || s.styleId,
           liveStyleId: ledgerRow?.styleId ?? null,
-          tier: ep.tier || (ep.styleId === "papercut_theatre" ? "papercut_60s" : "t1_vivid"),
+          tier: ep.tier || "standard",
           noteId: ledgerRow?.noteId ?? null,
           localVideoSha12: localSha ? localSha.slice(0, 12) : null,
           liveVideoSha12: liveSha ? liveSha.slice(0, 12) : null,
@@ -224,8 +280,15 @@ function reconcileAutoCastSnapshots(
 
       const sPlanned = Math.max(Number(s.plannedCount || 0), recEps.length);
       const sSealed = recEps.filter((e) => e.stage !== "planned").length;
-      plannedEpisodes += sPlanned;
-      const graduated = sPlanned > 0 && sLiveVerified >= sPlanned && sLiveOutdated === 0;
+      const sHasAnyDelivery = sSealed > 0 || sLiveVerified > 0 || sLiveOutdated > 0;
+      if (sHasAnyDelivery) {
+        deliveredSeriesCount += 1;
+        deliveredPlannedEpisodes += sPlanned;
+      } else {
+        planningSeriesCount += 1;
+        planningEpisodesCount += sPlanned;
+      }
+      const graduated = sHasAnyDelivery && sPlanned > 0 && sLiveVerified >= sPlanned && sLiveOutdated === 0;
       if (graduated) graduatedSeriesCount += 1;
 
       reconciledSeries.push({
@@ -247,9 +310,9 @@ function reconcileAutoCastSnapshots(
         episodes: recEps,
       });
     }
-  } else if (pub && Array.isArray(pub.ledgerEntries) && pub.ledgerEntries.length > 0) {
+  } else if (pub && formalLedgerRows.length > 0) {
     const grouped = new Map<string, AutoCastLedgerEntry[]>();
-    for (const row of pub.ledgerEntries) {
+    for (const row of formalLedgerRows) {
       const list = grouped.get(row.seriesDisplayName) ?? [];
       list.push(row);
       grouped.set(row.seriesDisplayName, list);
@@ -273,7 +336,7 @@ function reconcileAutoCastSnapshots(
           stage: "live_verified",
           localStyleId: r.styleId,
           liveStyleId: r.styleId,
-          tier: r.styleId === "papercut_theatre" ? "papercut_60s" : "t1_vivid",
+          tier: "standard",
           noteId: r.noteId,
           localVideoSha12: sha ? sha.slice(0, 12) : null,
           liveVideoSha12: sha ? sha.slice(0, 12) : null,
@@ -283,7 +346,8 @@ function reconcileAutoCastSnapshots(
       });
       const pCut = rows.filter((r) => r.styleId === "papercut_theatre").length;
       const styleId: AutoCastStyleId = pCut >= Math.ceil(rows.length / 2) ? "papercut_theatre" : "paper_collage";
-      plannedEpisodes += rows.length;
+      deliveredSeriesCount += 1;
+      deliveredPlannedEpisodes += rows.length;
       sealedEpisodes += rows.length;
       liveAlignedEpisodes += rows.length;
       papercutLiveEpisodes += pCut;
@@ -311,39 +375,47 @@ function reconcileAutoCastSnapshots(
   }
 
   if (prod && (!Array.isArray(prod.series) || prod.series.length === 0) && !pub) {
-    plannedEpisodes = Number(prod.summary.totalPlannedEpisodes || 0);
+    deliveredSeriesCount = Number(prod.summary.sealedSeriesCount ?? prod.summary.totalSeries ?? 0);
+    planningSeriesCount = Number(prod.summary.planningSeriesCount ?? 0);
+    planningEpisodesCount = Number(prod.summary.planningEpisodesCount ?? 0);
+    deliveredPlannedEpisodes = Number(prod.summary.totalPlannedEpisodes || 0);
     sealedEpisodes = Number(prod.summary.totalSealedEpisodes || 0);
     papercutSealedEpisodes = Number(prod.summary.papercutEpisodes || 0);
   }
 
-  const liveTotalEpisodes = pub
-    ? pub.ledgerSummary.totalLiveRows
-    : liveAlignedEpisodes + liveOutdatedEpisodes;
-  const totalSeries = prod ? prod.summary.totalSeries : reconciledSeries.length;
+  const unmatchedLedgerRows =
+    prod && Array.isArray(prod.series) && prod.series.length > 0
+      ? Math.max(0, formalLedgerRows.length - matchedLedgerKeys.size)
+      : 0;
+  const prototypeNotesCount = filteredPrototypeCount + unmatchedLedgerRows;
+  const liveTotalEpisodes =
+    prod && Array.isArray(prod.series) && prod.series.length > 0
+      ? liveAlignedEpisodes + liveOutdatedEpisodes
+      : pub
+        ? formalLedgerRows.length
+        : liveAlignedEpisodes + liveOutdatedEpisodes;
+  const totalSeries =
+    deliveredSeriesCount ||
+    (prod ? Number(prod.summary.sealedSeriesCount ?? prod.summary.totalSeries) : reconciledSeries.length);
+  const plannedEpisodes = deliveredPlannedEpisodes || sealedEpisodes;
 
   const upgradeCandidates: AutoCastUpgradeCandidate[] = reconciledSeries
-    .filter((s) => {
-      const nonPapercutCount = s.episodes.filter(
-        (e) => e.liveStyleId !== "papercut_theatre" && e.localStyleId !== "papercut_theatre",
-      ).length;
-      return s.liveOutdatedCount > 0 || nonPapercutCount > 0;
-    })
+    .filter((s) => s.sealedCount > 0 && (s.views > 0 || s.collects > 0 || s.liveOutdatedCount > 0))
     .map((s) => {
-      const nonPapercutCount = s.episodes.filter((e) => e.liveStyleId !== "papercut_theatre").length;
-      const outdatedOrCollageCount = Math.max(s.liveOutdatedCount, nonPapercutCount);
+      const saveRatePct = s.views > 0 ? ((s.collects / s.views) * 100).toFixed(1) : "0.0";
       const priorityScore = Math.round(
-        s.views + s.collects * 6 + s.likes * 2 + s.riseFans * 25 + s.liveOutdatedCount * 600,
+        s.views + s.collects * 8 + s.likes * 2 + s.riseFans * 30 + s.liveOutdatedCount * 1000,
       );
       const recommendation =
         s.liveOutdatedCount > 0
-          ? `本机已有 ${s.liveOutdatedCount} 集新版母版待原帖替换`
-          : `存量高赞拼贴季（${s.plannedCount} 集），优先立体剪纸焕新`;
+          ? `本机有 ${s.liveOutdatedCount} 集勘误更新待同步替换`
+          : `播藏率 ${saveRatePct}% · 长尾高需求选题（适合后续延展或精品重做）`;
       return {
         seriesId: s.seriesId,
         displayName: s.displayName,
         currentStyleId: s.styleId,
         episodeCount: s.plannedCount,
-        outdatedOrCollageCount,
+        outdatedOrCollageCount: s.liveOutdatedCount,
         views: s.views,
         collects: s.collects,
         likes: s.likes,
@@ -357,18 +429,21 @@ function reconcileAutoCastSnapshots(
 
   let overallState: HealthState = "unknown";
   let headline = "等待双机旁路采集器首次推送产线与台账快照";
-  let subheadline = "本机生产工作台与远端发布运维机唤醒后将自动上报最新封存、线上台账与流量数据";
+  let subheadline = "生产工作台与远端发布节点唤醒后将自动上报最新封存、线上台账与流量数据";
 
   if (prod || pub) {
     const dupNotes = pub?.ledgerSummary.dupNotes ?? 0;
     const dupEps = pub?.ledgerSummary.dupEpisodes ?? 0;
-    const catalogBad = prod ? !prod.summary.catalogCheckOk : false;
+    const catalogBad = prod ? (prod.summary.qualityDebtCount > 0 || prod.summary.catalogCheckOk === false) : false;
     const runnerState = pub?.runner.state ?? "idle";
     const lastRunRef = pub?.runner.lastActivityAt || pub?.receivedAt || null;
     const runAgeMin = computeMinutesSince(lastRunRef, nowMs);
     const isRunnerStalled =
       runnerState === "stalled" ||
       (runnerState === "running" && runAgeMin !== null && runAgeMin >= staleRunningMinutes);
+
+    const planningSuffix =
+      planningSeriesCount > 0 ? ` · 另有 ${planningSeriesCount} 季（${planningEpisodesCount} 集）在研规划中` : "";
 
     if (dupNotes > 0 || dupEps > 0 || isRunnerStalled) {
       overallState = "outage";
@@ -389,30 +464,31 @@ function reconcileAutoCastSnapshots(
     ) {
       overallState = "degraded";
       if (catalogBad) {
-        headline = "本机 publish_catalog 自检存在待修复项";
-        subheadline = "请在本机工作台核查交付包完整性或质量债标记";
+        headline = "本机已封存交付包存在缺件待核查";
+        subheadline = "请在生产工作台运行目录校验核对成片交付文件完整性";
       } else if (pub?.gates.queuePaused) {
         headline = `远端发布队列处于暂停保护态${pub.gates.pauseReason ? `（${pub.gates.pauseReason}）` : ""}`;
-        subheadline = `线上已核验 ${liveTotalEpisodes} 集 · 待首发 ${stagedPendingPublishEpisodes} 集 / 待原帖替换 ${liveOutdatedEpisodes} 集`;
+        subheadline = `正式系列已上线 ${liveTotalEpisodes}/${sealedEpisodes} 集（${totalSeries} 季）· 待首发 ${stagedPendingPublishEpisodes} 集`;
       } else {
-        headline = `有 ${stagedPendingPublishEpisodes} 集新系列待首发 · 远端当前处于锁屏待机`;
-        subheadline = `本机已封存 ${sealedEpisodes} 集（${totalSeries} 季）· 线上已入账 ${liveTotalEpisodes} 集`;
+        headline = `有 ${stagedPendingPublishEpisodes} 集新成片待首发 · 远端当前处于锁屏待机`;
+        subheadline = `正式系列已封存 ${totalSeries} 季 ${sealedEpisodes} 集 · 线上已核验 ${liveTotalEpisodes} 集${planningSuffix}`;
       }
     } else {
       overallState = "operational";
+      const pendingNewTotal = stagedPendingPublishEpisodes + localOnlyEpisodes;
       if (runnerState === "running") {
         const prog =
           typeof pub?.runner.completedInBatch === "number" && typeof pub?.runner.totalInBatch === "number"
             ? `（当前批次 ${pub.runner.completedInBatch}/${pub.runner.totalInBatch}）`
             : "";
-        headline = `远端发布流水线正在实时推进${prog} · 线上已入账 ${liveTotalEpisodes} 集`;
-        subheadline = `本机封存 ${totalSeries} 季 ${sealedEpisodes} 集 · 待首发净差额 ${stagedPendingPublishEpisodes} 集 · 待原帖替换 ${liveOutdatedEpisodes} 集`;
-      } else if (stagedPendingPublishEpisodes === 0 && liveOutdatedEpisodes === 0 && sealedEpisodes > 0) {
+        headline = `远端发布流水线正在实时推进${prog} · 正式系列已上线 ${liveTotalEpisodes}/${sealedEpisodes} 集`;
+        subheadline = `已封存 ${totalSeries} 季 ${sealedEpisodes} 集 · 待首发 ${stagedPendingPublishEpisodes} 集${planningSuffix}`;
+      } else if (pendingNewTotal === 0 && liveOutdatedEpisodes === 0 && sealedEpisodes > 0) {
         headline = `双端全量零差额对齐 · ${totalSeries} 季 ${liveTotalEpisodes} 集全部线上核验通过`;
-        subheadline = `立体剪纸剧场已上线 ${papercutLiveEpisodes} 集 · 零重复笔记 · 三方 SHA-256 100% 一致`;
+        subheadline = `本机封存与线上台账 SHA-256 100% 一致 · 零重复笔记${planningSuffix}`;
       } else {
-        headline = `产线健康运行 · 本机已封存 ${totalSeries} 季 ${sealedEpisodes} 集 / 线上已核验 ${liveTotalEpisodes} 集`;
-        subheadline = `待首发新集 ${stagedPendingPublishEpisodes} 集 · 存量待原帖替换 ${liveOutdatedEpisodes} 集 · 立体剪纸已上线 ${papercutLiveEpisodes} 集`;
+        headline = `产线健康运行 · 已封存 ${totalSeries} 季 ${sealedEpisodes} 集 / 线上已核验 ${liveTotalEpisodes} 集`;
+        subheadline = `待发布新集 ${pendingNewTotal} 集${liveOutdatedEpisodes > 0 ? ` · 勘误待替换 ${liveOutdatedEpisodes} 集` : ""}${planningSuffix}`;
       }
     }
   }
@@ -423,9 +499,12 @@ function reconcileAutoCastSnapshots(
     subheadline,
     funnel: {
       totalSeries,
+      planningSeriesCount,
+      planningEpisodesCount,
       plannedEpisodes,
       sealedEpisodes,
       liveTotalEpisodes,
+      prototypeNotesCount,
       liveAlignedEpisodes,
       liveOutdatedEpisodes,
       stagedPendingPublishEpisodes,
@@ -449,10 +528,10 @@ function upsertHistoryDay(
   const prev = map.get(dayUtc);
   const nextRow: AutoCastHistoryDay = {
     dayUtc,
-    sealedEpisodes: Math.max(funnel.sealedEpisodes, prev?.sealedEpisodes ?? 0),
-    liveTotalEpisodes: Math.max(funnel.liveTotalEpisodes, prev?.liveTotalEpisodes ?? 0),
-    liveAlignedEpisodes: Math.max(funnel.liveAlignedEpisodes, prev?.liveAlignedEpisodes ?? 0),
-    papercutLiveEpisodes: Math.max(funnel.papercutLiveEpisodes, prev?.papercutLiveEpisodes ?? 0),
+    sealedEpisodes: funnel.sealedEpisodes > 0 ? funnel.sealedEpisodes : (prev?.sealedEpisodes ?? 0),
+    liveTotalEpisodes: funnel.liveTotalEpisodes > 0 ? funnel.liveTotalEpisodes : (prev?.liveTotalEpisodes ?? 0),
+    liveAlignedEpisodes: funnel.liveAlignedEpisodes > 0 ? funnel.liveAlignedEpisodes : (prev?.liveAlignedEpisodes ?? 0),
+    papercutLiveEpisodes: funnel.papercutLiveEpisodes > 0 ? funnel.papercutLiveEpisodes : (prev?.papercutLiveEpisodes ?? 0),
     totalViews: Math.max(pub?.metrics?.totalViews ?? 0, prev?.totalViews ?? 0),
     totalCollects: Math.max(pub?.metrics?.totalCollects ?? 0, prev?.totalCollects ?? 0),
     totalRiseFans: Math.max(pub?.metrics?.totalRiseFans ?? 0, prev?.totalRiseFans ?? 0),
@@ -636,7 +715,7 @@ export async function persistAutoCastPublishSnapshot(
         summary: summaryText,
         details: [
           `上报节点：${stored.collectorHost}`,
-          `线上总行数：${stored.ledgerSummary.totalLiveRows}`,
+          `正式系列线上集数：${rec.funnel.liveTotalEpisodes}`,
           `DUP_NOTES：${stored.ledgerSummary.dupNotes} · DUP_EPS：${stored.ledgerSummary.dupEpisodes}`,
         ],
         occurredAt: nowIso,
@@ -669,11 +748,11 @@ export async function persistAutoCastPublishSnapshot(
           kind: "recovered",
           subject: "[恢复] 视频发布流水线已恢复正常 - OPL Status",
           title: "视频产线告警解除",
-          summary: `发布节点 ${stored.collectorHost} 已恢复正常上报（当前执行态：${stored.runner.state}，线上已核验 ${stored.ledgerSummary.totalLiveRows} 集）。`,
+          summary: `发布节点 ${stored.collectorHost} 已恢复正常上报（当前执行态：${stored.runner.state}，正式系列线上已核验 ${rec.funnel.liveTotalEpisodes} 集）。`,
           details: [
             `原告警起点：${nextDeadman.alertSince ?? "未知"}`,
             `恢复时间：${nowIso}`,
-            `线上台账：${stored.ledgerSummary.totalLiveRows} 集（DUP_NOTES=0, DUP_EPS=0）`,
+            `正式台账：${rec.funnel.liveTotalEpisodes} 集（DUP_NOTES=0, DUP_EPS=0）`,
           ],
           occurredAt: nowIso,
         });
@@ -752,7 +831,8 @@ export async function handleIngestAutoCastProduction(request: Request, env: Env)
     tenantSub: auth.tenantSub,
     side: "production",
     collectorHost: res.stored.collectorHost,
-    seriesCount: res.stored.series.length,
+    seriesCount: res.stored.summary.sealedSeriesCount ?? res.stored.summary.totalSeries,
+    planningSeriesCount: res.stored.summary.planningSeriesCount ?? 0,
     sealedEpisodes: res.stored.summary.totalSealedEpisodes,
     overallState: res.overallState,
     receivedAt: res.stored.receivedAt,
@@ -793,6 +873,7 @@ export async function handleIngestAutoCastPublish(request: Request, env: Env): P
     side: "publish",
     collectorHost: res.stored.collectorHost,
     liveRows: res.stored.ledgerSummary.totalLiveRows,
+    prototypeRows: res.stored.ledgerSummary.prototypeLiveRows ?? 0,
     runnerState: res.stored.runner.state,
     overallState: res.overallState,
     receivedAt: res.stored.receivedAt,
@@ -902,8 +983,8 @@ export async function handleTestAutoCastAlert(request: Request, env: Env): Promi
     summary: `由租户 ${session.email} 触发的产线告警连通性验证（仅投递至你的专属邮件与 OPL Link HPKE 加密推送）。`,
     details: [
       `租户隔离：owner_sub=${target.tenantSub}（AES-256-GCM 密文金库）`,
-      `本机已封存：${rec.funnel.totalSeries} 季 / ${rec.funnel.sealedEpisodes} 集`,
-      `线上已核验：${rec.funnel.liveTotalEpisodes} 集（立体剪纸 ${rec.funnel.papercutLiveEpisodes} 集）`,
+      `正式已交付：${rec.funnel.totalSeries} 季 / ${rec.funnel.sealedEpisodes} 集`,
+      `线上已核验：${rec.funnel.liveTotalEpisodes} 集（SHA-256 对齐 ${rec.funnel.liveAlignedEpisodes} 集）`,
       `智能静默策略：休眠空闲零打扰，仅在活跃发布批次停滞 ≥${staleMin} 分钟或触发重复红线时推送`,
     ],
     occurredAt: nowIso,

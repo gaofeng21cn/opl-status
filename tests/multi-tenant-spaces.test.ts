@@ -443,4 +443,191 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
       .first<{ ciphertext: string }>();
     expect(encryptedVault?.ciphertext.startsWith("v1.")).toBe(true);
   });
+
+  it("reconciles formal AutoCast series cleanly by splitting in-planning drafts and excluding standalone prototype rows", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      TENANT_VAULT_KEY: "autocast-reconcile-vault-secret-key!!",
+    });
+    const cookie = await issueSignedTestSessionCookie(env, {
+      sub: "6",
+      email: "creator@example.org",
+      name: "Creator",
+      role: "admin",
+    });
+
+    const tkResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/tenant/tokens`, {
+        method: "POST",
+        headers: { Origin: env.APP_ORIGIN, Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "creator-autocast", scopes: ["autocast"] }),
+      }),
+      env,
+    );
+    const { token } = (await tkResp.json()) as { token: string };
+
+    await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/ingest/autocast/production`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          collectorHost: "prod-mac",
+          collectedAt: "2026-12-10T12:00:00Z",
+          summary: {
+            totalSeries: 1,
+            sealedSeriesCount: 1,
+            planningSeriesCount: 1,
+            planningEpisodesCount: 6,
+            totalPlannedEpisodes: 8,
+            totalSealedEpisodes: 2,
+            papercutSeries: 1,
+            papercutEpisodes: 2,
+            t1VividEpisodes: 0,
+            collageEpisodes: 0,
+            catalogCheckOk: true,
+            qualityDebtCount: 0,
+          },
+          series: [
+            {
+              seriesId: "asthma_series",
+              displayName: "哮喘防治",
+              styleId: "paper_collage",
+              plannedCount: 2,
+              sealedCount: 2,
+              episodes: [
+                {
+                  episodeId: "01",
+                  number: 1,
+                  title: "第一集",
+                  episodeDir: "01_第一集",
+                  styleId: "paper_collage",
+                  tier: "t1_vivid",
+                  videoSha256: "aaaa111122223333",
+                  coverSha256: null,
+                  hasPackage: true,
+                },
+                {
+                  episodeId: "02",
+                  number: 2,
+                  title: "第二集",
+                  episodeDir: "02_第二集",
+                  styleId: "paper_collage",
+                  tier: "t1_vivid",
+                  videoSha256: "bbbb111122223333",
+                  coverSha256: null,
+                  hasPackage: true,
+                },
+              ],
+            },
+            {
+              seriesId: "draft_series",
+              displayName: "新立项在研季",
+              styleId: "papercut_theatre",
+              plannedCount: 6,
+              sealedCount: 0,
+              episodes: [],
+            },
+          ],
+        }),
+      }),
+      env,
+    );
+
+    await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/ingest/autocast/publish`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          collectorHost: "pub-mac",
+          collectedAt: "2026-12-10T12:01:00Z",
+          account: { name: "CreatorAcct", uid: "u1", inventoryTotal: 100 },
+          ledgerSummary: {
+            totalLiveRows: 3,
+            verifiedRows: 3,
+            papercutLiveRows: 1,
+            collageLiveRows: 2,
+            dupNotes: 0,
+            dupEpisodes: 0,
+            unresolvedTasks: 0,
+            failedTasksRecent: 0,
+          },
+          queues: {
+            pendingFirstPublishCount: 0,
+            pendingFirstPublishAuthorized: false,
+            pendingFirstPublishItems: [],
+            pendingUpdatesCount: 0,
+            pendingUpdatesItems: [],
+          },
+          runner: { state: "idle", logTail: [] },
+          gates: {
+            screenLocked: false,
+            caffeinateActive: false,
+            opencliDaemonActive: true,
+            batchLockHeld: false,
+            queuePaused: false,
+            diskFreeGib: 120,
+            diskUsedPct: 50,
+            load1: 0.8,
+          },
+          ledgerEntries: [
+            {
+              seriesDisplayName: "哮喘防治",
+              episodeDir: "01_第一集",
+              noteId: "n1",
+              styleId: "paper_collage",
+              status: "verified",
+              videoSha256: "aaaa111122223333",
+              coverSha256: null,
+            },
+            {
+              seriesDisplayName: "哮喘防治",
+              episodeDir: "02_第二集",
+              noteId: "n2",
+              styleId: "paper_collage",
+              status: "verified",
+              videoSha256: "bbbb111122223333",
+              coverSha256: null,
+            },
+            {
+              seriesDisplayName: "哮喘防治",
+              episodeDir: "02_立体剪纸版_技术验证原型",
+              noteId: "n_proto",
+              styleId: "papercut_theatre",
+              status: "verified",
+              videoSha256: "cccc111122223333",
+              coverSha256: null,
+            },
+          ],
+        }),
+      }),
+      env,
+    );
+
+    const statusResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/status`, { headers: { Cookie: cookie } }),
+      env,
+    );
+    const statusJson = (await statusResp.json()) as {
+      autoCast?: {
+        overallState: string;
+        subheadline: string;
+        funnel: {
+          totalSeries: number;
+          planningSeriesCount?: number;
+          planningEpisodesCount?: number;
+          sealedEpisodes: number;
+          liveTotalEpisodes: number;
+          prototypeNotesCount?: number;
+        };
+      };
+    };
+    expect(statusJson.autoCast?.overallState).toBe("operational");
+    expect(statusJson.autoCast?.funnel.totalSeries).toBe(1);
+    expect(statusJson.autoCast?.funnel.planningSeriesCount).toBe(1);
+    expect(statusJson.autoCast?.funnel.planningEpisodesCount).toBe(6);
+    expect(statusJson.autoCast?.funnel.sealedEpisodes).toBe(2);
+    expect(statusJson.autoCast?.funnel.liveTotalEpisodes).toBe(2);
+    expect(statusJson.autoCast?.funnel.prototypeNotesCount).toBe(1);
+    expect(statusJson.autoCast?.subheadline).not.toContain("立体剪纸");
+  });
 });

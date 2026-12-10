@@ -798,6 +798,9 @@ export interface AutoCastProductionPayload {
   collectedAt: string;
   summary: {
     totalSeries: number;
+    sealedSeriesCount?: number;
+    planningSeriesCount?: number;
+    planningEpisodesCount?: number;
     totalPlannedEpisodes: number;
     totalSealedEpisodes: number;
     papercutSeries: number;
@@ -890,6 +893,7 @@ export interface AutoCastPublishPayload {
   };
   ledgerSummary: {
     totalLiveRows: number;
+    prototypeLiveRows?: number;
     verifiedRows: number;
     papercutLiveRows: number;
     collageLiveRows: number;
@@ -1042,6 +1046,7 @@ export interface AutoCastView {
     plannedEpisodes: number;
     sealedEpisodes: number;
     liveTotalEpisodes: number;
+    prototypeNotesCount?: number;
     liveAlignedEpisodes: number;
     liveOutdatedEpisodes: number;
     stagedPendingPublishEpisodes: number;

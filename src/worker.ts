@@ -293,7 +293,8 @@ export async function handleWorkerFetch(
 
     const parsedTimeout = Number(env.PRIMARY_TIMEOUT_MS);
     const baseTimeout = Number.isFinite(parsedTimeout) && parsedTimeout > 0 ? parsedTimeout : 8000;
-    const timeoutMs = path === "/api/admin/refresh" ? Math.max(baseTimeout, 20_000) : baseTimeout;
+    const isColdTolerantMutation = path === "/api/admin/refresh" || path.startsWith("/api/ingest/");
+    const timeoutMs = isColdTolerantMutation ? Math.max(baseTimeout, 20_000) : baseTimeout;
 
     let failoverReason = "";
     try {
