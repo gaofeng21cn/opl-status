@@ -1,4 +1,5 @@
 import { HOST_MAP } from "../catalog.ts";
+import { evaluateDlGitHubQuotaAlerts } from "./http-probes.ts";
 import { getKvCache, setKvCache } from "../storage.ts";
 import type { HostNetworkMetrics, HostTelemetryPayload, IncidentTransition, RegionId } from "../types.ts";
 
@@ -8,8 +9,6 @@ const RETRANS_WARN_PCT = 3.0;
 const RETRANS_MIN_OUT_SEGS = 100;
 const RETRANS_ALERT_MIN_OUT_SEGS = 200;
 const SENDQ_WARN_BYTES = 262_144; // 256 KiB
-const HK_BURST_TOTAL_MBPS = 25.0;
-const HK_BURST_HOUR_GIB = 5.0;
 const STREAK_REQUIRED = 2;
 
 interface RecentTrafficDelta {
@@ -258,6 +257,133 @@ export async function processHostNetworkTelemetry(
     ...stripNetAlerts(payload.alerts),
     ...activeNetAlerts,
   };
+
+  const prewarmAlertEntries = Object.entries(mergedAlerts).filter(([k]) => k.startsWith("dl:prewarm_"));
+  const pwSnap = payload.dlCache?.prewarm;
+  const pwErr = (pwSnap?.lastError ?? "").trim();
+  const hasPrewarmAnomaly =
+    prewarmAlertEntries.length > 0 ||
+    Boolean(pwSnap && (!pwSnap.enabled || pwSnap.failedTargets > 0 || pwErr.length > 0));
+  if (hasPrewarmAnomaly && prewarmAlertEntries.length === 0 && pwSnap) {
+    if (!pwSnap.enabled) {
+      mergedAlerts["dl:prewarm_disabled"] = "download cache silent prewarm is disabled (enabled=false)";
+    } else {
+      mergedAlerts["dl:prewarm_failed"] = `download cache prewarm failed_targets=${pwSnap.failedTargets} (source=${pwSnap.lastTriggerSource || "prewarm"})${pwErr ? `: ${pwErr.slice(0, 140)}` : ""}`;
+    }
+  }
+  if (payload.dlCache || prewarmAlertEntries.length > 0) {
+    const prewarmKey = `alert:dl_prewarm:${hostId}`;
+    const prevPw = await getKvCache<{ active: boolean; summary?: string }>(db, prewarmKey, nowIso);
+    const curPwMessages = Object.entries(mergedAlerts)
+      .filter(([k]) => k.startsWith("dl:prewarm_"))
+      .map(([, v]) => v);
+    if (curPwMessages.length > 0 && !prevPw?.active) {
+      const summary = curPwMessages.join("；");
+      await setKvCache(
+        db,
+        prewarmKey,
+        { active: true, summary },
+        TRAFFIC_STATE_TTL_SEC,
+        Number.isFinite(nowMs) ? nowMs : Date.now(),
+      );
+      transitions.push({
+        eventType: "incident_open",
+        serviceId: `dl-prewarm:${hostId}`,
+        serviceName: `${hostLabel} 下载镜像静默预热`,
+        tier: hostTier,
+        region,
+        visibility: "private",
+        severity: "major",
+        statusCode: 0,
+        latencyMs: pwSnap?.lastDurationMs ?? 0,
+        summary,
+        occurredAt: collectedIso,
+      });
+    } else if (curPwMessages.length === 0 && prevPw?.active) {
+      await setKvCache(
+        db,
+        prewarmKey,
+        { active: false },
+        TRAFFIC_STATE_TTL_SEC,
+        Number.isFinite(nowMs) ? nowMs : Date.now(),
+      );
+      transitions.push({
+        eventType: "incident_resolved",
+        serviceId: `dl-prewarm:${hostId}`,
+        serviceName: `${hostLabel} 下载镜像静默预热`,
+        tier: hostTier,
+        region,
+        visibility: "private",
+        severity: "minor",
+        statusCode: 200,
+        latencyMs: pwSnap?.lastDurationMs ?? 0,
+        summary: `${hostLabel} 下载镜像静默预热轮次已恢复正常。`,
+        occurredAt: collectedIso,
+      });
+    }
+  }
+
+  const derivedGhAlerts = evaluateDlGitHubQuotaAlerts(pwSnap, collectedIso);
+  for (const [k, msg] of Object.entries(derivedGhAlerts)) {
+    if (!(k in mergedAlerts)) {
+      mergedAlerts[k] = msg;
+    }
+  }
+  const ghAlertEntries = Object.entries(mergedAlerts).filter(([k]) => k.startsWith("dl:github_"));
+  if (payload.dlCache || ghAlertEntries.length > 0) {
+    const ghQuotaKey = `alert:dl_github_quota:${hostId}`;
+    const prevGh = await getKvCache<{ active: boolean; summary?: string }>(db, ghQuotaKey, nowIso);
+    const curGhMessages = ghAlertEntries.map(([, v]) => v);
+    if (curGhMessages.length > 0 && !prevGh?.active) {
+      const summary = curGhMessages.join("；");
+      await setKvCache(
+        db,
+        ghQuotaKey,
+        { active: true, summary },
+        TRAFFIC_STATE_TTL_SEC,
+        Number.isFinite(nowMs) ? nowMs : Date.now(),
+      );
+      transitions.push({
+        eventType: "incident_open",
+        serviceId: `dl-github-quota:${hostId}`,
+        serviceName: `${hostLabel} GitHub API 配额与令牌`,
+        tier: hostTier,
+        region,
+        visibility: "private",
+        severity:
+          "dl:github_token_fallback" in mergedAlerts || (pwSnap?.githubRateRemaining ?? 1) === 0 ? "major" : "minor",
+        statusCode: 0,
+        latencyMs: pwSnap?.lastDurationMs ?? 0,
+        summary,
+        occurredAt: collectedIso,
+      });
+    } else if (curGhMessages.length === 0 && prevGh?.active) {
+      await setKvCache(
+        db,
+        ghQuotaKey,
+        { active: false },
+        TRAFFIC_STATE_TTL_SEC,
+        Number.isFinite(nowMs) ? nowMs : Date.now(),
+      );
+      const quotaText =
+        (pwSnap?.githubRateLimit ?? 0) > 0
+          ? `（当前配额 ${pwSnap?.githubRateRemaining ?? 0}/${pwSnap?.githubRateLimit}）`
+          : "";
+      transitions.push({
+        eventType: "incident_resolved",
+        serviceId: `dl-github-quota:${hostId}`,
+        serviceName: `${hostLabel} GitHub API 配额与令牌`,
+        tier: hostTier,
+        region,
+        visibility: "private",
+        severity: "minor",
+        statusCode: 200,
+        latencyMs: pwSnap?.lastDurationMs ?? 0,
+        summary: `${hostLabel} GitHub API 只读令牌与配额已恢复正常${quotaText}。`,
+        occurredAt: collectedIso,
+      });
+    }
+  }
 
   const enrichedNetwork: HostNetworkMetrics = {
     ...rawNet,

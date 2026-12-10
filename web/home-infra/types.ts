@@ -62,12 +62,16 @@ export interface HomeInfraPageState {
   zoom: TopoZoom;
   domainFilter: InventoryDomainFilter;
   showFriendDevices: boolean;
+  showTenantAccess?: boolean;
+  newTokenPlaintext?: string | null;
   notice: string;
 }
 
 export interface HomeInfraRenderCallbacks {
   onStateChange: () => void;
   onTestAlert: (btn: HTMLButtonElement) => Promise<void>;
+  onCreateToken?: (label: string, scopes: string[]) => Promise<void>;
+  onRevokeToken?: (tokenId: string) => Promise<void>;
 }
 
 export interface InventoryRow {

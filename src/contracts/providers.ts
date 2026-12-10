@@ -54,9 +54,13 @@ export interface CapabilitiesConfig {
     readonly roleClaims: readonly string[];
     readonly adminRoleValue: string;
     readonly allowTokenLogin?: boolean;
+    readonly allowMultiTenantLogin?: boolean;
   };
   readonly extensions: {
     readonly homeInfra: {
+      readonly enabled: boolean;
+    };
+    readonly autoCast?: {
       readonly enabled: boolean;
     };
     readonly suiteSwitcher: {

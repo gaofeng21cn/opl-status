@@ -1,7 +1,15 @@
 import deployConfig from "../../config/deploy.config.json" with { type: "json" };
 import { INSTANCE_CONFIG, PUBLIC_SERVICES } from "../catalog.ts";
 import { getKvCache, recordChecksAndIncidents, setKvCache } from "../storage.ts";
-import type { DlProductStats, Env, HealthState, IncidentTransition, ServiceCheckRecord, ServiceDefinition } from "../types.ts";
+import type {
+  DlPrewarmStats,
+  DlProductStats,
+  Env,
+  HealthState,
+  IncidentTransition,
+  ServiceCheckRecord,
+  ServiceDefinition,
+} from "../types.ts";
 
 const USER_AGENT = `${INSTANCE_CONFIG.brand.probeUserAgentPrefix} (+${deployConfig.appOrigin})`;
 const DNS_DRIFT_STATE_TTL_SEC = 30 * 86_400;
@@ -50,12 +58,23 @@ export async function resolveDnsARecords(
 }
 
 export interface DlHealthzParsed {
+  uptimeSeconds: number;
   cacheBytes: number;
+  maxBytes: number;
+  hotBytes: number;
+  hotMaxBytes: number;
+  heavyBytes: number;
+  heavyMaxBytes: number;
   cachedFiles: number;
+  routeCount: number;
+  keepVersions: number;
+  warmOnRange: boolean;
+  swrEnabled: boolean;
   diskAvailBytes: number;
   writesPausedLowDisk: boolean;
   rateLimited429: number;
   productCount: number;
+  prewarm?: DlPrewarmStats;
   products: Record<string, DlProductStats>;
 }
 
@@ -69,6 +88,8 @@ export function parseDlHealthz(rawText: string): DlHealthzParsed | null {
       products[k] = {
         cachedFiles: Number(v.cached_files ?? 0),
         cacheBytes: Number(v.cache_bytes ?? 0),
+        hotBytes: Number(v.hot_bytes ?? 0),
+        heavyBytes: Number(v.heavy_bytes ?? 0),
         requestsTotal: Number(v.requests_total ?? 0),
         cacheHits: Number(v.cache_hits ?? 0),
         cacheMisses: Number(v.cache_misses ?? 0),
@@ -78,13 +99,57 @@ export function parseDlHealthz(rawText: string): DlHealthzParsed | null {
         bytesServed: Number(v.bytes_served ?? 0),
       };
     }
+    let prewarm: DlPrewarmStats | undefined;
+    if (data.prewarm && typeof data.prewarm === "object") {
+      const pw = data.prewarm as Record<string, unknown>;
+      prewarm = {
+        enabled: Boolean(pw.enabled ?? false),
+        githubTokenConfigured: Boolean(pw.github_token_configured ?? false),
+        githubAuthStatus: typeof pw.github_auth_status === "string" ? pw.github_auth_status : "",
+        githubAuthFallbacksTotal: Number(pw.github_auth_fallbacks_total ?? 0),
+        githubLastAuthError: typeof pw.github_last_auth_error === "string" ? pw.github_last_auth_error : "",
+        githubRateLimit: Number(pw.github_rate_limit ?? 0),
+        githubRateRemaining: Number(pw.github_rate_remaining ?? 0),
+        githubRateResetAt: typeof pw.github_rate_reset_at === "string" ? pw.github_rate_reset_at : "",
+        githubTokenExpiresAt: typeof pw.github_token_expires_at === "string" ? pw.github_token_expires_at : "",
+        active: Boolean(pw.active ?? false),
+        queued: Boolean(pw.queued ?? false),
+        intervalSeconds: Number(pw.interval_seconds ?? 0),
+        leadSeconds: Number(pw.lead_seconds ?? 0),
+        debounceMs: Number(pw.debounce_ms ?? 0),
+        runsTotal: Number(pw.runs_total ?? 0),
+        asyncTriggersTotal: Number(pw.async_triggers_total ?? 0),
+        lastTriggerSource: typeof pw.last_trigger_source === "string" ? pw.last_trigger_source : "",
+        lastRunAt: typeof pw.last_run_at === "string" ? pw.last_run_at : "",
+        lastDurationMs: Number(pw.last_duration_ms ?? 0),
+        checkedTargets: Number(pw.checked_targets ?? 0),
+        warmedFiles: Number(pw.warmed_files ?? 0),
+        renewedFiles: Number(pw.renewed_files ?? 0),
+        freshFiles: Number(pw.fresh_files ?? 0),
+        skippedFiles: Number(pw.skipped_files ?? 0),
+        failedTargets: Number(pw.failed_targets ?? 0),
+        bytesFetched: Number(pw.bytes_fetched ?? 0),
+        lastError: typeof pw.last_error === "string" ? pw.last_error : "",
+      };
+    }
     return {
+      uptimeSeconds: Number(data.uptime_seconds ?? 0),
       cacheBytes: Number(data.cache_bytes ?? 0),
+      maxBytes: Number(data.max_bytes ?? 0),
+      hotBytes: Number(data.hot_bytes ?? 0),
+      hotMaxBytes: Number(data.hot_max_bytes ?? 0),
+      heavyBytes: Number(data.heavy_bytes ?? 0),
+      heavyMaxBytes: Number(data.heavy_max_bytes ?? 0),
       cachedFiles: Number(data.cached_files ?? 0),
+      routeCount: Number(data.route_count ?? 0),
+      keepVersions: Number(data.keep_versions ?? 0),
+      warmOnRange: Boolean(data.warm_on_range ?? false),
+      swrEnabled: Boolean(data.swr_enabled ?? false),
       diskAvailBytes: Number(data.disk_avail_bytes ?? 0),
       writesPausedLowDisk: Boolean(data.writes_paused_low_disk ?? false),
       rateLimited429: Number(data.rate_limited_429 ?? 0),
       productCount: Object.keys(products).length,
+      ...(prewarm ? { prewarm } : {}),
       products,
     };
   } catch {
@@ -139,7 +204,6 @@ export async function probeSingleHttpService(
 
     let detail: Record<string, unknown> = {};
     if (svc.parseDlHealthz && ok) {
-      // Bounded healthz JSON read (under 64 KiB)
       const text = (await resp.text()).slice(0, 65536);
       const parsed = parseDlHealthz(text);
       if (parsed) {
@@ -281,5 +345,168 @@ export async function runPublicHttpProbes(
     }
   }
 
+  for (let i = 0; i < PUBLIC_SERVICES.length; i += 1) {
+    const svc = PUBLIC_SERVICES[i]!;
+    const rec = results[i]!;
+    if (!svc.parseDlHealthz || !rec.ok) continue;
+    const pw = rec.detail.prewarm as DlPrewarmStats | undefined;
+    if (!pw || typeof pw !== "object") continue;
+    const targetHostId = svc.pushHost || "opl-hub-hk";
+    const endpointLabel = svc.endpoint || svc.name;
+    const prewarmKey = `alert:dl_prewarm:${targetHostId}`;
+    const prevPw = await getKvCache<{ active: boolean; summary?: string }>(env.DB, prewarmKey, nowIso);
+    const errText = (pw.lastError ?? "").trim();
+    const isAnomaly = !pw.enabled || pw.failedTargets > 0 || errText.length > 0;
+    if (isAnomaly && !prevPw?.active) {
+      const summary = !pw.enabled
+        ? `${endpointLabel} 静默预热调度已禁用 (enabled=false)`
+        : `预热轮次异常：失败目标 ${pw.failedTargets} 项（来源 ${pw.lastTriggerSource || "periodic"} · 耗时 ${pw.lastDurationMs} ms${errText ? ` · ${errText.slice(0, 140)}` : ""}）`;
+      await setKvCache(
+        env.DB,
+        prewarmKey,
+        { active: true, summary },
+        DNS_DRIFT_STATE_TTL_SEC,
+        Number.isFinite(nowMs) ? nowMs : Date.now(),
+      );
+      dnsTransitions.push({
+        eventType: "incident_open",
+        serviceId: `dl-prewarm:${targetHostId}`,
+        serviceName: `${svc.name} 静默预热`,
+        tier: svc.tier,
+        region: svc.region,
+        visibility: "private",
+        severity: "major",
+        statusCode: rec.statusCode,
+        latencyMs: pw.lastDurationMs || rec.latencyMs,
+        summary,
+        occurredAt: nowIso,
+      });
+    } else if (!isAnomaly && prevPw?.active) {
+      await setKvCache(
+        env.DB,
+        prewarmKey,
+        { active: false },
+        DNS_DRIFT_STATE_TTL_SEC,
+        Number.isFinite(nowMs) ? nowMs : Date.now(),
+      );
+      dnsTransitions.push({
+        eventType: "incident_resolved",
+        serviceId: `dl-prewarm:${targetHostId}`,
+        serviceName: `${svc.name} 静默预热`,
+        tier: svc.tier,
+        region: svc.region,
+        visibility: "private",
+        severity: "minor",
+        statusCode: rec.statusCode,
+        latencyMs: pw.lastDurationMs || rec.latencyMs,
+        summary: `静默预热已恢复正常（累计 ${pw.runsTotal} 轮 · 最近耗时 ${pw.lastDurationMs} ms · 失败目标 0 项）。`,
+        occurredAt: nowIso,
+      });
+    }
+
+    const ghAlerts = evaluateDlGitHubQuotaAlerts(pw, nowIso);
+    const ghMessages = Object.values(ghAlerts);
+    const ghQuotaKey = `alert:dl_github_quota:${targetHostId}`;
+    const prevGh = await getKvCache<{ active: boolean; summary?: string }>(env.DB, ghQuotaKey, nowIso);
+    if (ghMessages.length > 0 && !prevGh?.active) {
+      const summary = ghMessages.join("；");
+      await setKvCache(
+        env.DB,
+        ghQuotaKey,
+        { active: true, summary },
+        DNS_DRIFT_STATE_TTL_SEC,
+        Number.isFinite(nowMs) ? nowMs : Date.now(),
+      );
+      dnsTransitions.push({
+        eventType: "incident_open",
+        serviceId: `dl-github-quota:${targetHostId}`,
+        serviceName: `${svc.name} GitHub API 配额与令牌`,
+        tier: svc.tier,
+        region: svc.region,
+        visibility: "private",
+        severity: "dl:github_token_fallback" in ghAlerts || (pw.githubRateRemaining ?? 1) === 0 ? "major" : "minor",
+        statusCode: rec.statusCode,
+        latencyMs: rec.latencyMs,
+        summary,
+        occurredAt: nowIso,
+      });
+    } else if (ghMessages.length === 0 && prevGh?.active) {
+      await setKvCache(
+        env.DB,
+        ghQuotaKey,
+        { active: false },
+        DNS_DRIFT_STATE_TTL_SEC,
+        Number.isFinite(nowMs) ? nowMs : Date.now(),
+      );
+      const quotaText =
+        (pw.githubRateLimit ?? 0) > 0
+          ? `（当前配额 ${pw.githubRateRemaining ?? 0}/${pw.githubRateLimit}）`
+          : "";
+      dnsTransitions.push({
+        eventType: "incident_resolved",
+        serviceId: `dl-github-quota:${targetHostId}`,
+        serviceName: `${svc.name} GitHub API 配额与令牌`,
+        tier: svc.tier,
+        region: svc.region,
+        visibility: "private",
+        severity: "minor",
+        statusCode: rec.statusCode,
+        latencyMs: rec.latencyMs,
+        summary: `GitHub API 只读令牌与配额已恢复正常${quotaText}。`,
+        occurredAt: nowIso,
+      });
+    }
+  }
+
   return { results, transitions: [...baseTransitions, ...dnsTransitions] };
+}
+
+export const DL_GH_AUTH_QUOTA_LOW_REMAINING = 500;
+export const DL_GH_ANON_QUOTA_LOW_REMAINING = 15;
+export const DL_GH_TOKEN_EXPIRY_WARN_DAYS = 7;
+
+export function dlGitHubQuotaWarnFloor(limit: number): number {
+  if (!Number.isFinite(limit) || limit <= 0) return 0;
+  if (limit >= 1000) return Math.min(DL_GH_AUTH_QUOTA_LOW_REMAINING, Math.max(1, Math.floor(limit / 10)));
+  return Math.min(DL_GH_ANON_QUOTA_LOW_REMAINING, Math.max(1, Math.floor(limit / 4)));
+}
+
+export function evaluateDlGitHubQuotaAlerts(
+  pw: DlPrewarmStats | undefined,
+  nowIso?: string,
+): Record<string, string> {
+  const alerts: Record<string, string> = {};
+  if (!pw || typeof pw !== "object") return alerts;
+  const configured = Boolean(pw.githubTokenConfigured);
+  const status = (pw.githubAuthStatus ?? "").trim();
+  const limit = Number(pw.githubRateLimit ?? 0);
+  const remaining = Number(pw.githubRateRemaining ?? 0);
+  const fallbacks = Number(pw.githubAuthFallbacksTotal ?? 0);
+  const authErr = (pw.githubLastAuthError ?? "").trim();
+  const resetAt = (pw.githubRateResetAt ?? "").trim();
+  const expiresAt = (pw.githubTokenExpiresAt ?? "").trim();
+
+  if (status === "fallback_anon" || (configured && limit > 0 && limit <= 60)) {
+    const quotaPart = limit > 0 ? `，匿名池剩余 ${remaining}/${limit}` : "";
+    const errPart = authErr ? `（${authErr.slice(0, 120)}）` : "";
+    alerts["dl:github_token_fallback"] = `GitHub 只读令牌失效已自动回退匿名请求（累计回退 ${fallbacks} 次${quotaPart}）${errPart}`;
+  }
+  if (limit > 0) {
+    const floor = dlGitHubQuotaWarnFloor(limit);
+    if (remaining < floor) {
+      const resetPart = resetAt ? ` · 重置时间 ${resetAt}` : "";
+      alerts["dl:github_quota_low"] = `GitHub API 剩余配额低于阈值：${remaining}/${limit}（阈值 ${floor}${resetPart}）`;
+    }
+  }
+  if (expiresAt) {
+    const nowMs = nowIso ? Date.parse(nowIso) : Date.now();
+    const expMs = Date.parse(expiresAt);
+    if (Number.isFinite(nowMs) && Number.isFinite(expMs)) {
+      const daysLeft = (expMs - nowMs) / 86_400_000;
+      if (daysLeft <= DL_GH_TOKEN_EXPIRY_WARN_DAYS) {
+        alerts["dl:github_token_expiring"] = `GitHub 只读令牌将于 ${daysLeft.toFixed(1)} 天内到期（${expiresAt}）`;
+      }
+    }
+  }
+  return alerts;
 }

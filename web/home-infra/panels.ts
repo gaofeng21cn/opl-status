@@ -4,6 +4,7 @@ import type {
   HomeInfraSiteDevice,
   HomeInfraStoredSnapshot,
   HomeInfraView,
+  PrivateTopologyOverride,
 } from "../../src/types.ts";
 import { renderBlueprintInspector } from "../shared/blueprint-topology.ts";
 import {
@@ -19,10 +20,8 @@ import { deviceStatusToHealth, isGatewayDevice, nodeMetricsFromRecord, unifiStat
 import {
   HOME_DEDUP_LOCAL_SHORTNAMES,
   HOME_SWITCH_SHORTNAMES,
-  HOME_TOPOLOGY_CONFIG,
-  matchHomeDeviceRole,
-  resolveSiteDeviceCanonicalMeta,
-  resolveSiteDisplayName,
+  type ResolvedTenantTopology,
+  resolveEffectiveTopology,
 } from "./topology-config.ts";
 import type {
   HomeInfraPageState,
@@ -45,6 +44,64 @@ export function renderInspectorPanel(
   });
 }
 
+export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageState): string {
+  const space = hi.tenantSpace;
+  const tokens = space?.tokens ?? [];
+  const origin = typeof window !== "undefined" ? window.location.origin : "https://status.example.com";
+
+  const newTokenBanner = state.newTokenPlaintext
+    ? `
+      <div class="notice-bar" style="margin-bottom:12px;border-color:var(--ok);background:color-mix(in srgb,var(--ok) 10%,var(--bg-card))">
+        <div style="font-weight:600;margin-bottom:4px">已签发新的私有空间上报令牌（明文仅展示一次，请立即复制保存）：</div>
+        <code class="mono" style="display:block;padding:8px 10px;border-radius:8px;background:var(--bg-subtle);user-select:all;word-break:break-all">${esc(state.newTokenPlaintext)}</code>
+      </div>
+    `
+    : "";
+
+  const tokenRows =
+    tokens.length > 0
+      ? tokens
+          .map(
+            (tk) => `
+          <div class="mini-item" style="align-items:center;gap:10px">
+            <div style="min-width:0;flex:1">
+              <strong>${esc(tk.label)}</strong>
+              <span class="badge badge-neutral mono" style="margin-left:6px">${esc(tk.prefix)}…</span>
+              <div class="resource-id-sub mono">权限域：${esc(tk.scopes.join(", "))} · 创建于 ${esc(fmtLocalTime(tk.createdAt))}${tk.lastUsedAt ? ` · 最近上报 ${esc(fmtLocalTime(tk.lastUsedAt))}` : " · 尚未使用"}</div>
+            </div>
+            <button type="button" class="btn btn-sm" data-revoke-tenant-token="${esc(tk.id)}">吊销</button>
+          </div>
+        `,
+          )
+          .join("")
+      : `<div class="mini-item"><span style="color:var(--text-muted)">当前尚未签发自助上报令牌，点击下方按钮生成专属 <code>opls_</code> Bearer Token。</span></div>`;
+
+  return `
+    <section class="section-card" aria-label="私有空间加密与接入凭证" style="margin-bottom:16px">
+      <div class="subpack-header" style="padding:0;border:0;background:transparent;margin-bottom:10px">
+        <div>
+          <h2 style="margin:0">私有空间加密金库与接入凭证</h2>
+          <p class="region-subtitle" style="margin:3px 0 0">基于 OIDC <code>sub=${esc(space?.tenantSub ?? hi.tenantSub ?? "self")}</code> 强绑定与 HKDF + AES-256-GCM 独立密文隔离，其他管理员即使拥有数据库只读权限亦无法跨租户解密。</p>
+        </div>
+        <span class="badge badge-ok mono">${esc(space?.encryption ?? "AES-256-GCM")}</span>
+      </div>
+      ${newTokenBanner}
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px">
+        <input type="text" id="new-tenant-token-label" placeholder="采集节点备注（如 home-collector / mac-studio）" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-subtle);color:var(--text-primary);min-width:240px;font-size:12.5px" />
+        <button type="button" id="create-tenant-token-btn" class="btn btn-sm btn-primary">签发上报 Token</button>
+      </div>
+      <div class="home-details-stack" style="margin-bottom:12px">${tokenRows}</div>
+      <details style="font-size:12px;color:var(--text-muted)">
+        <summary style="cursor:pointer;font-weight:500">查看采集端推送 API 示例（支持随 payload 动态附带自定义 <code>topologyConfig</code>）</summary>
+        <pre class="mono" style="margin:8px 0 0;padding:10px 12px;border-radius:8px;background:var(--bg-subtle);border:1px solid var(--border);overflow-x:auto;white-space:pre">curl -fsS -X POST "${esc(origin)}/api/ingest/home-infra" \\
+  -H "Authorization: Bearer opls_your_tenant_token" \\
+  -H "Content-Type: application/json" \\
+  -d '{"collectorHost":"my-edge-node","collectedAt":"2026-12-10T00:00:00Z","localNodes":[],"sites":[],"backups":[]}'</pre>
+      </details>
+    </section>
+  `;
+}
+
 function isGroupExpanded(expanded: boolean | ReadonlySet<string>, groupId: string): boolean {
   return typeof expanded === "boolean" ? expanded : expanded.has(groupId);
 }
@@ -52,9 +109,11 @@ function isGroupExpanded(expanded: boolean | ReadonlySet<string>, groupId: strin
 export function resolveHomeDeviceTopoTarget(
   dev: HomeInfraSiteDevice,
   expanded: boolean | ReadonlySet<string>,
+  override?: PrivateTopologyOverride,
 ): { targetTab: string; targetNodeId: string } {
-  const cfg = HOME_TOPOLOGY_CONFIG;
-  switch (matchHomeDeviceRole(dev)) {
+  const resolved = resolveEffectiveTopology(override);
+  const cfg = resolved.home;
+  switch (resolved.matchHomeDeviceRole(dev)) {
     case "gateway":
       return { targetTab: "home", targetNodeId: cfg.gateway.id };
     case "sw-poe":
@@ -92,7 +151,12 @@ export function resolveHomeDeviceTopoTarget(
   }
 }
 
-function resolveLocalNodeCanonical(id: string, fallbackName: string, category: string): {
+function resolveLocalNodeCanonical(
+  id: string,
+  fallbackName: string,
+  category: string,
+  resolved: ResolvedTenantTopology,
+): {
   assetId: string;
   name: string;
   model: string;
@@ -104,7 +168,7 @@ function resolveLocalNodeCanonical(id: string, fallbackName: string, category: s
   guestTag?: string;
   childCount?: number;
 } {
-  const cfg = HOME_TOPOLOGY_CONFIG;
+  const cfg = resolved.home;
   switch (id) {
     case cfg.gateway.id:
       return {
@@ -171,7 +235,7 @@ function resolveLocalNodeCanonical(id: string, fallbackName: string, category: s
         name: cfg.haos.defaultName,
         model: cfg.haos.defaultModel,
         domain: "compute",
-        domainLabel: "智能家居中枢",
+        domainLabel: "自动化中枢",
         entityKind: "vm",
         parentAssetId: cfg.r76s2.assetId,
         guestTag: "VM 101",
@@ -210,19 +274,24 @@ function resolveLocalNodeCanonical(id: string, fallbackName: string, category: s
         assetId: id,
         name: fallbackName,
         model: category.toUpperCase(),
-        domain: category === "nas" ? "storage" : category === "power" ? "power" : category === "gateway" || category === "router" ? "network" : "compute",
+        domain:
+          category === "nas"
+            ? "storage"
+            : category === "power"
+              ? "power"
+              : category === "gateway" || category === "router"
+                ? "network"
+                : "compute",
         domainLabel: category === "nas" ? "存储与 NAS" : category === "power" ? "电源保护" : "算力与服务",
         entityKind: "physical",
       };
   }
 }
 
-function inventorySiteRank(row: InventoryRow): number {
+function inventorySiteRank(row: InventoryRow, primaryHomeLabel: string): number {
   if (row.managedFriend) return 4;
-  if (row.siteLabel === "家庭主网") return 0;
-  if (row.siteLabel === "实验室") return 1;
-  if (row.siteLabel === "医院驻点") return 2;
-  return 3;
+  if (row.siteLabel === primaryHomeLabel) return 0;
+  return 1;
 }
 
 function inventoryTierRank(row: InventoryRow): number {
@@ -232,27 +301,12 @@ function inventoryTierRank(row: InventoryRow): number {
   if (id.includes("-sw-") || row.domainLabel === "核心交换") return 30;
   if (row.entityKind === "host" || id.includes("-hv-") || row.domain === "compute") return 40;
   if (row.domain === "storage" || id.includes("-nas-")) return 50;
-  if (id.includes("-ap-2703-")) return 60;
-  if (id.includes("-ap-2702-")) return 62;
-  if (id.includes("-ap-2603-")) return 64;
   if (id.includes("-ap-") || id.includes("-wifi-") || row.domainLabel === "无线 AP") return 66;
   if (id.includes("-cam-") || id.includes("-kvm-") || row.domainLabel === "Protect 安防") return 70;
   if (id.includes("-pwr-ups")) return 80;
   if (id.includes("-pwr-rps")) return 81;
   if (row.domain === "power" || id.includes("-pwr-")) return 82;
   return 90;
-}
-
-function compareRootInventoryRows(a: InventoryRow, b: InventoryRow): number {
-  const siteDiff = inventorySiteRank(a) - inventorySiteRank(b);
-  if (siteDiff !== 0) return siteDiff;
-  if (a.siteLabel !== b.siteLabel) {
-    const labelDiff = a.siteLabel.localeCompare(b.siteLabel, "zh-CN");
-    if (labelDiff !== 0) return labelDiff;
-  }
-  const tierDiff = inventoryTierRank(a) - inventoryTierRank(b);
-  if (tierDiff !== 0) return tierDiff;
-  return (a.assetId ?? a.name).localeCompare(b.assetId ?? b.name, "en", { numeric: true });
 }
 
 function extractGuestVmid(tag?: string): number {
@@ -275,10 +329,13 @@ export function buildInventoryRows(
   snap: HomeInfraStoredSnapshot,
   expanded: boolean | ReadonlySet<string>,
 ): InventoryRow[] {
-  const localRows: InventoryRow[] = [];
+  const resolved = resolveEffectiveTopology(snap.topologyConfig);
+  const homeSite = snap.sites.find((s) => !s.managedFriend && s.name.toLowerCase().includes("home")) ?? snap.sites[0];
+  const primaryHomeLabel = resolved.resolveSiteDisplayName(homeSite?.name ?? "home");
 
+  const localRows: InventoryRow[] = [];
   for (const n of snap.localNodes) {
-    const canon = resolveLocalNodeCanonical(n.id, n.name, n.category);
+    const canon = resolveLocalNodeCanonical(n.id, n.name, n.category, resolved);
     const metricText = nodeMetricsFromRecord(n.metrics)
       .slice(0, 3)
       .map((m) => `${m.label}: ${m.value}`)
@@ -295,7 +352,7 @@ export function buildInventoryRows(
       parentAssetId: canon.parentAssetId,
       guestTag: canon.guestTag,
       childCount: canon.childCount,
-      siteLabel: "家庭主网",
+      siteLabel: primaryHomeLabel,
       ip: n.ip,
       state: n.state,
       statusText: n.ok ? (typeof n.latencyMs === "number" ? `在线 · ${n.latencyMs}ms` : "在线") : "异常",
@@ -310,21 +367,21 @@ export function buildInventoryRows(
   for (const site of snap.sites) {
     const isHome = !site.managedFriend && site.name.toLowerCase().includes("home");
     const friend = Boolean(site.managedFriend);
-    const siteZh = resolveSiteDisplayName(site.name);
+    const siteZh = resolved.resolveSiteDisplayName(site.name);
     for (const dev of site.devices) {
       if (isHome && HOME_DEDUP_LOCAL_SHORTNAMES.has(dev.shortname.toUpperCase())) {
         continue;
       }
       const isGw = isGatewayDevice(site, dev);
-      const canon = resolveSiteDeviceCanonicalMeta(site.name, dev, isGw);
+      const canon = resolved.resolveSiteDeviceCanonicalMeta(site.name, dev, isGw);
       const target = isHome
-        ? resolveHomeDeviceTopoTarget(dev, expanded)
+        ? resolveHomeDeviceTopoTarget(dev, expanded, snap.topologyConfig)
         : {
             targetTab: `site:${site.id}`,
             targetNodeId: isGw ? `site:${site.id}` : `${site.id}:${dev.name}`,
           };
 
-      const homeRole = isHome ? matchHomeDeviceRole(dev) : null;
+      const homeRole = isHome ? resolved.matchHomeDeviceRole(dev) : null;
       const isPower = homeRole === "ups" || homeRole === "rps";
       const isCamera = homeRole === "camera" || dev.productLine === "protect";
       const isSwitch = HOME_SWITCH_SHORTNAMES.has(dev.shortname.toUpperCase());
@@ -369,7 +426,17 @@ export function buildInventoryRows(
     }
   }
 
-  rootRows.sort(compareRootInventoryRows);
+  rootRows.sort((a, b) => {
+    const siteDiff = inventorySiteRank(a, primaryHomeLabel) - inventorySiteRank(b, primaryHomeLabel);
+    if (siteDiff !== 0) return siteDiff;
+    if (a.siteLabel !== b.siteLabel) {
+      const labelDiff = a.siteLabel.localeCompare(b.siteLabel, "zh-CN");
+      if (labelDiff !== 0) return labelDiff;
+    }
+    const tierDiff = inventoryTierRank(a) - inventoryTierRank(b);
+    if (tierDiff !== 0) return tierDiff;
+    return (a.assetId ?? a.name).localeCompare(b.assetId ?? b.name, "en", { numeric: true });
+  });
   for (const list of guestsByHost.values()) {
     list.sort(compareGuestInventoryRows);
   }
@@ -404,7 +471,9 @@ export function renderInventorySection(snap: HomeInfraStoredSnapshot, state: Hom
     return true;
   });
 
-  const visibleHostAssetIds = new Set(filteredInventory.filter((r) => r.entityKind === "host" && r.assetId).map((r) => r.assetId!));
+  const visibleHostAssetIds = new Set(
+    filteredInventory.filter((r) => r.entityKind === "host" && r.assetId).map((r) => r.assetId!),
+  );
 
   const filterPills: Array<{ id: InventoryDomainFilter; label: string }> = [
     { id: "all", label: `全部 (${allInventory.filter((r) => state.showFriendDevices || !r.managedFriend).length})` },
@@ -509,8 +578,11 @@ function fmtUptime(seconds: number | null | undefined): string {
   return days > 0 ? `${days}天 ${hrs}小时` : `${hrs}小时`;
 }
 
-function resolvePveHostCanonical(host: HomeInfraPveHostVitals): { name: string; model: string } {
-  const cfg = HOME_TOPOLOGY_CONFIG;
+function resolvePveHostCanonical(
+  host: HomeInfraPveHostVitals,
+  resolved: ResolvedTenantTopology,
+): { name: string; model: string } {
+  const cfg = resolved.home;
   if (host.nodeId === cfg.r76s1.id || host.id === cfg.r76s1.assetId) {
     return { name: cfg.r76s1.defaultName, model: cfg.r76s1.defaultModel };
   }
@@ -520,8 +592,8 @@ function resolvePveHostCanonical(host: HomeInfraPveHostVitals): { name: string; 
   return { name: host.displayName, model: "" };
 }
 
-function renderPveHostCard(host: HomeInfraPveHostVitals): string {
-  const canonHost = resolvePveHostCanonical(host);
+function renderPveHostCard(host: HomeInfraPveHostVitals, resolved: ResolvedTenantTopology): string {
+  const canonHost = resolvePveHostCanonical(host, resolved);
   const hasMem = host.memTotalMib > 0;
   const memUsed = hasMem ? Math.max(0, host.memTotalMib - host.memAvailMib) : 0;
   const memPct = hasMem ? Math.round((memUsed / host.memTotalMib) * 100) : 0;
@@ -561,7 +633,7 @@ function renderPveHostCard(host: HomeInfraPveHostVitals): string {
             : ""
         }
       </div>`
-    : `<p class="home-empty-hint">已通过 HTTPS 探活在线；在 <code>/etc/opl-home-telemetry.env</code> 配置只读 <code>PVE_R76S1_API_TOKEN</code> 后将自动展现内存与根磁盘指标。</p>`;
+    : `<p class="home-empty-hint">已通过 HTTPS 探活在线；配置只读 API 令牌后将自动展现内存与根磁盘指标。</p>`;
 
   return `
     <div class="pve-host-card" data-jump-tab="home" data-jump-node="${esc(host.nodeId)}" tabindex="0" role="button">
@@ -584,6 +656,7 @@ function renderPveHostCard(host: HomeInfraPveHostVitals): string {
 }
 
 export function renderBackupsSection(snap: HomeInfraStoredSnapshot): string {
+  const resolved = resolveEffectiveTopology(snap.topologyConfig);
   const backupsOk = snap.backups.filter((b) => b.ok).length;
   const cardsHtml =
     snap.backups.length > 0
@@ -612,7 +685,7 @@ export function renderBackupsSection(snap: HomeInfraStoredSnapshot): string {
           <h2 style="margin:0">异机备份与快照</h2>
           <span class="badge ${backupsOk === snap.backups.length ? "badge-ok" : "badge-warn"}">${backupsOk}/${snap.backups.length} 正常</span>
         </div>
-        <span class="mono" style="font-size:0.75rem;color:var(--text-muted)">UNAS Pro 4 · NFS / Hyper Backup</span>
+        <span class="mono" style="font-size:0.75rem;color:var(--text-muted)">${esc(resolved.home.unas.defaultName)} · NFS / Snapshot</span>
       </div>
       <div class="home-backup-grid">${cardsHtml}</div>
     </section>
@@ -625,12 +698,13 @@ export function renderOpsSplitSection(
   generatedAt: string,
   buildDateSeriesFn: (days: number, endIso: string) => string[],
 ): string {
+  const resolved = resolveEffectiveTopology(snap.topologyConfig);
   let pveHostsHtml = "";
   if (snap.pveHosts && snap.pveHosts.length > 0) {
     pveHostsHtml = `
       <div class="collector-vitals" style="margin-top:0;padding-top:0;border-top:0">
         <div class="pve-hosts-grid">
-          ${snap.pveHosts.map(renderPveHostCard).join("")}
+          ${snap.pveHosts.map((h) => renderPveHostCard(h, resolved)).join("")}
         </div>
       </div>`;
   } else if (snap.collector) {
@@ -655,6 +729,8 @@ export function renderOpsSplitSection(
           </div>
         </div>
       </div>`;
+  } else {
+    pveHostsHtml = `<p class="home-empty-hint">采集节点 <code>${esc(snap.collectorHost)}</code> 在线，未上报虚拟化宿主机细分指标。</p>`;
   }
 
   const dates30 = buildDateSeriesFn(30, generatedAt || snap.receivedAt);
@@ -702,7 +778,7 @@ export function renderOpsSplitSection(
     <div class="home-ops-split">
       <section class="section-card">
         <div class="subpack-header" style="padding:0;border:0;background:transparent;margin-bottom:10px">
-          <h2 style="margin:0">家庭双 PVE 宿主机健康</h2>
+          <h2 style="margin:0">虚拟化与采集宿主机健康</h2>
           ${hostBadge}
         </div>
         ${pveHostsHtml}

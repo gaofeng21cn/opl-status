@@ -17,12 +17,15 @@ const DEFAULT_CONFIGURED_HOST = (() => {
   }
 })();
 
-const CRITICAL_FLUSH_PREFIXES = ["/api/admin/"];
+const CRITICAL_FLUSH_PREFIXES = ["/api/admin/", "/api/tenant/"];
 const CRITICAL_FLUSH_PATHS = new Set([
   "/auth/callback",
+  "/auth/token-login",
   "/auth/logout",
   "/api/ingest/host",
   "/api/ingest/home-infra",
+  "/api/ingest/autocast/production",
+  "/api/ingest/autocast/publish",
   "/api/ingest/opl-link-push",
   "/api/push-bind/complete",
 ]);
@@ -40,7 +43,12 @@ export function buildNodeEnv(db: D1Database, rawEnv: NodeJS.ProcessEnv = process
     OIDC_CLIENT_ID: rawEnv.OIDC_CLIENT_ID?.trim() || deployConfig.oidc.clientId,
     ALLOWED_ADMIN_EMAILS: rawEnv.ALLOWED_ADMIN_EMAILS?.trim() || undefined,
     HOME_INFRA_OWNER_EMAIL: rawEnv.HOME_INFRA_OWNER_EMAIL?.trim() || INSTANCE_CONFIG.homeInfra.defaultOwnerEmail,
+    HOME_INFRA_OWNER_SUB: rawEnv.HOME_INFRA_OWNER_SUB?.trim() || undefined,
     HOME_INFRA_INGEST_TOKEN: rawEnv.HOME_INFRA_INGEST_TOKEN?.trim() || undefined,
+    AUTOCAST_INGEST_TOKEN: rawEnv.AUTOCAST_INGEST_TOKEN?.trim() || undefined,
+    TENANT_VAULT_KEY: rawEnv.TENANT_VAULT_KEY?.trim() || undefined,
+    ADMIN_ACCESS_TOKEN: rawEnv.ADMIN_ACCESS_TOKEN?.trim() || undefined,
+    ADMIN_TOKEN_EMAIL: rawEnv.ADMIN_TOKEN_EMAIL?.trim() || undefined,
     GCP_PROJECT_ID: rawEnv.GCP_PROJECT_ID?.trim() || deployConfig.primary.projectId,
     GCP_BILLING_ACCOUNT_ID: rawEnv.GCP_BILLING_ACCOUNT_ID?.trim() || deployConfig.primary.billingAccountId,
     GCP_BACKUP_BUCKET: rawEnv.GCP_BACKUP_BUCKET?.trim() || deployConfig.primary.backupBucket,

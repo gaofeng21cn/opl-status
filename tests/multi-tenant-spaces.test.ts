@@ -1,0 +1,446 @@
+import { describe, expect, it } from "vitest";
+import { handleHttpRequest } from "../src/api.ts";
+import { sha256Hex, signPayload } from "../src/auth/oidc.ts";
+import { setKvCache } from "../src/storage.ts";
+import { openTenantJson } from "../src/tenant/vault.ts";
+import type { Env, HomeInfraPayload } from "../src/types.ts";
+import { buildHomeTopologyGraph, buildMultiSiteTopologyGraph } from "../web/home-infra/graph-builder.ts";
+import { createTestD1 } from "./d1-mock.ts";
+import { makeEnv } from "./helpers.ts";
+
+async function issueSignedTestSessionCookie(
+  env: Env,
+  user: { sub: string; email: string; name: string; role: string },
+): Promise<string> {
+  const sid = `sid-${user.sub}-${Date.now()}`;
+  const sessionHash = await sha256Hex(sid);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const expSec = Math.floor(nowMs / 1000) + 3600;
+  const expiresAt = new Date(expSec * 1000).toISOString();
+
+  await env.DB.prepare(
+    `INSERT INTO sessions (session_hash, sub, email, name, role, notification_email, notification_email_verified, oidc_access_token, created_at, expires_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, null, ?7, ?8)`,
+  )
+    .bind(sessionHash, user.sub, user.email, user.name, user.role, user.email, nowIso, expiresAt)
+    .run();
+
+  const signed = await signPayload(
+    env.SESSION_SECRET,
+    JSON.stringify({
+      v: 1,
+      sid,
+      sub: user.sub,
+      email: user.email,
+      name: user.name,
+      role: user.role,
+      notificationEmail: user.email,
+      notificationEmailVerified: true,
+      exp: expSec,
+      d1Persisted: true,
+    }),
+  );
+  return `opl_status_sid=${encodeURIComponent(signed)}`;
+}
+
+describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self-Service Tokens)", () => {
+  it("isolates admin tenant vs regular OIDC tenant private spaces, encrypts D1 payloads, and supports dynamic topologyConfig", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      TENANT_VAULT_KEY: "unit-test-master-vault-secret-32chars!!",
+    });
+
+    const aliceCookie = await issueSignedTestSessionCookie(env, {
+      sub: "6",
+      email: "alice@example.org",
+      name: "Alice PI",
+      role: "admin",
+    });
+    const bobCookie = await issueSignedTestSessionCookie(env, {
+      sub: "42",
+      email: "bob@example.org",
+      name: "Bob Member",
+      role: "member",
+    });
+
+    // 1. Both tenants mint their own self-service opls_ ingest tokens
+    const aliceTkResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/tenant/tokens`, {
+        method: "POST",
+        headers: {
+          Origin: env.APP_ORIGIN,
+          Cookie: aliceCookie,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ label: "alice-home-pve", scopes: ["home_infra", "autocast"] }),
+      }),
+      env,
+    );
+    expect(aliceTkResp.status).toBe(200);
+    const aliceTkJson = (await aliceTkResp.json()) as {
+      ok: boolean;
+      token: string;
+      tokenInfo: { id: string };
+    };
+    expect(aliceTkJson.ok).toBe(true);
+    expect(aliceTkJson.token.startsWith("opls_")).toBe(true);
+
+    const bobTkResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/tenant/tokens`, {
+        method: "POST",
+        headers: {
+          Origin: env.APP_ORIGIN,
+          Cookie: bobCookie,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ label: "bob-mini-router", scopes: ["home_infra"] }),
+      }),
+      env,
+    );
+    expect(bobTkResp.status).toBe(200);
+    const bobTkJson = (await bobTkResp.json()) as {
+      ok: boolean;
+      token: string;
+      tokenInfo: { id: string };
+    };
+    expect(bobTkJson.token.startsWith("opls_")).toBe(true);
+
+    // 2. Bob cannot revoke Alice's token, nor access /api/admin/*
+    const crossRevoke = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/tenant/tokens?id=${encodeURIComponent(aliceTkJson.tokenInfo.id)}`, {
+        method: "DELETE",
+        headers: { Origin: env.APP_ORIGIN, Cookie: bobCookie },
+      }),
+      env,
+    );
+    const crossRevokeJson = (await crossRevoke.json()) as { deleted: boolean };
+    expect(crossRevokeJson.deleted).toBe(false);
+
+    const bobAdminAlerts = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/admin/alerts`, {
+        headers: { Cookie: bobCookie },
+      }),
+      env,
+    );
+    expect(bobAdminAlerts.status).toBe(403);
+
+    const bobAdminRefresh = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/admin/refresh`, {
+        method: "POST",
+        headers: { Origin: env.APP_ORIGIN, Cookie: bobCookie },
+      }),
+      env,
+    );
+    expect(bobAdminRefresh.status).toBe(403);
+
+    // 3. Alice pushes rich multi-site home-infra with custom topologyConfig + AutoCast production
+    const aliceHomePayload: HomeInfraPayload = {
+      collectorHost: "alice-hv-02",
+      collectedAt: "2026-12-10T10:00:00Z",
+      wan: {
+        status: "online",
+        downloadMbps: 920,
+        uploadMbps: 110,
+        latencyMs: 4.2,
+        clients: 48,
+        source: "UniFi",
+      },
+      localNodes: [
+        {
+          id: "home-gateway",
+          name: "Alice Core Gateway",
+          category: "gateway",
+          ip: "10.10.0.1",
+          ok: true,
+          state: "operational",
+          summary: "Dual-WAN active",
+        },
+        {
+          id: "r76s-1",
+          name: "Alice Edge PVE #1",
+          category: "pve",
+          ip: "10.10.0.2",
+          ok: true,
+          state: "operational",
+          summary: "PVE healthy",
+        },
+      ],
+      sites: [
+        {
+          id: "site-alice-home",
+          name: "Alice-Home",
+          model: "UDM Pro Max",
+          state: "operational",
+          connected: true,
+          deviceTotal: 12,
+          deviceOnline: 12,
+          coreDevices: [],
+          devices: [
+            { name: "Alice-Core", model: "UDM Pro Max", shortname: "UDMEA4C", status: "online", ip: "10.10.0.1" },
+            { name: "FloorA-Living", model: "U6 Ent IW", shortname: "U6EIW", status: "online", ip: "10.10.0.21" },
+          ],
+        },
+        {
+          id: "site-alice-lab",
+          name: "Alice-Studio",
+          model: "UDR",
+          state: "operational",
+          connected: true,
+          deviceTotal: 2,
+          deviceOnline: 2,
+          coreDevices: [],
+          devices: [],
+        },
+      ],
+      backups: [{ name: "Daily Snapshot", ok: true, ageHours: 2.5, detail: "OK" }],
+      topologyConfig: {
+        siteDisplayNames: {
+          "alice-home": "Alice 主宅核心网",
+          "alice-studio": "Alice 创作工作室",
+        },
+        apGroupPrefixes: {
+          wiredA: "FloorA-",
+        },
+        home: {
+          wan: { label: "Alice 千兆光纤边界" },
+          gateway: { defaultName: "Alice 核心防火墙" },
+        },
+      },
+    };
+
+    const aliceIngestResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/ingest/home-infra`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${aliceTkJson.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(aliceHomePayload),
+      }),
+      env,
+    );
+    expect(aliceIngestResp.status).toBe(200);
+
+    const aliceAcResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/ingest/autocast/production`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${aliceTkJson.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          collectorHost: "alice-mac-studio",
+          collectedAt: "2026-12-10T10:00:00Z",
+          summary: {
+            totalSeries: 3,
+            totalPlannedEpisodes: 18,
+            totalSealedEpisodes: 18,
+            papercutSeries: 3,
+            papercutEpisodes: 18,
+            t1VividEpisodes: 0,
+            collageEpisodes: 0,
+            catalogCheckOk: true,
+            qualityDebtCount: 0,
+          },
+          series: [],
+        }),
+      }),
+      env,
+    );
+    expect(aliceAcResp.status).toBe(200);
+
+    // 4. Bob pushes his own generic home-infra (and cannot push autocast because his token lacks 'autocast' scope)
+    const bobForbiddenAc = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/ingest/autocast/production`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${bobTkJson.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          collectorHost: "bob-mac",
+          collectedAt: "2026-12-10T10:01:00Z",
+          summary: {
+            totalSeries: 1,
+            totalPlannedEpisodes: 1,
+            totalSealedEpisodes: 1,
+            papercutSeries: 1,
+            papercutEpisodes: 1,
+            t1VividEpisodes: 0,
+            collageEpisodes: 0,
+            catalogCheckOk: true,
+            qualityDebtCount: 0,
+          },
+          series: [],
+        }),
+      }),
+      env,
+    );
+    expect(bobForbiddenAc.status).toBe(403);
+
+    const bobIngestResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/ingest/home-infra`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${bobTkJson.token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          collectorHost: "bob-nuc",
+          collectedAt: "2026-12-10T10:02:00Z",
+          localNodes: [
+            {
+              id: "bob-synology",
+              name: "Bob Private NAS",
+              category: "nas",
+              ip: "172.16.8.10",
+              ok: true,
+              state: "operational",
+              summary: "RAID1 healthy",
+            },
+          ],
+          sites: [
+            {
+              id: "bob-apt",
+              name: "Bob-Apartment",
+              model: "UXG Max",
+              state: "operational",
+              connected: true,
+              deviceTotal: 1,
+              deviceOnline: 1,
+              coreDevices: [],
+              devices: [],
+            },
+          ],
+          backups: [],
+        }),
+      }),
+      env,
+    );
+    expect(bobIngestResp.status).toBe(200);
+
+    // 5. Verify raw D1 ciphertext is AES-256-GCM encrypted & bound to tenant_sub AAD
+    const rawVaultRows = await db
+      .prepare(`SELECT tenant_sub, entry_key, ciphertext FROM tenant_vault_entries`)
+      .all<{ tenant_sub: string; entry_key: string; ciphertext: string }>();
+    expect((rawVaultRows.results ?? []).length).toBeGreaterThanOrEqual(4);
+    for (const row of rawVaultRows.results ?? []) {
+      expect(row.ciphertext.startsWith("v1.")).toBe(true);
+      expect(row.ciphertext).not.toContain("10.10.0.1");
+      expect(row.ciphertext).not.toContain("172.16.8.10");
+      expect(row.ciphertext).not.toContain("Alice 主宅核心网");
+      expect(row.ciphertext).not.toContain("Bob Private NAS");
+    }
+
+    const aliceSnapRow = (rawVaultRows.results ?? []).find(
+      (r) => r.tenant_sub === "6" && r.entry_key === "home_infra:snapshot",
+    )!;
+    const wrongTenantDecrypt = await openTenantJson(env, "42", "home_infra:snapshot", aliceSnapRow.ciphertext);
+    expect(wrongTenantDecrypt).toBeNull();
+
+    // 6. Verify /api/status strictly isolates Alice (admin + sub=6) vs Bob (non-admin + sub=42)
+    const aliceStatusResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/status`, { headers: { Cookie: aliceCookie } }),
+      env,
+    );
+    const aliceStatus = (await aliceStatusResp.json()) as {
+      authenticated: boolean;
+      isAdmin: boolean;
+      hosts?: Record<string, unknown>;
+      homeInfra?: { ownerEmail: string; snapshot: NonNullable<HomeInfraPayload> & { receivedAt: string; derivedState: "operational" } };
+      autoCast?: { ownerEmail: string; funnel: { sealedEpisodes: number } };
+    };
+    expect(aliceStatus.authenticated).toBe(true);
+    expect(aliceStatus.isAdmin).toBe(true);
+    expect(aliceStatus.hosts).toBeDefined();
+    expect(aliceStatus.homeInfra?.ownerEmail).toBe("alice@example.org");
+    expect(aliceStatus.homeInfra?.snapshot.collectorHost).toBe("alice-hv-02");
+    expect(aliceStatus.autoCast?.funnel.sealedEpisodes).toBe(18);
+
+    // Dynamic topology graph renders Alice's custom topology labels
+    const aliceHomeGraph = buildHomeTopologyGraph(aliceStatus.homeInfra!.snapshot);
+    expect(aliceHomeGraph.nodes.some((n) => n.label === "Alice 千兆光纤边界")).toBe(true);
+    expect(aliceHomeGraph.nodes.some((n) => n.label === "Alice 核心防火墙")).toBe(true);
+    const aliceMultiGraph = buildMultiSiteTopologyGraph(aliceStatus.homeInfra!.snapshot);
+    expect(aliceMultiGraph.caption).toContain("Alice 主宅核心网");
+    expect(aliceMultiGraph.caption).toContain("Alice 创作工作室");
+
+    const bobStatusResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/status`, { headers: { Cookie: bobCookie } }),
+      env,
+    );
+    const bobStatus = (await bobStatusResp.json()) as {
+      authenticated: boolean;
+      isAdmin: boolean;
+      hosts?: unknown;
+      billing?: unknown;
+      runtimeEnv?: unknown;
+      homeInfra?: { ownerEmail: string; snapshot: NonNullable<HomeInfraPayload> & { receivedAt: string; derivedState: "operational" } };
+      autoCast?: unknown;
+    };
+    expect(bobStatus.authenticated).toBe(true);
+    expect(bobStatus.isAdmin).toBe(false);
+    expect(bobStatus.hosts).toBeUndefined();
+    expect(bobStatus.billing).toBeUndefined();
+    expect(bobStatus.runtimeEnv).toBeUndefined();
+    expect(bobStatus.autoCast).toBeUndefined();
+    expect(bobStatus.homeInfra?.ownerEmail).toBe("bob@example.org");
+    expect(bobStatus.homeInfra?.snapshot.collectorHost).toBe("bob-nuc");
+
+    // Dynamic auto-discovery graph renders Bob's arbitrary localNodes without starter blueprint mismatch
+    const bobHomeGraph = buildHomeTopologyGraph(bobStatus.homeInfra!.snapshot);
+    expect(bobHomeGraph.nodes.some((n) => n.label === "Bob Private NAS")).toBe(true);
+  });
+
+  it("transparently migrates legacy single-tenant kv_cache snapshots into owner_sub encrypted vault and purges plaintext", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      HOME_INFRA_OWNER_EMAIL: "legacy-owner@example.org",
+      HOME_INFRA_OWNER_SUB: "99",
+      TENANT_VAULT_KEY: "legacy-migration-vault-secret-key!!",
+    });
+
+    await setKvCache(
+      db,
+      "home_infra:snapshot:v1",
+      {
+        collectorHost: "legacy-r76s",
+        collectedAt: "2026-12-10T09:00:00Z",
+        receivedAt: "2026-12-10T09:00:05Z",
+        derivedState: "operational",
+        localNodes: [],
+        sites: [],
+        backups: [],
+      },
+      3600,
+    );
+
+    const ownerCookie = await issueSignedTestSessionCookie(env, {
+      sub: "99",
+      email: "legacy-owner@example.org",
+      name: "Legacy Owner",
+      role: "admin",
+    });
+
+    const resp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/status`, { headers: { Cookie: ownerCookie } }),
+      env,
+    );
+    const json = (await resp.json()) as {
+      homeInfra?: { tenantSub: string; snapshot: { collectorHost: string } | null };
+    };
+    expect(json.homeInfra?.tenantSub).toBe("99");
+    expect(json.homeInfra?.snapshot?.collectorHost).toBe("legacy-r76s");
+
+    const remainingLegacy = await db
+      .prepare(`SELECT cache_key FROM kv_cache WHERE cache_key = 'home_infra:snapshot:v1'`)
+      .first();
+    expect(remainingLegacy).toBeNull();
+
+    const encryptedVault = await db
+      .prepare(`SELECT ciphertext FROM tenant_vault_entries WHERE tenant_sub = '99' AND entry_key = 'home_infra:snapshot'`)
+      .first<{ ciphertext: string }>();
+    expect(encryptedVault?.ciphertext.startsWith("v1.")).toBe(true);
+  });
+});

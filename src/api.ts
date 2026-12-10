@@ -11,6 +11,12 @@ import {
   handleTestAdminAlerts,
   handleUnbindOplCloudPushAccount,
 } from "./routes/alerts.ts";
+import {
+  evaluateAutoCastDeadman,
+  handleIngestAutoCastProduction,
+  handleIngestAutoCastPublish,
+  handleTestAutoCastAlert,
+} from "./routes/autocast.ts";
 import { evaluateHomeInfraDeadman, handleIngestHomeInfra, handleTestHomeInfraAlert } from "./routes/home-infra.ts";
 import { jsonResponse, nextUtcMidnightIso, securityHeaders, verifySameOrigin } from "./routes/http.ts";
 import { handleIngestHost, handleIngestOplLinkPush } from "./routes/ingest.ts";
@@ -23,22 +29,42 @@ import {
   runFullCollection,
   type CollectionOptions,
 } from "./routes/status.ts";
+import {
+  handleCreateTenantToken,
+  handleDeleteTenantToken,
+  handleGetTenantSpace,
+  handlePutTenantTopology,
+  handleUpdateTenantSpace,
+} from "./routes/tenant.ts";
 import { isD1QuotaError, pruneOldChecks } from "./storage.ts";
 import type { Env } from "./types.ts";
 import { EMBEDDED_ASSETS } from "./ui/embedded-assets.generated.ts";
 
 export {
+  evaluateAutoCastDeadman,
   evaluateHomeInfraDeadman,
   purgePublicStatusCaches,
   runFullCollection,
   type CollectionOptions,
 };
 
-const SPA_HTML_ROUTES = new Set(["/", "/index.html", "/home-infra", "/alerts"]);
+const SPA_HTML_ROUTES = new Set(["/", "/index.html", "/home-infra", "/autocast", "/alerts"]);
+
+const TENANT_ROUTES: ReadonlyMap<string, (req: Request, env: Env, ctx?: ExecutionContext) => Promise<Response>> =
+  new Map([
+    ["GET /api/tenant/space", handleGetTenantSpace],
+    ["PUT /api/tenant/space", handleUpdateTenantSpace],
+    ["POST /api/tenant/tokens", handleCreateTenantToken],
+    ["DELETE /api/tenant/tokens", handleDeleteTenantToken],
+    ["PUT /api/tenant/topology", handlePutTenantTopology],
+    ["POST /api/tenant/home-infra/test-alert", handleTestHomeInfraAlert],
+    ["POST /api/tenant/autocast/test-alert", handleTestAutoCastAlert],
+  ]);
 
 const ADMIN_ROUTES: ReadonlyMap<string, (req: Request, env: Env, ctx?: ExecutionContext) => Promise<Response>> =
   new Map([
     ["POST /api/admin/home-infra/test-alert", handleTestHomeInfraAlert],
+    ["POST /api/admin/autocast/test-alert", handleTestAutoCastAlert],
     ["GET /api/admin/runtime", handleGetAdminRuntime],
     ["POST /api/admin/refresh", handleAdminRefresh],
     ["POST /api/admin/billing-snapshot", handleAdminBillingSnapshot],
@@ -96,8 +122,35 @@ export async function handleHttpRequest(request: Request, env: Env, ctx?: Execut
   if (method === "POST" && path === "/api/ingest/home-infra") {
     return handleIngestHomeInfra(request, env);
   }
+  if (method === "POST" && path === "/api/ingest/autocast/production") {
+    return handleIngestAutoCastProduction(request, env);
+  }
+  if (method === "POST" && path === "/api/ingest/autocast/publish") {
+    return handleIngestAutoCastPublish(request, env);
+  }
   if (method === "POST" && path === "/api/ingest/opl-link-push") {
     return handleIngestOplLinkPush(request, env);
+  }
+
+  if (path.startsWith("/api/tenant/")) {
+    const tenantHandler = TENANT_ROUTES.get(`${method} ${path}`);
+    if (tenantHandler) {
+      try {
+        return await tenantHandler(request, env, ctx);
+      } catch (err) {
+        if (isD1QuotaError(err)) {
+          return jsonResponse(
+            {
+              error: "d1_quota_exceeded",
+              message: "Cloudflare D1 免费版今日行读取配额已用尽，该操作将在次日 00:00 UTC 配额重置后恢复。",
+              resetsAtUtc: nextUtcMidnightIso(Date.now()),
+            },
+            503,
+          );
+        }
+        throw err;
+      }
+    }
   }
 
   if (path.startsWith("/api/admin/")) {
@@ -215,7 +268,12 @@ export async function handleScheduledRun(
   try {
     await evaluateHomeInfraDeadman(env, nowIso);
   } catch {
-    // Owner-only home-infra deadman check is fail-open
+    // Multi-tenant home-infra deadman check is fail-open
+  }
+  try {
+    await evaluateAutoCastDeadman(env, nowIso);
+  } catch {
+    // Multi-tenant autocast active-job stall check is fail-open
   }
   if (minute < 5) {
     await pruneOldChecks(env.DB, scheduledTimeMs);

@@ -1,6 +1,6 @@
 import deployConfig from "../../config/deploy.config.json" with { type: "json" };
 import { dispatchIncidentTransitions } from "../alerts/dispatcher.ts";
-import { getActiveSession, hasSessionCookie, isHomeInfraOwner } from "../auth/oidc.ts";
+import { getActiveSession, hasSessionCookie, isAuthorizedAdmin, isHomeInfraOwner, isMultiTenantLoginEnabled } from "../auth/oidc.ts";
 import { evaluateRuntimeEnvironment } from "../../config/environment.config.ts";
 import {
   BILLING_BASELINE,
@@ -39,6 +39,7 @@ import {
 } from "../storage.ts";
 import type { AdminStatusCachedData, ServiceViewItem } from "../storage.ts";
 import type {
+  AutoCastView,
   Env,
   GcpBillingSnapshot,
   HealthState,
@@ -50,6 +51,7 @@ import type {
   TencentBillingSnapshot,
   UserSession,
 } from "../types.ts";
+import { buildAutoCastView } from "./autocast.ts";
 import { buildHomeInfraView } from "./home-infra.ts";
 import { buildD1QuotaDegradedInfo, jsonResponse, requireAdminSession, securityHeaders } from "./http.ts";
 
@@ -467,10 +469,46 @@ async function getOrBuildPublicStatusJson(
   return jsonText;
 }
 
+async function resolveSessionPrivateSpaces(
+  env: Env,
+  session: UserSession,
+  nowMs: number,
+  includeEmptyAutoCast = false,
+): Promise<{ homeInfra?: HomeInfraView; autoCast?: AutoCastView }> {
+  const canAccessTenantSpaces =
+    isMultiTenantLoginEnabled() || isHomeInfraOwner(session, env);
+  if (!canAccessTenantSpaces) {
+    return {};
+  }
+
+  let homeInfra: HomeInfraView | undefined;
+  if (INSTANCE_CONFIG.homeInfra.enabled && CAPABILITIES_CONFIG.extensions.homeInfra.enabled) {
+    try {
+      homeInfra = await buildHomeInfraView(env, nowMs, session);
+    } catch (err) {
+      if (!isD1QuotaError(err)) throw err;
+    }
+  }
+
+  let autoCast: AutoCastView | undefined;
+  if (INSTANCE_CONFIG.autoCast?.enabled && CAPABILITIES_CONFIG.extensions.autoCast?.enabled) {
+    try {
+      autoCast = await buildAutoCastView(env, nowMs, session, {
+        onlyIfActive: !includeEmptyAutoCast,
+      });
+    } catch (err) {
+      if (!isD1QuotaError(err)) throw err;
+    }
+  }
+
+  return { homeInfra, autoCast };
+}
+
 export async function handleStatusApi(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
   const daysParam = Number(url.searchParams.get("days") ?? "90");
   const windowDays = daysParam === 30 ? 30 : 90;
+  const includeEmptyAutoCast = url.searchParams.get("view") === "autocast";
 
   let session: UserSession | null = null;
   if (hasSessionCookie(request)) {
@@ -491,6 +529,40 @@ export async function handleStatusApi(request: Request, env: Env, ctx?: Executio
 
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
+  const isAdmin =
+    session.isAdmin !== undefined
+      ? session.isAdmin
+      : isAuthorizedAdmin(session.role, session.email, env);
+  const normalizedUser: UserSession = { ...session, isAdmin };
+  const { homeInfra, autoCast } = await resolveSessionPrivateSpaces(
+    env,
+    normalizedUser,
+    nowMs,
+    includeEmptyAutoCast,
+  );
+
+  // Regular authenticated OIDC tenant (non-admin): receives strictly sanitized public service views
+  // plus ONLY their own `session.sub`-encrypted Private Spaces (zero team billing/host/infra leaks).
+  if (!isAdmin) {
+    const publicPayload = JSON.parse(await getOrBuildPublicStatusJson(env, windowDays, ctx)) as Record<
+      string,
+      unknown
+    >;
+    return jsonResponse({
+      ...publicPayload,
+      authenticated: true,
+      isAdmin: false,
+      user: normalizedUser,
+      ...(homeInfra ? { homeInfra } : {}),
+      ...(autoCast ? { autoCast } : {}),
+      auth: {
+        providerName: INSTANCE_CONFIG.brand.authProviderName,
+        loginUrl: "/auth/login",
+        logoutUrl: "/auth/logout",
+      },
+    });
+  }
+
   let cachedAdmin = getAdminStatusMemoryCache(env.DB, windowDays, nowMs);
   if (!cachedAdmin) {
     try {
@@ -530,19 +602,6 @@ export async function handleStatusApi(request: Request, env: Env, ctx?: Executio
   const edgeCaps = await probeEdgeCapabilities(env);
   const runtimeEnv = evaluateRuntimeEnvironment(env, edgeCaps);
 
-  let homeInfra: HomeInfraView | undefined;
-  if (
-    INSTANCE_CONFIG.homeInfra.enabled &&
-    CAPABILITIES_CONFIG.extensions.homeInfra.enabled &&
-    isHomeInfraOwner(session, env)
-  ) {
-    try {
-      homeInfra = await buildHomeInfraView(env, nowMs);
-    } catch (err) {
-      if (!isD1QuotaError(err)) throw err;
-    }
-  }
-
   const hostDataSources = Object.fromEntries(
     MONITORED_HOSTS.map((h) => [
       h.dataSourceKey,
@@ -561,8 +620,10 @@ export async function handleStatusApi(request: Request, env: Env, ctx?: Executio
 
   return jsonResponse({
     authenticated: true,
-    user: session,
+    isAdmin: true,
+    user: normalizedUser,
     ...(homeInfra ? { homeInfra } : {}),
+    ...(autoCast ? { autoCast } : {}),
     windowDays,
     generatedAt: nowIso,
     overallState: healthOverview.overallState,
@@ -686,7 +747,6 @@ export async function handleAdminBillingSnapshot(request: Request, env: Env): Pr
   invalidateStatusCache(env.DB);
   return jsonResponse({ ok: true, snapshot });
 }
-
 
 export async function handleGetAdminRuntime(request: Request, env: Env): Promise<Response> {
   const auth = await requireAdminSession(request, env);

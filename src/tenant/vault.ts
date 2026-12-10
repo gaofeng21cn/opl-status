@@ -1,0 +1,621 @@
+import {
+  base64UrlDecode,
+  base64UrlEncode,
+  getHomeInfraOwnerEmail,
+  randomToken,
+  sha256Hex,
+  timingSafeEqualStrings,
+} from "../auth/oidc.ts";
+import { INSTANCE_CONFIG } from "../catalog.ts";
+import { getKvCache, isD1QuotaError } from "../storage.ts";
+import type {
+  Env,
+  TenantIngestScope,
+  TenantIngestTokenInfo,
+  TenantSpaceRecord,
+  TenantSpaceView,
+} from "../types.ts";
+
+const VAULT_HKDF_SALT = "opl-status-tenant-vault-v1";
+const VAULT_HKDF_INFO = "opl-status-private-space-aes256gcm";
+const VALID_SCOPES = new Set<TenantIngestScope>(["home_infra", "autocast"]);
+
+const tenantVaultMemFallback = new WeakMap<D1Database, Map<string, { value: unknown; expiresAtMs: number }>>();
+
+function getTenantMemMap(db: D1Database): Map<string, { value: unknown; expiresAtMs: number }> {
+  let map = tenantVaultMemFallback.get(db);
+  if (!map) {
+    map = new Map();
+    tenantVaultMemFallback.set(db, map);
+  }
+  return map;
+}
+
+function resolveVaultMasterSecret(env: Env): string {
+  const explicit = env.TENANT_VAULT_KEY?.trim();
+  if (explicit) return explicit;
+  const sessionSecret = env.SESSION_SECRET?.trim();
+  if (sessionSecret) return sessionSecret;
+  throw new Error("Missing TENANT_VAULT_KEY or SESSION_SECRET for tenant vault encryption");
+}
+
+async function deriveTenantAesKey(env: Env, usage: "encrypt" | "decrypt"): Promise<CryptoKey> {
+  const enc = new TextEncoder();
+  const secret = resolveVaultMasterSecret(env);
+  const baseKey = await crypto.subtle.importKey("raw", enc.encode(secret), "HKDF", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey(
+    {
+      name: "HKDF",
+      hash: "SHA-256",
+      salt: enc.encode(VAULT_HKDF_SALT),
+      info: enc.encode(VAULT_HKDF_INFO),
+    },
+    baseKey,
+    { name: "AES-GCM", length: 256 },
+    false,
+    [usage],
+  );
+}
+
+function buildVaultAad(tenantSub: string, entryKey: string): Uint8Array<ArrayBuffer> {
+  return new TextEncoder().encode(`v1:${tenantSub}:${entryKey}`);
+}
+
+export async function sealTenantJson(
+  env: Env,
+  tenantSub: string,
+  entryKey: string,
+  value: unknown,
+): Promise<string> {
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const key = await deriveTenantAesKey(env, "encrypt");
+  const plaintext = new TextEncoder().encode(JSON.stringify(value));
+  const ct = new Uint8Array(
+    await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: buildVaultAad(tenantSub, entryKey) },
+      key,
+      plaintext,
+    ),
+  );
+  return `v1.${base64UrlEncode(iv)}.${base64UrlEncode(ct)}`;
+}
+
+export async function openTenantJson<T>(
+  env: Env,
+  tenantSub: string,
+  entryKey: string,
+  sealed: string,
+): Promise<T | null> {
+  const parts = sealed.split(".");
+  if (parts.length !== 3 || parts[0] !== "v1") return null;
+  const [, ivB64, ctB64] = parts as [string, string, string];
+  if (!ivB64 || !ctB64) return null;
+  try {
+    const iv = base64UrlDecode(ivB64);
+    if (iv.byteLength !== 12) return null;
+    const ct = base64UrlDecode(ctB64);
+    const key = await deriveTenantAesKey(env, "decrypt");
+    const plain = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv, additionalData: buildVaultAad(tenantSub, entryKey) },
+      key,
+      ct,
+    );
+    return JSON.parse(new TextDecoder().decode(plain)) as T;
+  } catch {
+    return null;
+  }
+}
+
+export async function getTenantVaultEntry<T>(
+  env: Env,
+  tenantSub: string,
+  entryKey: string,
+  nowIso = new Date().toISOString(),
+): Promise<T | null> {
+  const memKey = `${tenantSub}::${entryKey}`;
+  try {
+    const row = await env.DB.prepare(
+      `SELECT ciphertext, expires_at FROM tenant_vault_entries WHERE tenant_sub = ?1 AND entry_key = ?2`,
+    )
+      .bind(tenantSub, entryKey)
+      .first<{ ciphertext: string; expires_at: string }>();
+    if (!row || row.expires_at <= nowIso) return null;
+    return await openTenantJson<T>(env, tenantSub, entryKey, row.ciphertext);
+  } catch (err) {
+    if (!isD1QuotaError(err)) throw err;
+    const fb = getTenantMemMap(env.DB).get(memKey);
+    if (!fb || fb.expiresAtMs <= Date.parse(nowIso)) return null;
+    return fb.value as T;
+  }
+}
+
+export async function setTenantVaultEntry(
+  env: Env,
+  tenantSub: string,
+  entryKey: string,
+  value: unknown,
+  ttlSeconds: number,
+  nowMs = Date.now(),
+): Promise<"d1" | "memory_fallback"> {
+  const nowIso = new Date(nowMs).toISOString();
+  const expiresAtMs = nowMs + ttlSeconds * 1000;
+  const expiresAt = new Date(expiresAtMs).toISOString();
+  getTenantMemMap(env.DB).set(`${tenantSub}::${entryKey}`, { value, expiresAtMs });
+
+  const ciphertext = await sealTenantJson(env, tenantSub, entryKey, value);
+  try {
+    await env.DB.prepare(
+      `INSERT INTO tenant_vault_entries (tenant_sub, entry_key, ciphertext, updated_at, expires_at)
+       VALUES (?1, ?2, ?3, ?4, ?5)
+       ON CONFLICT(tenant_sub, entry_key) DO UPDATE SET
+         ciphertext = excluded.ciphertext,
+         updated_at = excluded.updated_at,
+         expires_at = excluded.expires_at`,
+    )
+      .bind(tenantSub, entryKey, ciphertext, nowIso, expiresAt)
+      .run();
+    return "d1";
+  } catch (err) {
+    if (!isD1QuotaError(err)) throw err;
+    return "memory_fallback";
+  }
+}
+
+export async function ensureTenantSpace(
+  env: Env,
+  params: {
+    tenantSub: string;
+    tenantEmail: string;
+    displayName?: string;
+    staleThresholdMinutes?: number;
+    autocastStaleMinutes?: number;
+    alertsEnabled?: boolean;
+  },
+  nowIso = new Date().toISOString(),
+): Promise<TenantSpaceRecord> {
+  const normSub = params.tenantSub.trim();
+  const normEmail = params.tenantEmail.trim().toLowerCase();
+  const defaultStale = INSTANCE_CONFIG.homeInfra.staleThresholdMinutes || 15;
+  const defaultAcStale = INSTANCE_CONFIG.autoCast?.staleRunningMinutes ?? 20;
+
+  try {
+    const existing = await env.DB.prepare(
+      `SELECT tenant_sub, tenant_email, display_name, stale_threshold_minutes, autocast_stale_minutes, alerts_enabled, created_at, updated_at
+       FROM tenant_spaces WHERE tenant_sub = ?1`,
+    )
+      .bind(normSub)
+      .first<{
+        tenant_sub: string;
+        tenant_email: string;
+        display_name: string;
+        stale_threshold_minutes: number;
+        autocast_stale_minutes: number;
+        alerts_enabled: number;
+        created_at: string;
+        updated_at: string;
+      }>();
+
+    if (existing) {
+      const nextEmail = normEmail || existing.tenant_email;
+      const nextDisplay = params.displayName?.trim() ?? existing.display_name;
+      const nextStale =
+        typeof params.staleThresholdMinutes === "number" && params.staleThresholdMinutes >= 3
+          ? Math.min(1440, Math.round(params.staleThresholdMinutes))
+          : existing.stale_threshold_minutes;
+      const nextAcStale =
+        typeof params.autocastStaleMinutes === "number" && params.autocastStaleMinutes >= 5
+          ? Math.min(1440, Math.round(params.autocastStaleMinutes))
+          : existing.autocast_stale_minutes;
+      const nextAlerts =
+        typeof params.alertsEnabled === "boolean" ? (params.alertsEnabled ? 1 : 0) : existing.alerts_enabled;
+
+      if (
+        nextEmail !== existing.tenant_email ||
+        nextDisplay !== existing.display_name ||
+        nextStale !== existing.stale_threshold_minutes ||
+        nextAcStale !== existing.autocast_stale_minutes ||
+        nextAlerts !== existing.alerts_enabled
+      ) {
+        await env.DB.prepare(
+          `UPDATE tenant_spaces
+           SET tenant_email = ?2, display_name = ?3, stale_threshold_minutes = ?4, autocast_stale_minutes = ?5, alerts_enabled = ?6, updated_at = ?7
+           WHERE tenant_sub = ?1`,
+        )
+          .bind(normSub, nextEmail, nextDisplay, nextStale, nextAcStale, nextAlerts, nowIso)
+          .run();
+      }
+      return {
+        tenantSub: normSub,
+        tenantEmail: nextEmail,
+        displayName: nextDisplay,
+        staleThresholdMinutes: nextStale,
+        autocastStaleMinutes: nextAcStale,
+        alertsEnabled: nextAlerts === 1,
+        createdAt: existing.created_at,
+        updatedAt: nowIso,
+      };
+    }
+
+    const display = params.displayName?.trim() || "";
+    const stale =
+      typeof params.staleThresholdMinutes === "number" && params.staleThresholdMinutes >= 3
+        ? Math.min(1440, Math.round(params.staleThresholdMinutes))
+        : defaultStale;
+    const acStale =
+      typeof params.autocastStaleMinutes === "number" && params.autocastStaleMinutes >= 5
+        ? Math.min(1440, Math.round(params.autocastStaleMinutes))
+        : defaultAcStale;
+    const alerts = params.alertsEnabled === false ? 0 : 1;
+
+    await env.DB.prepare(
+      `INSERT INTO tenant_spaces (tenant_sub, tenant_email, display_name, stale_threshold_minutes, autocast_stale_minutes, alerts_enabled, created_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)`,
+    )
+      .bind(normSub, normEmail, display, stale, acStale, alerts, nowIso)
+      .run();
+
+    return {
+      tenantSub: normSub,
+      tenantEmail: normEmail,
+      displayName: display,
+      staleThresholdMinutes: stale,
+      autocastStaleMinutes: acStale,
+      alertsEnabled: alerts === 1,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+  } catch (err) {
+    if (!isD1QuotaError(err)) throw err;
+    return {
+      tenantSub: normSub,
+      tenantEmail: normEmail,
+      displayName: params.displayName?.trim() || "",
+      staleThresholdMinutes: defaultStale,
+      autocastStaleMinutes: defaultAcStale,
+      alertsEnabled: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+  }
+}
+
+export async function listAllTenantSpaces(db: D1Database): Promise<TenantSpaceRecord[]> {
+  try {
+    const rows = await db
+      .prepare(
+        `SELECT tenant_sub, tenant_email, display_name, stale_threshold_minutes, autocast_stale_minutes, alerts_enabled, created_at, updated_at
+         FROM tenant_spaces`,
+      )
+      .all<{
+        tenant_sub: string;
+        tenant_email: string;
+        display_name: string;
+        stale_threshold_minutes: number;
+        autocast_stale_minutes: number;
+        alerts_enabled: number;
+        created_at: string;
+        updated_at: string;
+      }>();
+    return (rows.results ?? []).map((r) => ({
+      tenantSub: r.tenant_sub,
+      tenantEmail: r.tenant_email,
+      displayName: r.display_name,
+      staleThresholdMinutes: r.stale_threshold_minutes,
+      autocastStaleMinutes: r.autocast_stale_minutes,
+      alertsEnabled: r.alerts_enabled === 1,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+    }));
+  } catch (err) {
+    if (isD1QuotaError(err)) return [];
+    throw err;
+  }
+}
+
+export function normalizeIngestScopes(raw?: readonly string[] | string | null): TenantIngestScope[] {
+  const items = Array.isArray(raw)
+    ? raw
+    : typeof raw === "string"
+      ? raw.split(",")
+      : ["home_infra", "autocast"];
+  const out: TenantIngestScope[] = [];
+  for (const item of items) {
+    const s = String(item || "").trim() as TenantIngestScope;
+    if (VALID_SCOPES.has(s) && !out.includes(s)) {
+      out.push(s);
+    }
+  }
+  return out.length > 0 ? out : ["home_infra"];
+}
+
+export async function listTenantIngestTokens(
+  db: D1Database,
+  tenantSub: string,
+): Promise<TenantIngestTokenInfo[]> {
+  try {
+    const rows = await db
+      .prepare(
+        `SELECT token_id, token_prefix, label, scopes, created_at, last_used_at
+         FROM tenant_ingest_tokens WHERE tenant_sub = ?1 ORDER BY created_at DESC`,
+      )
+      .bind(tenantSub)
+      .all<{
+        token_id: string;
+        token_prefix: string;
+        label: string;
+        scopes: string;
+        created_at: string;
+        last_used_at: string | null;
+      }>();
+    return (rows.results ?? []).map((r) => ({
+      id: r.token_id,
+      prefix: r.token_prefix,
+      label: r.label,
+      scopes: normalizeIngestScopes(r.scopes),
+      createdAt: r.created_at,
+      lastUsedAt: r.last_used_at,
+    }));
+  } catch (err) {
+    if (isD1QuotaError(err)) return [];
+    throw err;
+  }
+}
+
+export async function createTenantIngestToken(
+  env: Env,
+  params: {
+    tenantSub: string;
+    tenantEmail: string;
+    label?: string;
+    scopes?: readonly string[] | string;
+    explicitRawToken?: string;
+    explicitTokenId?: string;
+  },
+  nowIso = new Date().toISOString(),
+): Promise<{ token: string; info: TenantIngestTokenInfo }> {
+  await ensureTenantSpace(
+    env,
+    { tenantSub: params.tenantSub, tenantEmail: params.tenantEmail },
+    nowIso,
+  );
+  const rawToken = params.explicitRawToken?.trim() || `opls_${randomToken(32)}`;
+  const tokenId = params.explicitTokenId?.trim() || `tok_${randomToken(12)}`;
+  const tokenHash = await sha256Hex(rawToken);
+  const tokenPrefix = `${rawToken.slice(0, 11)}…${rawToken.slice(-4)}`;
+  const label = (params.label?.trim() || "默认采集器").slice(0, 64);
+  const scopes = normalizeIngestScopes(params.scopes);
+
+  await env.DB.prepare(
+    `INSERT INTO tenant_ingest_tokens (token_id, token_sha256, token_prefix, tenant_sub, tenant_email, label, scopes, created_at, last_used_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL)
+     ON CONFLICT(token_sha256) DO UPDATE SET
+       tenant_sub = excluded.tenant_sub,
+       tenant_email = excluded.tenant_email,
+       label = excluded.label,
+       scopes = excluded.scopes`,
+  )
+    .bind(
+      tokenId,
+      tokenHash,
+      tokenPrefix,
+      params.tenantSub.trim(),
+      params.tenantEmail.trim().toLowerCase(),
+      label,
+      scopes.join(","),
+      nowIso,
+    )
+    .run();
+
+  return {
+    token: rawToken,
+    info: {
+      id: tokenId,
+      prefix: tokenPrefix,
+      label,
+      scopes,
+      createdAt: nowIso,
+      lastUsedAt: null,
+    },
+  };
+}
+
+export async function revokeTenantIngestToken(
+  db: D1Database,
+  tenantSub: string,
+  tokenId: string,
+): Promise<boolean> {
+  const res = await db
+    .prepare(`DELETE FROM tenant_ingest_tokens WHERE tenant_sub = ?1 AND token_id = ?2`)
+    .bind(tenantSub, tokenId)
+    .run();
+  return Number(res.meta?.changes ?? 0) > 0;
+}
+
+export async function resolveTenantTargetForSession(
+  env: Env,
+  session: { sub: string; email: string },
+  nowIso = new Date().toISOString(),
+): Promise<{ tenantSub: string; tenantEmail: string; space: TenantSpaceRecord }> {
+  const normSub = session.sub.trim();
+  const normEmail = session.email.trim().toLowerCase();
+
+  // Seamless legacy single-owner upgrade: if legacy unencrypted keys exist for this exact email
+  // and the tenant vault has not yet been populated, migrate & encrypt them under `session.sub`.
+  await maybeMigrateLegacyKeysForTenant(env, normSub, normEmail, nowIso);
+
+  const space = await ensureTenantSpace(env, { tenantSub: normSub, tenantEmail: normEmail }, nowIso);
+  return { tenantSub: normSub, tenantEmail: space.tenantEmail || normEmail, space };
+}
+
+export async function maybeMigrateLegacyKeysForTenant(
+  env: Env,
+  tenantSub: string,
+  tenantEmail: string,
+  nowIso = new Date().toISOString(),
+): Promise<boolean> {
+  const legacyOwner = getHomeInfraOwnerEmail(env);
+  if (!legacyOwner || tenantEmail.trim().toLowerCase() !== legacyOwner) {
+    return false;
+  }
+
+  try {
+    const existingSnap = await env.DB.prepare(
+      `SELECT 1 AS ok FROM tenant_vault_entries WHERE tenant_sub = ?1 LIMIT 1`,
+    )
+      .bind(tenantSub)
+      .first<{ ok: number }>();
+    if (existingSnap?.ok === 1) return false;
+
+    const safeTenant = legacyOwner.replace(/[^a-z0-9._@-]/g, "_").slice(0, 80) || "default";
+    const scopedPrefix = `autocast:space:${safeTenant}`;
+    const legacyPairs: Array<{ legacyKey: string; vaultKey: string; ttlSec: number }> = [
+      { legacyKey: "home_infra:snapshot:v1", vaultKey: "home_infra:snapshot", ttlSec: 30 * 86_400 },
+      { legacyKey: "home_infra:history:v1", vaultKey: "home_infra:history", ttlSec: 45 * 86_400 },
+      { legacyKey: "home_infra:deadman:v1", vaultKey: "home_infra:deadman", ttlSec: 45 * 86_400 },
+      { legacyKey: `${scopedPrefix}:prod_snapshot:v1`, vaultKey: "autocast:prod", ttlSec: 90 * 86_400 },
+      { legacyKey: `${scopedPrefix}:pub_snapshot:v1`, vaultKey: "autocast:pub", ttlSec: 90 * 86_400 },
+      { legacyKey: `${scopedPrefix}:history:v1`, vaultKey: "autocast:history", ttlSec: 120 * 86_400 },
+      { legacyKey: `${scopedPrefix}:deadman:v1`, vaultKey: "autocast:deadman", ttlSec: 120 * 86_400 },
+      { legacyKey: "autocast:prod_snapshot:v1", vaultKey: "autocast:prod", ttlSec: 90 * 86_400 },
+      { legacyKey: "autocast:pub_snapshot:v1", vaultKey: "autocast:pub", ttlSec: 90 * 86_400 },
+      { legacyKey: "autocast:history:v1", vaultKey: "autocast:history", ttlSec: 120 * 86_400 },
+      { legacyKey: "autocast:deadman:v1", vaultKey: "autocast:deadman", ttlSec: 120 * 86_400 },
+    ];
+
+    const nowMs = Date.parse(nowIso) || Date.now();
+    const migratedVaultKeys = new Set<string>();
+    let migratedAny = false;
+    for (const item of legacyPairs) {
+      if (migratedVaultKeys.has(item.vaultKey)) continue;
+      const val = await getKvCache<unknown>(env.DB, item.legacyKey, nowIso);
+      if (val !== null) {
+        await setTenantVaultEntry(env, tenantSub, item.vaultKey, val, item.ttlSec, nowMs);
+        migratedVaultKeys.add(item.vaultKey);
+        migratedAny = true;
+      }
+    }
+    if (migratedAny) {
+      await ensureTenantSpace(env, { tenantSub, tenantEmail }, nowIso);
+      await env.DB.prepare(
+        `DELETE FROM kv_cache WHERE cache_key IN (
+          'home_infra:snapshot:v1','home_infra:history:v1','home_infra:deadman:v1',
+          'autocast:prod_snapshot:v1','autocast:pub_snapshot:v1','autocast:history:v1','autocast:deadman:v1'
+        ) OR cache_key LIKE ?1`,
+      )
+        .bind(`${scopedPrefix}:%`)
+        .run();
+    }
+    return migratedAny;
+  } catch {
+    return false;
+  }
+}
+
+export async function authenticateTenantIngestRequest(
+  request: Request,
+  env: Env,
+  requiredScope: TenantIngestScope,
+  nowIso = new Date().toISOString(),
+): Promise<
+  | { ok: true; tenantSub: string; tenantEmail: string; space: TenantSpaceRecord }
+  | { ok: false; status: 401 | 403; error: string }
+> {
+  const auth = request.headers.get("Authorization") ?? "";
+  if (!auth.startsWith("Bearer ")) {
+    return { ok: false, status: 401, error: "unauthorized" };
+  }
+  const rawToken = auth.slice(7).trim();
+  if (!rawToken) {
+    return { ok: false, status: 401, error: "unauthorized" };
+  }
+
+  const tokenHash = await sha256Hex(rawToken);
+  try {
+    const row = await env.DB.prepare(
+      `SELECT token_id, tenant_sub, tenant_email, scopes
+       FROM tenant_ingest_tokens WHERE token_sha256 = ?1`,
+    )
+      .bind(tokenHash)
+      .first<{
+        token_id: string;
+        tenant_sub: string;
+        tenant_email: string;
+        scopes: string;
+      }>();
+
+    if (row) {
+      const scopes = normalizeIngestScopes(row.scopes);
+      if (!scopes.includes(requiredScope)) {
+        return { ok: false, status: 403, error: "insufficient_token_scope" };
+      }
+      await env.DB.prepare(`UPDATE tenant_ingest_tokens SET last_used_at = ?2 WHERE token_id = ?1`)
+        .bind(row.token_id, nowIso)
+        .run()
+        .catch(() => undefined);
+
+      const space = await ensureTenantSpace(
+        env,
+        { tenantSub: row.tenant_sub, tenantEmail: row.tenant_email },
+        nowIso,
+      );
+      return {
+        ok: true,
+        tenantSub: row.tenant_sub,
+        tenantEmail: space.tenantEmail || row.tenant_email,
+        space,
+      };
+    }
+  } catch (err) {
+    if (!isD1QuotaError(err)) throw err;
+  }
+
+  // Rolling-upgrade compatibility fallback when legacy static env tokens are explicitly configured:
+  const legacyCandidates =
+    requiredScope === "autocast"
+      ? [env.AUTOCAST_INGEST_TOKEN?.trim(), env.HOME_INFRA_INGEST_TOKEN?.trim(), env.INGEST_TOKEN?.trim()]
+      : [env.HOME_INFRA_INGEST_TOKEN?.trim(), env.INGEST_TOKEN?.trim()];
+  const expectedLegacy = legacyCandidates.find((t) => Boolean(t)) ?? "";
+
+  if (expectedLegacy && (await timingSafeEqualStrings(rawToken, expectedLegacy))) {
+    const ownerEmail = getHomeInfraOwnerEmail(env) || "owner@example.com";
+    let resolvedSub = env.HOME_INFRA_OWNER_SUB?.trim() || "";
+    if (!resolvedSub) {
+      try {
+        const sessRow = await env.DB.prepare(
+          `SELECT sub FROM sessions WHERE LOWER(email) = ?1 ORDER BY created_at DESC LIMIT 1`,
+        )
+          .bind(ownerEmail)
+          .first<{ sub: string }>();
+        if (sessRow?.sub) resolvedSub = sessRow.sub;
+      } catch {
+        // Ignore session lookup error
+      }
+    }
+    const tenantSub = resolvedSub || `email:${ownerEmail}`;
+    await maybeMigrateLegacyKeysForTenant(env, tenantSub, ownerEmail, nowIso);
+    const space = await ensureTenantSpace(env, { tenantSub, tenantEmail: ownerEmail }, nowIso);
+    return { ok: true, tenantSub, tenantEmail: ownerEmail, space };
+  }
+
+  return { ok: false, status: 403, error: "forbidden" };
+}
+
+export async function buildTenantSpaceView(
+  env: Env,
+  session: { sub: string; email: string },
+  nowIso = new Date().toISOString(),
+): Promise<TenantSpaceView> {
+  const { tenantSub, space } = await resolveTenantTargetForSession(env, session, nowIso);
+  const tokens = await listTenantIngestTokens(env.DB, tenantSub);
+  return {
+    tenantSub,
+    tenantEmail: space.tenantEmail,
+    displayName: space.displayName,
+    staleThresholdMinutes: space.staleThresholdMinutes,
+    autocastStaleMinutes: space.autocastStaleMinutes,
+    alertsEnabled: space.alertsEnabled,
+    encryption: "AES-256-GCM",
+    tokens,
+  };
+}

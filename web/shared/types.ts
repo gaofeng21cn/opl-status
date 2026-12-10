@@ -1,6 +1,7 @@
 import type {
   AlertChannelStatus,
   AlertDeliveryRecord,
+  AutoCastView,
   BillingBaselineItem,
   DegradedModeInfo,
   GcpBillingSnapshot,
@@ -24,6 +25,7 @@ import type {
 export type {
   AlertChannelStatus,
   AlertDeliveryRecord,
+  AutoCastView,
   BillingBaselineItem,
   DegradedModeInfo,
   GcpBillingSnapshot,
@@ -42,7 +44,7 @@ export type {
   TencentTrafficPackageItem,
 };
 
-export type ActiveView = "status" | "home-infra" | "alerts";
+export type ActiveView = "status" | "home-infra" | "autocast" | "alerts";
 
 export interface ServiceView {
   id: string;
@@ -103,8 +105,10 @@ export interface HealthOverview {
 
 export interface StatusResponse {
   authenticated: boolean;
+  isAdmin?: boolean;
   user?: UserSession;
   homeInfra?: HomeInfraView;
+  autoCast?: AutoCastView;
   windowDays: number;
   generatedAt: string;
   overallState: HealthState;

@@ -3,8 +3,24 @@ import { handleHttpRequest, handleScheduledRun } from "./api.ts";
 import { getActiveSession } from "./auth/oidc.ts";
 import { computeConfiguredFixedMonthlyCny, TENCENT_STATIC_BASELINE } from "./catalog.ts";
 import { handleEdgeCapabilityRequest } from "./edge/federation.ts";
+import { persistAutoCastProductionSnapshot, persistAutoCastPublishSnapshot } from "./routes/autocast.ts";
+import { persistTenantHomeInfraSnapshot } from "./routes/home-infra.ts";
 import { getBillingSnapshot, upsertBillingSnapshot } from "./storage.ts";
-import type { Env, TencentBillingSnapshot } from "./types.ts";
+import {
+  authenticateTenantIngestRequest,
+  createTenantIngestToken,
+  ensureTenantSpace,
+  revokeTenantIngestToken,
+  setTenantVaultEntry,
+} from "./tenant/vault.ts";
+import type {
+  AutoCastProductionPayload,
+  AutoCastPublishPayload,
+  Env,
+  HomeInfraPayload,
+  PrivateTopologyOverride,
+  TencentBillingSnapshot,
+} from "./types.ts";
 
 function cloneHeadersWithBackend(source: Headers, backend: string): Headers {
   const headers = new Headers(source);
@@ -27,7 +43,7 @@ async function mirrorAdminMutationToStandbyD1(
 ): Promise<void> {
   if (bodyBytes.byteLength === 0) return;
   const session = await getActiveSession(request, env);
-  if (!session) return;
+  if (!session || session.isAdmin === false) return;
   const nowIso = new Date().toISOString();
   const rawJson = JSON.parse(new TextDecoder().decode(bodyBytes)) as Record<string, unknown>;
 
@@ -77,6 +93,120 @@ async function mirrorAdminMutationToStandbyD1(
   }
 }
 
+async function mirrorTenantIngestToStandbyD1(
+  request: Request,
+  path: string,
+  bodyBytes: ArrayBuffer,
+  env: Env,
+): Promise<void> {
+  if (bodyBytes.byteLength === 0) return;
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const scope = path === "/api/ingest/home-infra" ? "home_infra" : "autocast";
+  const auth = await authenticateTenantIngestRequest(request, env, scope, nowIso);
+  if (!auth.ok) return;
+  const rawJson = JSON.parse(new TextDecoder().decode(bodyBytes));
+  if (path === "/api/ingest/home-infra") {
+    await persistTenantHomeInfraSnapshot(env, auth, rawJson as HomeInfraPayload, nowMs, {
+      skipAlertDispatch: true,
+    });
+  } else if (path === "/api/ingest/autocast/production") {
+    await persistAutoCastProductionSnapshot(env, rawJson as AutoCastProductionPayload, nowMs, auth);
+  } else if (path === "/api/ingest/autocast/publish") {
+    await persistAutoCastPublishSnapshot(env, rawJson as AutoCastPublishPayload, nowMs, {
+      skipAlertDispatch: true,
+      target: auth,
+    });
+  }
+}
+
+async function mirrorTenantMutationToStandbyD1(
+  request: Request,
+  path: string,
+  method: string,
+  reqBodyBytes: ArrayBuffer | undefined,
+  respClone: Response | null,
+  env: Env,
+): Promise<void> {
+  const session = await getActiveSession(request, env);
+  if (!session) return;
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  if (method === "POST" && path === "/api/tenant/tokens" && respClone) {
+    const data = (await respClone.json().catch(() => null)) as {
+      ok?: boolean;
+      token?: string;
+      tokenInfo?: { id?: string; label?: string; scopes?: string[] };
+    } | null;
+    if (data?.ok && data.token) {
+      await createTenantIngestToken(
+        env,
+        {
+          tenantSub: session.sub,
+          tenantEmail: session.email,
+          label: data.tokenInfo?.label,
+          scopes: data.tokenInfo?.scopes,
+          explicitRawToken: data.token,
+          explicitTokenId: data.tokenInfo?.id,
+        },
+        nowIso,
+      );
+    }
+    return;
+  }
+
+  if (method === "DELETE" && path === "/api/tenant/tokens") {
+    const url = new URL(request.url);
+    let tokenId = url.searchParams.get("id")?.trim() ?? "";
+    if (!tokenId && reqBodyBytes && reqBodyBytes.byteLength > 0) {
+      const parsed = JSON.parse(new TextDecoder().decode(reqBodyBytes)) as { id?: string };
+      tokenId = String(parsed.id ?? "").trim();
+    }
+    if (tokenId) {
+      await revokeTenantIngestToken(env.DB, session.sub, tokenId);
+    }
+    return;
+  }
+
+  if (!reqBodyBytes || reqBodyBytes.byteLength === 0) return;
+  const rawJson = JSON.parse(new TextDecoder().decode(reqBodyBytes)) as Record<string, unknown>;
+
+  if (method === "PUT" && path === "/api/tenant/space") {
+    await ensureTenantSpace(
+      env,
+      {
+        tenantSub: session.sub,
+        tenantEmail: session.email,
+        displayName: typeof rawJson.displayName === "string" ? rawJson.displayName : undefined,
+        staleThresholdMinutes:
+          typeof rawJson.staleThresholdMinutes === "number" ? rawJson.staleThresholdMinutes : undefined,
+        autocastStaleMinutes:
+          typeof rawJson.autocastStaleMinutes === "number" ? rawJson.autocastStaleMinutes : undefined,
+        alertsEnabled: typeof rawJson.alertsEnabled === "boolean" ? rawJson.alertsEnabled : undefined,
+      },
+      nowIso,
+    );
+  } else if (method === "PUT" && path === "/api/tenant/topology") {
+    if (rawJson.topologyConfig === null) {
+      await env.DB.prepare(
+        `DELETE FROM tenant_vault_entries WHERE tenant_sub = ?1 AND entry_key = 'home_infra:topology'`,
+      )
+        .bind(session.sub)
+        .run();
+    } else if (rawJson.topologyConfig && typeof rawJson.topologyConfig === "object") {
+      await setTenantVaultEntry(
+        env,
+        session.sub,
+        "home_infra:topology",
+        rawJson.topologyConfig as PrivateTopologyOverride,
+        365 * 86_400,
+        nowMs,
+      );
+    }
+  }
+}
+
 export async function handleWorkerFetch(
   request: Request,
   env: Env,
@@ -105,7 +235,10 @@ export async function handleWorkerFetch(
       return await handleHttpRequest(request, env, ctx);
     }
 
-    if ((path === "/auth/login" || path === "/auth/token-login" || path === "/auth/callback") && env.PRIMARY_HANDLE_AUTH !== "true") {
+    if (
+      (path === "/auth/login" || path === "/auth/callback" || path === "/auth/token-login") &&
+      env.PRIMARY_HANDLE_AUTH !== "true"
+    ) {
       const edgeAuthResp = await handleHttpRequest(request, env, ctx);
       if (path === "/auth/callback" && edgeAuthResp.status === 302) {
         const setCookies =
@@ -173,17 +306,41 @@ export async function handleWorkerFetch(
       });
 
       if (!shouldFailoverStatus(method, upstreamResp.status)) {
-        if (
-          upstreamResp.ok &&
-          bodyBuffer &&
-          ctx &&
-          typeof ctx.waitUntil === "function" &&
-          ((method === "PUT" && path === "/api/admin/alerts") ||
-            (method === "POST" && path === "/api/admin/billing-snapshot"))
-        ) {
-          ctx.waitUntil(
-            mirrorAdminMutationToStandbyD1(request, path, method, bodyBuffer.slice(0), env).catch(() => undefined),
-          );
+        if (upstreamResp.ok && ctx && typeof ctx.waitUntil === "function") {
+          if (
+            bodyBuffer &&
+            ((method === "PUT" && path === "/api/admin/alerts") ||
+              (method === "POST" && path === "/api/admin/billing-snapshot"))
+          ) {
+            ctx.waitUntil(
+              mirrorAdminMutationToStandbyD1(request, path, method, bodyBuffer.slice(0), env).catch(() => undefined),
+            );
+          } else if (
+            bodyBuffer &&
+            method === "POST" &&
+            (path === "/api/ingest/home-infra" ||
+              path === "/api/ingest/autocast/production" ||
+              path === "/api/ingest/autocast/publish")
+          ) {
+            ctx.waitUntil(
+              mirrorTenantIngestToStandbyD1(request, path, bodyBuffer.slice(0), env).catch(() => undefined),
+            );
+          } else if (
+            path.startsWith("/api/tenant/") &&
+            (method === "POST" || method === "PUT" || method === "DELETE")
+          ) {
+            const respCopy = method === "POST" && path === "/api/tenant/tokens" ? upstreamResp.clone() : null;
+            ctx.waitUntil(
+              mirrorTenantMutationToStandbyD1(
+                request,
+                path,
+                method,
+                bodyBuffer ? bodyBuffer.slice(0) : undefined,
+                respCopy,
+                env,
+              ).catch(() => undefined),
+            );
+          }
         }
         return new Response(upstreamResp.body, {
           status: upstreamResp.status,

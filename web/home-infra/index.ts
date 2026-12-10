@@ -12,9 +12,15 @@ import {
   countExpandableHomeAps,
 } from "./graph-builder.ts";
 import { combineWorstState } from "./layout.ts";
-import { renderBackupsSection, renderInspectorPanel, renderInventorySection, renderOpsSplitSection } from "./panels.ts";
+import {
+  renderBackupsSection,
+  renderInspectorPanel,
+  renderInventorySection,
+  renderOpsSplitSection,
+  renderTenantAccessPanel,
+} from "./panels.ts";
 import { renderTopologySvg } from "./svg-renderer.ts";
-import { HOME_TOPOLOGY_CONFIG, resolveSiteDisplayName } from "./topology-config.ts";
+import { resolveEffectiveTopology } from "./topology-config.ts";
 import type {
   HomeInfraPageState,
   HomeInfraRenderCallbacks,
@@ -43,10 +49,44 @@ export type {
   TopoZoom,
 } from "./types.ts";
 
-function bindTestAlertBtn(root: HTMLElement, callbacks: HomeInfraRenderCallbacks): void {
-  const btn = root.querySelector<HTMLButtonElement>("#test-home-infra-alert-btn");
-  btn?.addEventListener("click", async () => {
-    await callbacks.onTestAlert(btn);
+function bindCommonTenantActions(
+  root: HTMLElement,
+  state: HomeInfraPageState,
+  callbacks: HomeInfraRenderCallbacks,
+): void {
+  const testBtn = root.querySelector<HTMLButtonElement>("#test-home-infra-alert-btn");
+  testBtn?.addEventListener("click", async () => {
+    await callbacks.onTestAlert(testBtn);
+  });
+
+  root.querySelector<HTMLButtonElement>("#toggle-tenant-access-btn")?.addEventListener("click", () => {
+    state.showTenantAccess = !state.showTenantAccess;
+    if (!state.showTenantAccess) state.newTokenPlaintext = null;
+    callbacks.onStateChange();
+  });
+
+  const createBtn = root.querySelector<HTMLButtonElement>("#create-tenant-token-btn");
+  createBtn?.addEventListener("click", async () => {
+    if (!callbacks.onCreateToken) return;
+    const input = root.querySelector<HTMLInputElement>("#new-tenant-token-label");
+    const label = input?.value?.trim() || "private-collector";
+    createBtn.disabled = true;
+    createBtn.textContent = "签发中…";
+    try {
+      await callbacks.onCreateToken(label, ["home_infra", "autocast"]);
+    } finally {
+      createBtn.disabled = false;
+      createBtn.textContent = "签发上报 Token";
+    }
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-revoke-tenant-token]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const tokenId = btn.dataset.revokeTenantToken;
+      if (!tokenId || !callbacks.onRevokeToken) return;
+      btn.disabled = true;
+      await callbacks.onRevokeToken(tokenId);
+    });
   });
 }
 
@@ -97,6 +137,7 @@ export function renderHomeInfraPage(
 ): void {
   const hi = data.homeInfra;
   const snap = hi.snapshot;
+  const resolved = resolveEffectiveTopology(snap?.topologyConfig);
 
   const prevCanvas = root.querySelector<HTMLElement>("#topo-canvas-scroll");
   const prevScroll =
@@ -116,18 +157,27 @@ export function renderHomeInfraPage(
     ? `<div class="notice-bar home-notice-bar" role="status">${esc(state.notice)}</div>`
     : "";
 
+  const ownedSiteNames = snap
+    ? snap.sites
+        .filter((s) => !s.managedFriend)
+        .map((s) => resolved.resolveSiteDisplayName(s.name))
+        .join(" · ")
+    : "";
+  const tokenCount = hi.tenantSpace?.tokens.length ?? 0;
+
   const headerHtml = `
     <section class="home-page-head">
       <div class="home-page-title-block">
         <div class="region-title-row">
           <h1>多站点与私有基础设施</h1>
-          <span class="badge badge-neutral">仅 ${esc(hi.ownerEmail)} 可见</span>
+          <span class="badge badge-neutral">仅 ${esc(hi.ownerEmail)} 可见 · AES-256-GCM</span>
           ${overallBadge}
         </div>
-        <p class="region-subtitle">家庭主网 · 实验室 · 医院驻点 多站点 UniFi 网络拓扑、双 PVE 宿主机与异机存储实时遥测</p>
+        <p class="region-subtitle">${esc(ownedSiteNames ? `${ownedSiteNames} 多站点网络拓扑、宿主机与异机存储实时遥测` : "租户级独立加密空间 · 支持自助签发 Ingest Token 推送任意私有网络、NAS 与宿主机拓扑")}</p>
       </div>
       <div class="home-page-actions">
         ${heartbeatBadge}
+        <button type="button" id="toggle-tenant-access-btn" class="btn btn-sm ${state.showTenantAccess ? "btn-toggle-active" : ""}">接入凭证 (${tokenCount})</button>
         <button type="button" id="test-home-infra-alert-btn" class="btn btn-sm">测试私人告警</button>
       </div>
     </section>
@@ -137,12 +187,13 @@ export function renderHomeInfraPage(
     root.innerHTML = `
       ${headerHtml}
       ${noticeHtml}
+      ${renderTenantAccessPanel(hi, state)}
       <section class="section-card">
-        <h2>等待采集器上报</h2>
-        <p class="home-empty-hint">已启用私有基础设施通道，等待 <code>R76S #2</code> 首次推送本地与多站点实测遥测。</p>
+        <h2>等待你的私有采集器首次上报</h2>
+        <p class="home-empty-hint">你的租户加密空间已就绪（密钥与 OIDC <code>sub</code> 强绑定）。在上方签发专属 <code>opls_</code> 令牌并由内网常开节点推送快照后，将自动渲染定制多站点拓扑与台账。</p>
       </section>
     `;
-    bindTestAlertBtn(root, callbacks);
+    bindCommonTenantActions(root, state, callbacks);
     return;
   }
 
@@ -154,6 +205,9 @@ export function renderHomeInfraPage(
   const failingNode = snap.localNodes.find((n) => !n.ok);
   const backupsOk = snap.backups.filter((b) => b.ok).length;
   const latestBackup = snap.backups.find((b) => typeof b.ageHours === "number") ?? snap.backups[0];
+  const primaryHomeLabel = resolved.resolveSiteDisplayName(
+    ownedSites.find((s) => s.name.toLowerCase().includes("home"))?.name ?? ownedSites[0]?.name ?? "home",
+  );
 
   const hasWanMbps =
     typeof snap.wan?.downloadMbps === "number" &&
@@ -166,13 +220,13 @@ export function renderHomeInfraPage(
       : "--";
   const wanSub = hasWanMbps
     ? `延迟 ${typeof snap.wan?.latencyMs === "number" ? `${snap.wan.latencyMs.toFixed(1)}ms` : "--"} · ${snap.wan?.clients ?? "--"} 台活跃终端`
-    : `活跃终端 ${snap.wan?.clients ?? "--"} 台 · ${snap.wan?.source ?? "UniFi SNMP"}`;
+    : `活跃终端 ${snap.wan?.clients ?? "--"} 台 · ${snap.wan?.source ?? "WAN Probe"}`;
 
   const metricRailHtml = `
     <section class="home-metric-rail" aria-label="关键运行指标">
       <div class="rail-cell">
         <div class="rail-head">
-          <span>家庭主网 WAN 出口</span>
+          <span>${esc(primaryHomeLabel)} WAN 出口</span>
           <span class="badge ${typeof snap.wan?.latencyMs === "number" ? "badge-ok" : "badge-neutral"}">${esc(snap.wan?.source ?? "WAN")}</span>
         </div>
         <div class="rail-val tabular">${esc(wanValue)}</div>
@@ -180,15 +234,15 @@ export function renderHomeInfraPage(
       </div>
       <div class="rail-cell">
         <div class="rail-head">
-          <span>自有 UniFi 站点</span>
+          <span>自有站点与网络</span>
           <span class="badge ${ownedOnlineSites === ownedSites.length ? "badge-ok" : "badge-warn"}">${ownedOnlineSites}/${ownedSites.length} 在线</span>
         </div>
         <div class="rail-val tabular">${ownedOnlineDevs} / ${ownedTotalDevs} 台设备</div>
-        <div class="rail-sub">家庭主网 · 实验室 · 医院驻点</div>
+        <div class="rail-sub">${esc(ownedSiteNames || primaryHomeLabel)}</div>
       </div>
       <div class="rail-cell">
         <div class="rail-head">
-          <span>家庭核心算力与存储</span>
+          <span>核心算力与存储</span>
           <span class="badge ${nodesOk === snap.localNodes.length ? "badge-ok" : "badge-bad"}">${nodesOk}/${snap.localNodes.length} 健康</span>
         </div>
         <div class="rail-val tabular">${nodesOk} / ${snap.localNodes.length} 节点</div>
@@ -202,7 +256,7 @@ export function renderHomeInfraPage(
       </div>
       <div class="rail-cell">
         <div class="rail-head">
-          <span>UNAS 异机冷热备份</span>
+          <span>异机冷热备份</span>
           <span class="badge ${backupsOk === snap.backups.length ? "badge-ok" : "badge-warn"}">${backupsOk}/${snap.backups.length} 就绪</span>
         </div>
         <div class="rail-val tabular">${latestBackup && typeof latestBackup.ageHours === "number" ? `${latestBackup.ageHours.toFixed(1)} 小时前` : `${backupsOk}/${snap.backups.length} 项`}</div>
@@ -211,26 +265,32 @@ export function renderHomeInfraPage(
     </section>
   `;
 
-  const homeSite = snap.sites.find((s) => !s.managedFriend && s.name.toLowerCase().includes("home"));
+  const homeSite =
+    snap.sites.find((s) => !s.managedFriend && s.name.toLowerCase().includes("home")) ??
+    snap.sites.find((s) => !s.managedFriend);
   const otherSites = snap.sites.filter((s) => s !== homeSite);
   const defaultTabs: Array<{ id: string; label: string; titleAttr: string; state: HealthState; friend?: boolean; count?: string }> = [
     {
       id: "home",
-      label: resolveSiteDisplayName(homeSite?.name ?? "Gaofeng-Home"),
-      titleAttr: homeSite?.name ?? "Gaofeng-Home",
+      label: resolved.resolveSiteDisplayName(homeSite?.name ?? "home"),
+      titleAttr: homeSite?.name ?? "Primary Home",
       state: homeSite ? (homeSite.connected ? homeSite.state : "outage") : hi.overallState,
       count: homeSite ? `${homeSite.deviceOnline}/${homeSite.deviceTotal}` : undefined,
     },
-    {
-      id: "multi-site",
-      label: "多站点全景",
-      titleAttr: "多站点全景",
-      state: combineWorstState(ownedSites.map((s) => (s.connected ? s.state : "outage"))),
-      count: `${ownedSites.length} 站`,
-    },
+    ...(snap.sites.length > 1
+      ? [
+          {
+            id: "multi-site",
+            label: "多站点全景",
+            titleAttr: "多站点全景",
+            state: combineWorstState(ownedSites.map((s) => (s.connected ? s.state : "outage"))),
+            count: `${ownedSites.length} 站`,
+          },
+        ]
+      : []),
     ...otherSites.map((s) => ({
       id: `site:${s.id}`,
-      label: resolveSiteDisplayName(s.name),
+      label: resolved.resolveSiteDisplayName(s.name),
       titleAttr: s.name,
       state: s.managedFriend ? ("unknown" as HealthState) : s.connected ? s.state : ("outage" as HealthState),
       friend: Boolean(s.managedFriend),
@@ -253,7 +313,10 @@ export function renderHomeInfraPage(
     const targetId = state.activeTab.slice(5);
     const targetSite = snap.sites.find((s) => s.id === targetId);
     graph = targetSite
-      ? buildSingleSiteTopologyGraph(targetSite, { orientation: effectiveOrientation })
+      ? buildSingleSiteTopologyGraph(targetSite, {
+          orientation: effectiveOrientation,
+          topologyConfig: snap.topologyConfig,
+        })
       : buildHomeTopologyGraph(snap, {
           expandedGroups: state.expandedGroups,
           orientation: effectiveOrientation,
@@ -301,13 +364,16 @@ export function renderHomeInfraPage(
         </div>`;
     })
     .join("");
-  const tabReorderControlsHtml = `
+  const tabReorderControlsHtml =
+    tabs.length > 1
+      ? `
     <button type="button" id="topo-tab-reorder-btn" class="btn btn-sm topo-tab-reorder-btn ${state.tabReorderMode ? "btn-toggle-active" : ""}" title="拖拽页签或点击箭头调整顺序">${state.tabReorderMode ? "完成" : "页签排序"}</button>
     ${state.tabReorderMode && state.tabOrder.length > 0 ? `<button type="button" id="topo-tab-order-reset" class="btn btn-sm topo-tab-reorder-btn">恢复默认</button>` : ""}
-  `;
+  `
+      : "";
 
-  const apGroup2703Id = HOME_TOPOLOGY_CONFIG.apGroups.wired2703.id;
-  const apGroup2603Id = HOME_TOPOLOGY_CONFIG.apGroups.wired2603.id;
+  const apGroup2703Id = resolved.home.apGroups.wired2703.id;
+  const apGroup2603Id = resolved.home.apGroups.wired2603.id;
   const allApsExpanded = state.expandedGroups.has(apGroup2703Id) && state.expandedGroups.has(apGroup2603Id);
   const expandableApCount = state.activeTab === "home" ? countExpandableHomeAps(snap) : 0;
   const expandApsBtnHtml =
@@ -336,7 +402,7 @@ export function renderHomeInfraPage(
     .join(" ");
 
   const topologySectionHtml = `
-    <section class="${workspaceClasses}" aria-label="UniFi 网络与设备拓扑图">
+    <section class="${workspaceClasses}" aria-label="网络与设备拓扑图">
       ${renderBlueprintFrameHeader(frameTitle, fullscreenBtnHtml)}
       <div class="topo-toolbar">
         <div class="topo-tablist-wrap">
@@ -385,6 +451,7 @@ export function renderHomeInfraPage(
   root.innerHTML = [
     headerHtml,
     noticeHtml,
+    state.showTenantAccess ? renderTenantAccessPanel(hi, state) : "",
     metricRailHtml,
     topologySectionHtml,
     renderInventorySection(snap, state),
@@ -400,7 +467,7 @@ export function renderHomeInfraPage(
     }
   }
 
-  bindTestAlertBtn(root, callbacks);
+  bindCommonTenantActions(root, state, callbacks);
 
   root.querySelectorAll<HTMLButtonElement>("[data-topo-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {

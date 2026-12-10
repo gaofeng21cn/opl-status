@@ -95,7 +95,10 @@ export interface Env {
   OIDC_CLIENT_ID: string;
   ALLOWED_ADMIN_EMAILS?: string;
   HOME_INFRA_OWNER_EMAIL?: string;
+  HOME_INFRA_OWNER_SUB?: string;
   HOME_INFRA_INGEST_TOKEN?: string;
+  AUTOCAST_INGEST_TOKEN?: string;
+  TENANT_VAULT_KEY?: string;
   GCP_PROJECT_ID: string;
   GCP_BILLING_ACCOUNT_ID: string;
   GCP_BACKUP_BUCKET: string;
@@ -229,6 +232,8 @@ export interface IncidentItem {
 export interface DlProductStats {
   cachedFiles: number;
   cacheBytes: number;
+  hotBytes?: number;
+  heavyBytes?: number;
   requestsTotal: number;
   cacheHits: number;
   cacheMisses: number;
@@ -236,6 +241,49 @@ export interface DlProductStats {
   cacheBypasses: number;
   upstreamErrors: number;
   bytesServed: number;
+  windowRequests?: number;
+  windowCacheHits?: number;
+  windowCacheStale?: number;
+  windowCacheMisses?: number;
+  windowCacheBypasses?: number;
+  windowBytesServed?: number;
+}
+
+export interface DlPrewarmStats {
+  enabled: boolean;
+  githubTokenConfigured?: boolean;
+  githubAuthStatus?: string;
+  githubAuthFallbacksTotal?: number;
+  githubLastAuthError?: string;
+  githubRateLimit?: number;
+  githubRateRemaining?: number;
+  githubRateResetAt?: string;
+  githubTokenExpiresAt?: string;
+  active?: boolean;
+  queued?: boolean;
+  intervalSeconds?: number;
+  leadSeconds?: number;
+  debounceMs?: number;
+  runsTotal: number;
+  asyncTriggersTotal?: number;
+  lastTriggerSource?: string;
+  lastRunAt?: string;
+  lastDurationMs: number;
+  checkedTargets?: number;
+  warmedFiles?: number;
+  renewedFiles?: number;
+  freshFiles?: number;
+  skippedFiles?: number;
+  failedTargets: number;
+  bytesFetched?: number;
+  lastError?: string;
+  windowRuns?: number;
+  windowAsyncTriggers?: number;
+  windowBytesFetched?: number;
+  windowGithubAuthFallbacks?: number;
+  windowMinGithubRemaining?: number;
+  windowMaxDurationMs?: number;
+  windowErrorSamples?: number;
 }
 
 export interface HostNetworkMetrics {
@@ -293,11 +341,23 @@ export interface HostTelemetryPayload {
   >;
   probes?: Record<string, { ok: boolean; code: number; ms: number }>;
   dlCache?: {
+    uptimeSeconds?: number;
     cacheBytes: number;
+    maxBytes?: number;
+    hotBytes?: number;
+    hotMaxBytes?: number;
+    heavyBytes?: number;
+    heavyMaxBytes?: number;
     cachedFiles: number;
+    routeCount?: number;
+    keepVersions?: number;
+    warmOnRange?: boolean;
+    swrEnabled?: boolean;
+    windowHours?: number;
     diskAvailBytes: number;
     writesPausedLowDisk: boolean;
     rateLimited429: number;
+    prewarm?: DlPrewarmStats;
     products: Record<string, DlProductStats>;
   };
   gatewayProbe?: {
@@ -377,9 +437,79 @@ export interface UserSession {
   email: string;
   name: string;
   role: string;
+  isAdmin?: boolean;
   notificationEmail?: string | null;
   notificationEmailVerified?: boolean;
   expiresAt: string;
+}
+
+export type TenantIngestScope = "home_infra" | "autocast";
+
+export interface TenantIngestTokenInfo {
+  id: string;
+  prefix: string;
+  label: string;
+  scopes: TenantIngestScope[];
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+export interface TenantSpaceRecord {
+  tenantSub: string;
+  tenantEmail: string;
+  displayName: string;
+  staleThresholdMinutes: number;
+  autocastStaleMinutes: number;
+  alertsEnabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TenantSpaceView {
+  tenantSub: string;
+  tenantEmail: string;
+  displayName: string;
+  staleThresholdMinutes: number;
+  autocastStaleMinutes: number;
+  alertsEnabled: boolean;
+  encryption: "AES-256-GCM";
+  tokens: TenantIngestTokenInfo[];
+}
+
+export interface PrivateTopologyRoleRule {
+  shortname?: string;
+  nameIncludes?: string;
+  nameStartsWith?: string;
+  productLine?: string;
+  role:
+    | "gateway"
+    | "sw-poe"
+    | "sw-liyixue"
+    | "ap-ceiling"
+    | "ups"
+    | "rps"
+    | "mesh-guest"
+    | "mesh-living"
+    | "camera"
+    | "ap-2703"
+    | "ap-2603";
+}
+
+export interface PrivateTopologyOverride {
+  home?: Record<string, unknown>;
+  apRegistry?: Record<
+    string,
+    { assetId: string; displayName: string; roleBadge: string; uplinkLabel: string; summary: string }
+  >;
+  lab?: Record<string, unknown>;
+  hospital?: Record<string, unknown>;
+  partner?: Record<string, unknown>;
+  siteDisplayNames?: Record<string, string>;
+  roleRules?: PrivateTopologyRoleRule[];
+  apGroupPrefixes?: {
+    wiredA?: string;
+    wiredB?: string;
+  };
 }
 
 export interface OplLinkPushTarget {
@@ -576,6 +706,8 @@ export interface HomeInfraPayload {
   sites: HomeInfraSiteSummary[];
   backups: HomeInfraBackupSummary[];
   pveHosts?: HomeInfraPveHostVitals[];
+  criticalNodeIds?: string[];
+  topologyConfig?: PrivateTopologyOverride;
   collector?: {
     load1: number;
     load5: number;
@@ -617,6 +749,7 @@ export interface HomeInfraDeadmanState {
 }
 
 export interface HomeInfraView {
+  tenantSub?: string;
   ownerEmail: string;
   staleThresholdMinutes: number;
   staleMinutes: number | null;
@@ -625,4 +758,304 @@ export interface HomeInfraView {
   snapshot: HomeInfraStoredSnapshot | null;
   history: HomeInfraHistoryDay[];
   deadman: HomeInfraDeadmanState;
+  tenantSpace?: TenantSpaceView;
+}
+
+export type AutoCastStyleId = "papercut_theatre" | "paper_collage" | (string & {});
+export type AutoCastEpisodeStage =
+  | "live_verified"
+  | "live_outdated"
+  | "staged_pending_publish"
+  | "local_sealed_only"
+  | "planned";
+
+export interface AutoCastProductionEpisodeItem {
+  episodeId: string;
+  number: number;
+  title: string;
+  episodeDir: string;
+  styleId: AutoCastStyleId;
+  tier: "papercut_60s" | "t1_vivid" | "legacy_collage" | (string & {});
+  videoSha256: string | null;
+  coverSha256: string | null;
+  hasPackage: boolean;
+  qaScore50?: number | null;
+  updatedAt?: string | null;
+}
+
+export interface AutoCastProductionSeriesItem {
+  seriesId: string;
+  displayName: string;
+  topicId?: string;
+  styleId: AutoCastStyleId;
+  plannedCount: number;
+  sealedCount: number;
+  episodes: AutoCastProductionEpisodeItem[];
+}
+
+export interface AutoCastProductionPayload {
+  collectorHost: string;
+  collectedAt: string;
+  summary: {
+    totalSeries: number;
+    totalPlannedEpisodes: number;
+    totalSealedEpisodes: number;
+    papercutSeries: number;
+    papercutEpisodes: number;
+    t1VividEpisodes: number;
+    collageEpisodes: number;
+    catalogCheckOk: boolean;
+    qualityDebtCount: number;
+    latestWaveLabel?: string | null;
+    latestWaveQaAvg?: number | null;
+  };
+  activeWave?: {
+    wave: string;
+    stage: string;
+    completed: number;
+    total: number;
+    note?: string | null;
+    updatedAt?: string | null;
+  } | null;
+  hostVitals?: {
+    load1: number;
+    memAvailGib?: number | null;
+    diskFreeGib: number;
+    diskUsedPct: number;
+  };
+  series: AutoCastProductionSeriesItem[];
+}
+
+export interface AutoCastStoredProductionSnapshot extends AutoCastProductionPayload {
+  receivedAt: string;
+}
+
+export interface AutoCastLedgerEntry {
+  seriesDisplayName: string;
+  episodeDir: string;
+  noteId: string;
+  styleId: AutoCastStyleId;
+  status: string;
+  videoSha256: string | null;
+  coverSha256: string | null;
+  updatedAt?: string | null;
+}
+
+export interface AutoCastPendingQueueItem {
+  kind: "first_publish" | "in_place_update";
+  seriesDisplayName: string;
+  episodeDir: string;
+  title: string;
+  wave?: string | null;
+  bucket?: string | null;
+  styleId?: AutoCastStyleId;
+  noteId?: string | null;
+  videoSha256?: string | null;
+  syncedOnDisk?: boolean;
+}
+
+export interface AutoCastSeriesTrafficItem {
+  seriesDisplayName: string;
+  noteCount: number;
+  views: number;
+  likes: number;
+  collects: number;
+  comments: number;
+  shares: number;
+  riseFans: number;
+  avgViewTimeSec: number | null;
+}
+
+export interface AutoCastTopEpisodeTrafficItem {
+  seriesDisplayName: string;
+  episode: string;
+  title: string;
+  noteId: string;
+  views: number;
+  likes: number;
+  collects: number;
+  comments?: number;
+  riseFans: number;
+  avgViewTimeSec: number | null;
+  styleId?: AutoCastStyleId | null;
+}
+
+export interface AutoCastPublishPayload {
+  collectorHost: string;
+  collectedAt: string;
+  account: {
+    name: string;
+    uid: string;
+    inventoryTotal: number;
+  };
+  ledgerSummary: {
+    totalLiveRows: number;
+    verifiedRows: number;
+    papercutLiveRows: number;
+    collageLiveRows: number;
+    dupNotes: number;
+    dupEpisodes: number;
+    unresolvedTasks: number;
+    failedTasksRecent: number;
+    ledgerUpdatedAt?: string | null;
+  };
+  queues: {
+    pendingFirstPublishCount: number;
+    pendingFirstPublishWave?: string | null;
+    pendingFirstPublishAuthorized: boolean;
+    pendingFirstPublishItems: AutoCastPendingQueueItem[];
+    pendingUpdatesCount: number;
+    pendingUpdatesWave?: string | null;
+    pendingUpdatesItems: AutoCastPendingQueueItem[];
+  };
+  runner: {
+    state: "idle" | "running" | "stalled" | "paused";
+    activeScript?: string | null;
+    pid?: number | null;
+    batchLabel?: string | null;
+    completedInBatch?: number | null;
+    totalInBatch?: number | null;
+    currentItem?: string | null;
+    lastActivityAt?: string | null;
+    logTail: string[];
+  };
+  gates: {
+    screenLocked: boolean;
+    caffeinateActive: boolean;
+    opencliDaemonActive: boolean;
+    batchLockHeld: boolean;
+    queuePaused: boolean;
+    pauseReason?: string | null;
+    diskFreeGib: number;
+    diskUsedPct: number;
+    load1: number;
+  };
+  ledgerEntries: AutoCastLedgerEntry[];
+  metrics?: {
+    capturedAt?: string | null;
+    refreshedAt?: string | null;
+    accountNotesTotal: number;
+    ledgerMatchedNotes: number;
+    totalViews: number;
+    totalLikes: number;
+    totalCollects: number;
+    totalComments: number;
+    totalShares: number;
+    totalRiseFans: number;
+    seriesMetrics: AutoCastSeriesTrafficItem[];
+    topEpisodes: AutoCastTopEpisodeTrafficItem[];
+  } | null;
+}
+
+export interface AutoCastStoredPublishSnapshot extends AutoCastPublishPayload {
+  receivedAt: string;
+}
+
+export interface AutoCastReconciledEpisode {
+  episodeId: string;
+  number: number;
+  title: string;
+  episodeDir: string;
+  stage: AutoCastEpisodeStage;
+  localStyleId: AutoCastStyleId;
+  liveStyleId: AutoCastStyleId | null;
+  tier: string;
+  noteId: string | null;
+  localVideoSha12: string | null;
+  liveVideoSha12: string | null;
+  shaAligned: boolean;
+  qaScore50: number | null;
+}
+
+export interface AutoCastReconciledSeries {
+  seriesId: string;
+  displayName: string;
+  styleId: AutoCastStyleId;
+  plannedCount: number;
+  sealedCount: number;
+  liveVerifiedCount: number;
+  liveOutdatedCount: number;
+  stagedPendingCount: number;
+  localOnlyCount: number;
+  papercutLiveCount: number;
+  graduated: boolean;
+  views: number;
+  collects: number;
+  likes: number;
+  riseFans: number;
+  episodes: AutoCastReconciledEpisode[];
+}
+
+export interface AutoCastUpgradeCandidate {
+  seriesId: string;
+  displayName: string;
+  currentStyleId: AutoCastStyleId;
+  episodeCount: number;
+  outdatedOrCollageCount: number;
+  views: number;
+  collects: number;
+  likes: number;
+  riseFans: number;
+  priorityScore: number;
+  recommendation: string;
+}
+
+export interface AutoCastHistoryDay {
+  dayUtc: string;
+  sealedEpisodes: number;
+  liveTotalEpisodes: number;
+  liveAlignedEpisodes: number;
+  papercutLiveEpisodes: number;
+  totalViews: number;
+  totalCollects: number;
+  totalRiseFans: number;
+}
+
+export interface AutoCastDeadmanEvent {
+  at: string;
+  kind: "job_stalled" | "ledger_redline" | "recovered" | "test";
+  status: "sent" | "partial" | "failed" | "skipped";
+  summary: string;
+  detail: string;
+}
+
+export interface AutoCastDeadmanState {
+  status: "idle" | "ok" | "alerting";
+  reason: string | null;
+  alertSince: string | null;
+  lastAlertAt: string | null;
+  lastRecoveryAt: string | null;
+  recentEvents: AutoCastDeadmanEvent[];
+}
+
+export interface AutoCastView {
+  tenantSub?: string;
+  ownerEmail: string;
+  overallState: HealthState;
+  headline: string;
+  subheadline: string;
+  staleRunningMinutes: number;
+  prodSyncMinutes: number | null;
+  pubSyncMinutes: number | null;
+  funnel: {
+    totalSeries: number;
+    plannedEpisodes: number;
+    sealedEpisodes: number;
+    liveTotalEpisodes: number;
+    liveAlignedEpisodes: number;
+    liveOutdatedEpisodes: number;
+    stagedPendingPublishEpisodes: number;
+    localOnlyEpisodes: number;
+    papercutSealedEpisodes: number;
+    papercutLiveEpisodes: number;
+    graduatedSeriesCount: number;
+    planningSeriesCount?: number;
+    planningEpisodesCount?: number;
+  };
+  production: AutoCastStoredProductionSnapshot | null;
+  publish: AutoCastStoredPublishSnapshot | null;
+  reconciledSeries: AutoCastReconciledSeries[];
+  upgradeCandidates: AutoCastUpgradeCandidate[];
+  history: AutoCastHistoryDay[];
+  deadman: AutoCastDeadmanState;
 }

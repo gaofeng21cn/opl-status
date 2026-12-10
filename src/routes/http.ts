@@ -1,5 +1,5 @@
 import { decodeBase64Flexible } from "../alerts/hpke.ts";
-import { getActiveSession, timingSafeEqualStrings } from "../auth/oidc.ts";
+import { getActiveSession, isAuthorizedAdmin, timingSafeEqualStrings } from "../auth/oidc.ts";
 import type { DegradedModeInfo, Env, UserSession } from "../types.ts";
 
 export function securityHeaders(contentType: string, cacheControl = "private, no-store"): Headers {
@@ -33,7 +33,7 @@ export function verifySameOrigin(request: Request, env: Env): boolean {
   return extra.includes(normalized);
 }
 
-export async function requireAdminSession(
+export async function requireTenantSession(
   request: Request,
   env: Env,
   opts: { sameOrigin?: boolean } = {},
@@ -46,6 +46,19 @@ export async function requireAdminSession(
     return { ok: false, response: jsonResponse({ error: "unauthorized" }, 401) };
   }
   return { ok: true, session };
+}
+
+export async function requireAdminSession(
+  request: Request,
+  env: Env,
+  opts: { sameOrigin?: boolean } = {},
+): Promise<{ ok: true; session: UserSession } | { ok: false; response: Response }> {
+  const res = await requireTenantSession(request, env, opts);
+  if (!res.ok) return res;
+  if (res.session.isAdmin === false || !isAuthorizedAdmin(res.session.role, res.session.email, env)) {
+    return { ok: false, response: jsonResponse({ error: "forbidden_admin_only" }, 403) };
+  }
+  return res;
 }
 
 export async function requireBearerToken(request: Request, expectedToken: string): Promise<Response | null> {

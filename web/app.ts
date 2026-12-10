@@ -1,6 +1,6 @@
 import { CAPABILITIES_CONFIG } from "../config/capabilities.config.ts";
 import { INSTANCE_CONFIG } from "../config/instance.config.ts";
-import type { HomeInfraView } from "../src/types.ts";
+import type { AutoCastView, HomeInfraView, TenantSpaceView } from "../src/types.ts";
 import { initOplAppSwitcher } from "./brand-kit/opl-switcher.ts";
 import { renderHomeInfraPage, type HomeInfraPageState } from "./home-infra.ts";
 import { buildDateSeries, deliveryStatusMeta, esc, fmtRelativeSync } from "./shared/format.ts";
@@ -9,6 +9,7 @@ import { initThemeToggle } from "./shared/theme.ts";
 import { initTooltipController } from "./shared/tooltip.ts";
 import type { ActiveView, StatusResponse } from "./shared/types.ts";
 import { createAlertsController } from "./views/alerts-config.ts";
+import { renderAutoCastPage, type AutoCastPageState } from "./views/autocast.ts";
 import type { CloudTopologyState } from "./views/cloud-topology.ts";
 import { renderStatusDashboardView } from "./views/status-dashboard.ts";
 
@@ -16,12 +17,14 @@ function parseViewFromLocation(): ActiveView {
   const path = window.location.pathname.replace(/\/+$/, "") || "/";
   const hash = window.location.hash;
   if (path === "/home-infra" || hash === "#home-infra") return "home-infra";
+  if (path === "/autocast" || hash === "#autocast") return "autocast";
   if (path === "/alerts" || hash === "#alerts") return "alerts";
   return "status";
 }
 
 function pathForView(view: ActiveView): string {
   if (view === "home-infra") return "/home-infra";
+  if (view === "autocast") return "/autocast";
   if (view === "alerts") return "/alerts";
   return "/";
 }
@@ -64,6 +67,16 @@ const homeInfraState: HomeInfraPageState = {
   zoom: "fit",
   domainFilter: "all",
   showFriendDevices: false,
+  showTenantAccess: false,
+  newTokenPlaintext: null,
+  notice: "",
+};
+
+const autoCastState: AutoCastPageState = {
+  filter: "delivered",
+  search: "",
+  selectedEpisodeKey: null,
+  showPendingQueues: false,
   notice: "",
 };
 
@@ -89,7 +102,7 @@ const alertsController = createAlertsController({
 });
 
 function syncChromeForView(): void {
-  const isWide = currentView === "status" || currentView === "home-infra";
+  const isWide = currentView === "status" || currentView === "home-infra" || currentView === "autocast";
   pageShell?.classList.toggle("page-shell-wide", isWide);
   document.body.classList.toggle("is-wide-view", isWide);
 }
@@ -122,11 +135,15 @@ function navigateToView(view: ActiveView, opts: { replace?: boolean; skipDirtyCh
   }
   syncChromeForView();
   if (view === "alerts") {
-    if (currentData?.authenticated) {
+    if (currentData?.authenticated && currentData.isAdmin !== false) {
       void alertsController.load();
     } else if (currentData) {
       renderDashboard(currentData);
     }
+    return;
+  }
+  if (view === "autocast" && currentData?.authenticated && !currentData.autoCast) {
+    void loadStatus();
     return;
   }
   if (currentData) renderDashboard(currentData);
@@ -152,9 +169,9 @@ function renderAuthControls(data: StatusResponse): void {
       topbarNav.hidden = true;
       topbarNav.innerHTML = "";
     }
-    authControls.innerHTML = `<a class="btn btn-ghost" href="${esc(loginHref)}" title="${esc(tr("运维管理员登录", "Operations Admin Sign-In"))}">${LOCK_ICON_SVG}<span>${esc(tr("运维入口", "Admin"))}</span></a>`;
+    authControls.innerHTML = `<a class="btn btn-ghost" href="${esc(loginHref)}" title="${esc(tr("私有空间与运维登录", "Private Space & Ops Sign-In"))}">${LOCK_ICON_SVG}<span>${esc(tr("空间登录", "Sign In"))}</span></a>`;
     if (footerAuthSlot) {
-      footerAuthSlot.innerHTML = ` · <a class="footer-link" href="${esc(loginHref)}">${esc(tr("运维控制台登录", "Admin Console"))}</a>`;
+      footerAuthSlot.innerHTML = ` · <a class="footer-link" href="${esc(loginHref)}">${esc(tr("私有空间与运维登录", "Private Space & Admin"))}</a>`;
     }
     return;
   }
@@ -163,10 +180,30 @@ function renderAuthControls(data: StatusResponse): void {
     footerAuthSlot.innerHTML = "";
   }
 
+  const isAdmin = data.isAdmin !== false;
+
   if (topbarNav) {
     const navLinks: Array<{ view: ActiveView; href: string; label: string; dotState?: string; isPrivate?: boolean }> = [
-      { view: "status", href: "/", label: tr("云端服务与成本", "Services & Cost"), dotState: data.overallState },
+      {
+        view: "status",
+        href: "/",
+        label: isAdmin ? tr("云端服务与成本", "Services & Cost") : tr("公开服务可用性", "Public Status"),
+        dotState: data.overallState,
+      },
     ];
+    if (data.autoCast) {
+      const acLabel =
+        data.autoCast.funnel.liveTotalEpisodes > 0
+          ? `${tr("科普视频产线", "Pipeline")} (${data.autoCast.funnel.liveTotalEpisodes}/${data.autoCast.funnel.sealedEpisodes || data.autoCast.funnel.liveTotalEpisodes})`
+          : tr("科普视频产线", "Content Pipeline");
+      navLinks.push({
+        view: "autocast",
+        href: "/autocast",
+        label: acLabel,
+        dotState: data.autoCast.overallState,
+        isPrivate: true,
+      });
+    }
     if (data.homeInfra) {
       navLinks.push({
         view: "home-infra",
@@ -176,7 +213,9 @@ function renderAuthControls(data: StatusResponse): void {
         isPrivate: true,
       });
     }
-    navLinks.push({ view: "alerts", href: "/alerts", label: tr("告警与通知", "Alerts") });
+    if (isAdmin) {
+      navLinks.push({ view: "alerts", href: "/alerts", label: tr("告警与通知", "Alerts") });
+    }
 
     topbarNav.hidden = false;
     topbarNav.innerHTML = navLinks
@@ -197,8 +236,12 @@ function renderAuthControls(data: StatusResponse): void {
   }
 
   authControls.innerHTML = `
-    <span class="user-pill" title="${esc(tr("当前已登录管理员账号", "Signed-in administrator"))}">${esc(data.user.email)}</span>
-    <button type="button" id="refresh-now-btn" class="btn" title="${esc(tr("立即触发全量服务探活与账单采集", "Trigger immediate probe & billing refresh"))}">${esc(tr("立即探测", "Probe Now"))}</button>
+    <span class="user-pill" title="${esc(isAdmin ? tr("当前已登录管理员账号", "Signed-in administrator") : tr("当前已登录租户私有空间", "Signed-in private space tenant"))}">${esc(data.user.email)}</span>
+    ${
+      isAdmin
+        ? `<button type="button" id="refresh-now-btn" class="btn" title="${esc(tr("立即触发全量服务探活与账单采集", "Trigger immediate probe & billing refresh"))}">${esc(tr("立即探测", "Probe Now"))}</button>`
+        : ""
+    }
     <button type="button" id="logout-btn" class="btn btn-ghost">${esc(tr("退出", "Sign Out"))}</button>
   `;
 
@@ -233,13 +276,13 @@ function renderAuthControls(data: StatusResponse): void {
 
 function renderHomeInfraDedicatedView(data: StatusResponse): void {
   if (!data.authenticated) {
-    document.title = "私有网络拓扑 · 登录验证 · Status · One Person Lab";
+    document.title = `私有网络拓扑 · 登录验证 · ${INSTANCE_CONFIG.brand.siteTitle}`;
     appRoot.innerHTML = `
       <section class="section-card">
-        <h2>多站点与私有基础设施（私有网络拓扑）</h2>
-        <p class="banner-sub" style="margin:0 0 14px">该视图严格隔离于公开状态页之外，仅限基础设施所有者账号通过 OPL Cloud OIDC 验证后查看。</p>
+        <h2>多站点与私有基础设施（多租户加密空间）</h2>
+        <p class="banner-sub" style="margin:0 0 14px">该视图按 OIDC 身份 <code>sub</code> 严格加密隔离，每位登录用户拥有自己独立的 AES-256-GCM 私有空间与自助上报令牌。</p>
         <div style="display:flex;gap:10px;flex-wrap:wrap">
-          <a class="btn btn-primary" href="${esc(loginHrefForCurrentView(data.auth.loginUrl))}">使用 OPL Cloud 登录</a>
+          <a class="btn btn-primary" href="${esc(loginHrefForCurrentView(data.auth.loginUrl))}">使用 ${esc(data.auth.providerName)} 登录</a>
           <button type="button" id="gate-back-status-btn" class="btn">返回公开服务状态</button>
         </div>
       </section>
@@ -249,12 +292,12 @@ function renderHomeInfraDedicatedView(data: StatusResponse): void {
   }
 
   if (!data.homeInfra) {
-    document.title = "无权访问私有基础设施 · Status · One Person Lab";
+    document.title = `私有基础设施未启用 · ${INSTANCE_CONFIG.brand.siteTitle}`;
     appRoot.innerHTML = `
       <section class="section-card">
-        <h2>当前账号暂无访问权限</h2>
-        <p class="banner-sub" style="margin:0 0 14px">多站点与家庭私有设施拓扑仅对基础设施所有者账号开放。</p>
-        <button type="button" id="gate-back-status-btn" class="btn btn-primary">返回云端服务与成本</button>
+        <h2>私有基础设施空间未启用</h2>
+        <p class="banner-sub" style="margin:0 0 14px">当前实例未启用多租户私有拓扑扩展。</p>
+        <button type="button" id="gate-back-status-btn" class="btn btn-primary">返回服务状态</button>
       </section>
     `;
     document.getElementById("gate-back-status-btn")?.addEventListener("click", () => navigateToView("status"));
@@ -273,6 +316,49 @@ function renderHomeInfraDedicatedView(data: StatusResponse): void {
           const prevY = window.scrollY;
           renderHomeInfraDedicatedView(currentData);
           window.scrollTo({ top: prevY });
+        }
+      },
+      onCreateToken: async (label, scopes) => {
+        const resp = await fetch("/api/tenant/tokens", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ label, scopes }),
+        });
+        if (resp.ok) {
+          const res = (await resp.json()) as {
+            ok: boolean;
+            token?: string;
+            space?: TenantSpaceView;
+          };
+          if (currentData?.homeInfra && res.space) {
+            currentData.homeInfra.tenantSpace = res.space;
+          }
+          homeInfraState.newTokenPlaintext = res.token ?? null;
+          homeInfraState.showTenantAccess = true;
+          homeInfraState.notice = "已成功签发私有空间上报令牌，请妥善复制保存。";
+        } else {
+          homeInfraState.notice = `签发令牌失败 (HTTP ${resp.status})`;
+        }
+        if (currentData && currentView === "home-infra") {
+          renderHomeInfraDedicatedView(currentData);
+        }
+      },
+      onRevokeToken: async (tokenId) => {
+        const resp = await fetch(`/api/tenant/tokens?id=${encodeURIComponent(tokenId)}`, {
+          method: "DELETE",
+        });
+        if (resp.ok) {
+          const res = (await resp.json()) as { space?: TenantSpaceView };
+          if (currentData?.homeInfra && res.space) {
+            currentData.homeInfra.tenantSpace = res.space;
+          }
+          homeInfraState.newTokenPlaintext = null;
+          homeInfraState.notice = "已吊销该上报令牌。";
+        } else {
+          homeInfraState.notice = `吊销令牌失败 (HTTP ${resp.status})`;
+        }
+        if (currentData && currentView === "home-infra") {
+          renderHomeInfraDedicatedView(currentData);
         }
       },
       onTestAlert: async (btn) => {
@@ -303,6 +389,77 @@ function renderHomeInfraDedicatedView(data: StatusResponse): void {
   );
 }
 
+function renderAutoCastDedicatedView(data: StatusResponse): void {
+  if (!data.authenticated) {
+    document.title = `产线总控 · 登录验证 · ${INSTANCE_CONFIG.brand.siteTitle}`;
+    appRoot.innerHTML = `
+      <section class="section-card">
+        <h2>科普视频产线与发布总控（多租户加密空间）</h2>
+        <p class="banner-sub" style="margin:0 0 14px">该大屏严格隔离于公开状态页之外，仅限空间所有者账号通过 ${esc(data.auth.providerName)} 验证后查看生产漏斗与台账对账。</p>
+        <div style="display:flex;gap:10px;flex-wrap:wrap">
+          <a class="btn btn-primary" href="${esc(loginHrefForCurrentView(data.auth.loginUrl))}">使用 ${esc(data.auth.providerName)} 登录</a>
+          <button type="button" id="gate-back-status-btn" class="btn">返回公开服务状态</button>
+        </div>
+      </section>
+    `;
+    document.getElementById("gate-back-status-btn")?.addEventListener("click", () => navigateToView("status"));
+    return;
+  }
+
+  if (!data.autoCast) {
+    document.title = `产线总控未启用 · ${INSTANCE_CONFIG.brand.siteTitle}`;
+    appRoot.innerHTML = `
+      <section class="section-card">
+        <h2>当前空间暂无产线快照</h2>
+        <p class="banner-sub" style="margin:0 0 14px">你可以在「多站点与私有设施」页面签发带 <code>autocast</code> 权限域的令牌以启用产线总控。</p>
+        <button type="button" id="gate-back-status-btn" class="btn btn-primary">前往私有设施与凭证</button>
+      </section>
+    `;
+    document.getElementById("gate-back-status-btn")?.addEventListener("click", () => navigateToView("home-infra"));
+    return;
+  }
+
+  document.title = INSTANCE_CONFIG.autoCast?.pageTitle || `产线总控 · ${INSTANCE_CONFIG.brand.siteTitle}`;
+  renderAutoCastPage(
+    appRoot,
+    { generatedAt: data.generatedAt, autoCast: data.autoCast },
+    autoCastState,
+    {
+      onStateChange: () => {
+        if (currentData && currentView === "autocast") {
+          const prevY = window.scrollY;
+          renderAutoCastDedicatedView(currentData);
+          window.scrollTo({ top: prevY });
+        }
+      },
+      onTestAlert: async (btn) => {
+        btn.disabled = true;
+        btn.textContent = "发送中…";
+        try {
+          const resp = await fetch("/api/admin/autocast/test-alert", { method: "POST" });
+          if (resp.ok) {
+            const res = (await resp.json()) as {
+              result?: { status?: string; detail?: string };
+              deadman?: AutoCastView["deadman"];
+            };
+            if (currentData?.autoCast && res.deadman) {
+              currentData.autoCast.deadman = res.deadman;
+            }
+            const meta = deliveryStatusMeta(res.result?.status ?? "sent");
+            autoCastState.notice = `产线测试告警（收件人 ${currentData?.autoCast?.ownerEmail ?? "所有者"}）· ${meta.label}${res.result?.detail ? `：${res.result.detail}` : ""}`;
+          } else {
+            autoCastState.notice = `产线测试告警请求失败 (HTTP ${resp.status})`;
+          }
+        } finally {
+          if (currentData && currentView === "autocast") {
+            renderAutoCastDedicatedView(currentData);
+          }
+        }
+      },
+    },
+  );
+}
+
 function renderDashboard(data: StatusResponse, opts: { preserveWindowScroll?: boolean } = {}): void {
   const prevScrollY = opts.preserveWindowScroll ? window.scrollY : null;
   currentData = data;
@@ -310,9 +467,10 @@ function renderDashboard(data: StatusResponse, opts: { preserveWindowScroll?: bo
   renderAuthControls(data);
   const footerEngine = document.getElementById("footer-engine");
   if (footerEngine) {
-    footerEngine.textContent = data.authenticated
-      ? INSTANCE_CONFIG.brand.footerEngine.adminText
-      : INSTANCE_CONFIG.brand.footerEngine.publicText;
+    footerEngine.textContent =
+      data.authenticated && data.isAdmin !== false
+        ? INSTANCE_CONFIG.brand.footerEngine.adminText
+        : INSTANCE_CONFIG.brand.footerEngine.publicText;
   }
   updateFooterSyncDisplay();
 
@@ -321,16 +479,21 @@ function renderDashboard(data: StatusResponse, opts: { preserveWindowScroll?: bo
     if (prevScrollY !== null) window.scrollTo({ top: prevScrollY });
     return;
   }
+  if (currentView === "autocast") {
+    renderAutoCastDedicatedView(data);
+    if (prevScrollY !== null) window.scrollTo({ top: prevScrollY });
+    return;
+  }
   if (currentView === "alerts") {
-    if (!data.authenticated) {
-      document.title = "告警与通知 · 登录验证 · Status · One Person Lab";
+    if (!data.authenticated || data.isAdmin === false) {
+      document.title = `告警与通知 · 管理员权限 · ${INSTANCE_CONFIG.brand.siteTitle}`;
       appRoot.innerHTML = `
         <section class="section-card">
-          <h2>告警与通知中心</h2>
-          <p class="banner-sub" style="margin:0 0 14px">请先使用管理员账号登录后配置通知通道与投递策略。</p>
+          <h2>公共云服务告警与通知中心</h2>
+          <p class="banner-sub" style="margin:0 0 14px">${data.authenticated ? "当前账号为普通租户身份，仅团队运维管理员可修改公共云服务告警策略。私有空间死信告警可在「多站点与私有设施」独立测试与接收。" : "请先使用运维管理员账号登录后配置通知通道与投递策略。"}</p>
           <div style="display:flex;gap:10px;flex-wrap:wrap">
-            <a class="btn btn-primary" href="${esc(loginHrefForCurrentView(data.auth.loginUrl))}">使用 OPL Cloud 登录</a>
-            <button type="button" id="gate-back-status-btn" class="btn">返回公开服务状态</button>
+            ${!data.authenticated ? `<a class="btn btn-primary" href="${esc(loginHrefForCurrentView(data.auth.loginUrl))}">使用 ${esc(data.auth.providerName)} 登录</a>` : ""}
+            <button type="button" id="gate-back-status-btn" class="btn">返回服务状态</button>
           </div>
         </section>
       `;
@@ -345,7 +508,14 @@ function renderDashboard(data: StatusResponse, opts: { preserveWindowScroll?: bo
     return;
   }
 
-  renderStatusDashboardView(appRoot, data, {
+  // Note: for non-admin authenticated tenants viewing `/`, `renderStatusDashboardView` checks `data.authenticated && data.hosts` / `data.billing`.
+  // Passing `authenticated: Boolean(data.authenticated && data.isAdmin !== false)` to the public/admin status dashboard renderer ensures non-admin tenants see the clean public status view on `/` while keeping their topbar signed in!
+  const dashboardViewData: StatusResponse =
+    data.authenticated && data.isAdmin === false
+      ? { ...data, authenticated: false }
+      : data;
+
+  renderStatusDashboardView(appRoot, dashboardViewData, {
     currentDays,
     expandedPanels,
     cloudTopoState,
@@ -397,7 +567,8 @@ function hydrateServiceBars(data: StatusResponse): StatusResponse {
 }
 
 async function loadStatus(opts: { preserveWindowScroll?: boolean } = {}): Promise<void> {
-  const resp = await fetch(`/api/status?days=${currentDays}`, { cache: "no-store" });
+  const viewQuery = currentView === "autocast" ? "&view=autocast" : "";
+  const resp = await fetch(`/api/status?days=${currentDays}${viewQuery}`, { cache: "no-store" });
   if (!resp.ok) {
     appRoot.innerHTML = `<section class="banner banner-outage"><div class="banner-left"><span class="status-dot-wrap status-dot-wrap-outage"><span class="status-dot status-outage"></span></span><div><h1>服务状态读取失败 (HTTP ${resp.status})</h1><p class="banner-sub">网络异常或边缘网关繁忙，请稍后刷新页面重试</p></div></div></section>`;
     return;
@@ -474,16 +645,26 @@ window.addEventListener("popstate", () => {
 void loadStatus();
 setInterval(() => {
   updateFooterSyncDisplay();
+  if (
+    currentView === "autocast" &&
+    !document.hidden &&
+    currentData?.autoCast?.publish?.runner.state === "running"
+  ) {
+    void loadStatus({ preserveWindowScroll: true });
+  }
 }, 30_000);
 setInterval(() => {
-  if ((currentView === "status" || currentView === "home-infra") && !document.hidden) {
+  if ((currentView === "status" || currentView === "home-infra" || currentView === "autocast") && !document.hidden) {
     void loadStatus({ preserveWindowScroll: true });
   }
 }, 180_000);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) {
     updateFooterSyncDisplay();
-    if ((currentView === "status" || currentView === "home-infra") && Date.now() - lastStatusFetchAt >= 60_000) {
+    if (
+      (currentView === "status" || currentView === "home-infra" || currentView === "autocast") &&
+      Date.now() - lastStatusFetchAt >= 60_000
+    ) {
       void loadStatus({ preserveWindowScroll: true });
     }
   }

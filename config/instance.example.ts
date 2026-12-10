@@ -189,9 +189,15 @@ export const INSTANCE_CONFIG = {
     shortLabelOverrides: [] as ReadonlyArray<{ readonly match: string; readonly label: string }>,
   },
   homeInfra: {
-    enabled: false,
-    defaultOwnerEmail: "owner@example.com",
+    enabled: true,
+    defaultOwnerEmail: "",
     staleThresholdMinutes: 15,
     criticalNodeIds: [],
+  },
+  autoCast: {
+    enabled: true,
+    defaultOwnerEmail: "",
+    staleRunningMinutes: 25,
+    pageTitle: "Content Pipeline · Status · Acme Lab",
   },
 } as const;

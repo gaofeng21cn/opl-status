@@ -80,10 +80,13 @@ class SQLitePreparedStatement {
 export function createTestD1(): D1Database {
   const sqlite = new DatabaseSync(":memory:");
   const schemaDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../migrations");
-  sqlite.exec(fs.readFileSync(path.join(schemaDir, "0001_init.sql"), "utf8"));
-  sqlite.exec(fs.readFileSync(path.join(schemaDir, "0002_alerts.sql"), "utf8"));
-  sqlite.exec(fs.readFileSync(path.join(schemaDir, "0003_session_oidc_claims.sql"), "utf8"));
-  sqlite.exec(fs.readFileSync(path.join(schemaDir, "0004_d1_read_optimization.sql"), "utf8"));
+  const sqlFiles = fs
+    .readdirSync(schemaDir)
+    .filter((f) => f.endsWith(".sql"))
+    .sort();
+  for (const file of sqlFiles) {
+    sqlite.exec(fs.readFileSync(path.join(schemaDir, file), "utf8"));
+  }
 
   return {
     prepare(query: string) {

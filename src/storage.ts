@@ -316,6 +316,7 @@ export async function pruneOldChecks(db: D1Database, nowMs = Date.now()): Promis
     db.prepare(`DELETE FROM daily_rollups WHERE day_utc < ?1`).bind(rollupCutoff),
     db.prepare(`DELETE FROM sessions WHERE expires_at < ?1`).bind(nowIso),
     db.prepare(`DELETE FROM kv_cache WHERE expires_at < ?1`).bind(nowIso),
+    db.prepare(`DELETE FROM tenant_vault_entries WHERE expires_at < ?1`).bind(nowIso),
   ];
 
   if (new Date(nowMs).getUTCHours() === 0) {

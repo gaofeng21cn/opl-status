@@ -46,10 +46,14 @@ export const CAPABILITIES_CONFIG: CapabilitiesConfig = {
     roleClaims: ["role", "groups"],
     adminRoleValue: "admin",
     allowTokenLogin: true,
+    allowMultiTenantLogin: true,
   },
   extensions: {
     homeInfra: {
-      enabled: false,
+      enabled: true,
+    },
+    autoCast: {
+      enabled: true,
     },
     suiteSwitcher: {
       enabled: false,

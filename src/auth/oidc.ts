@@ -128,13 +128,18 @@ async function parseSignedSession(raw: string, env: Env): Promise<SignedSessionP
   return payload;
 }
 
+export function isMultiTenantLoginEnabled(): boolean {
+  return Boolean(CAPABILITIES_CONFIG.auth.allowMultiTenantLogin);
+}
+
 function buildSignedUserSession(
   payload: SignedSessionPayload,
   env: Env,
   nowSec = Math.floor(Date.now() / 1000),
 ): UserSession | null {
   if (payload.exp <= nowSec) return null;
-  if (!isAuthorizedAdmin(payload.role, payload.email, env)) return null;
+  const isAdmin = isAuthorizedAdmin(payload.role, payload.email, env);
+  if (!isAdmin && !isMultiTenantLoginEnabled()) return null;
   const { notificationEmail, notificationEmailVerified } = normalizeVerifiedEmail(
     payload.notificationEmail,
     payload.notificationEmailVerified,
@@ -144,6 +149,7 @@ function buildSignedUserSession(
     email: payload.email,
     name: payload.name || payload.email,
     role: payload.role,
+    isAdmin,
     notificationEmail,
     notificationEmailVerified,
     expiresAt: new Date(payload.exp * 1000).toISOString(),
@@ -266,13 +272,15 @@ export function isAuthorizedAdmin(role: string | undefined, email: string | unde
 }
 
 export function getHomeInfraOwnerEmail(env: Env): string {
-  return (env.HOME_INFRA_OWNER_EMAIL?.trim() || INSTANCE_CONFIG.homeInfra.defaultOwnerEmail).toLowerCase();
+  return (env.HOME_INFRA_OWNER_EMAIL?.trim() || INSTANCE_CONFIG.homeInfra.defaultOwnerEmail || "").toLowerCase();
 }
 
 export function isHomeInfraOwner(session: Pick<UserSession, "email"> | null | undefined, env: Env): boolean {
   const email = session?.email?.trim().toLowerCase();
   if (!email) return false;
-  return email === getHomeInfraOwnerEmail(env);
+  const ownerEmail = getHomeInfraOwnerEmail(env);
+  if (!ownerEmail) return true;
+  return email === ownerEmail;
 }
 
 const discoveryMemCache = new Map<string, { doc: OIDCDiscoveryDoc; expiresAtMs: number }>();
@@ -606,7 +614,8 @@ export async function handleOidcCallback(
     }
   }
 
-  if (!email || !isAuthorizedAdmin(role, email, env)) {
+  const isAdmin = Boolean(email && isAuthorizedAdmin(role, email, env));
+  if (!email || (!isAdmin && !isMultiTenantLoginEnabled())) {
     const providerLabel = INSTANCE_CONFIG.brand.authProviderName;
     const roleHint = `${CAPABILITIES_CONFIG.auth.roleClaims[0] ?? "role"}=${CAPABILITIES_CONFIG.auth.adminRoleValue}`;
     return new Response(
@@ -716,7 +725,8 @@ async function loadDbUserSession(sessionHash: string, env: Env): Promise<UserSes
       expires_at: string;
     }>();
   if (!row || row.expires_at <= new Date().toISOString()) return null;
-  if (!isAuthorizedAdmin(row.role, row.email, env)) return null;
+  const isAdmin = isAuthorizedAdmin(row.role, row.email, env);
+  if (!isAdmin && !isMultiTenantLoginEnabled()) return null;
   const { notificationEmail, notificationEmailVerified } = normalizeVerifiedEmail(
     row.notification_email,
     row.notification_email_verified === 1,
@@ -726,6 +736,7 @@ async function loadDbUserSession(sessionHash: string, env: Env): Promise<UserSes
     email: row.email,
     name: row.name,
     role: row.role,
+    isAdmin,
     notificationEmail,
     notificationEmailVerified,
     expiresAt: row.expires_at,
@@ -789,7 +800,8 @@ export async function getSessionOidcAccessToken(request: Request, env: Env): Pro
       .bind(sessionHash)
       .first<{ role: string; email: string; oidc_access_token: string | null; expires_at: string }>();
     if (!row || row.expires_at <= new Date().toISOString()) return null;
-    if (!isAuthorizedAdmin(row.role, row.email, env)) return null;
+    const isAdmin = isAuthorizedAdmin(row.role, row.email, env);
+    if (!isAdmin && !isMultiTenantLoginEnabled()) return null;
     const token = row.oidc_access_token?.trim() ?? "";
     return token || null;
   } catch (err) {

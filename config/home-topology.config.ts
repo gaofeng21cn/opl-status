@@ -1,8 +1,10 @@
-import type { HealthState, HomeInfraSiteDevice } from "../src/types.ts";
+import type { HealthState, HomeInfraSiteDevice, PrivateTopologyOverride } from "../src/types.ts";
 
 /**
  * Synthetic RFC 5737 starter configuration for the optional Private Multi-Site Network Topology (`/home-infra`).
- * Replace with your own site/device metadata when enabling `extensions.homeInfra.enabled = true`.
+ * In multi-tenant deployments, each tenant's collector or encrypted vault entry (`home_infra:topology`)
+ * supplies its own `PrivateTopologyOverride` merged dynamically at render time via `resolveEffectiveTopology()`,
+ * so zero private IPs, room numbers, or site names ever reside in the shared repository.
  */
 export const GATEWAY_SHORTNAMES = new Set(["UDMEA4C", "UDMPROSE", "UDR", "UDRULT"]);
 export const HOME_SWITCH_SHORTNAMES = new Set(["US624P", "US68P"]);
@@ -227,7 +229,9 @@ export const HOME_TOPOLOGY_CONFIG = {
     roleBadge: "SECURITY · CAM",
     summary: "Local NVR security camera.",
   },
-} as const;
+};
+
+export type HomeTopologyConfigShape = typeof HOME_TOPOLOGY_CONFIG;
 
 export const HOME_AP_REGISTRY: Record<
   string,
@@ -294,7 +298,7 @@ export const LAB_TOPOLOGY_CONFIG = {
     roleBadge: "STORAGE · NAS",
     summary: "Office local storage and backup node.",
   },
-} as const;
+};
 
 export const HOSPITAL_TOPOLOGY_CONFIG = {
   router: {
@@ -330,7 +334,7 @@ export const HOSPITAL_TOPOLOGY_CONFIG = {
     roleBadge: "OPS · KVM",
     summary: "Out-of-band remote maintenance terminal.",
   },
-} as const;
+};
 
 export const XIONGGE_TOPOLOGY_CONFIG = {
   gateway: {
@@ -353,16 +357,7 @@ export const XIONGGE_TOPOLOGY_CONFIG = {
     roleBadge: "EXT · AP P3",
     summary: "Wired dual-band access point on Port 3.",
   },
-} as const;
-
-export function resolveSiteDisplayName(siteName: string): string {
-  const lower = siteName.toLowerCase();
-  if (lower.includes("partner") || lower.includes("ext")) return "Partner Site";
-  if (lower.includes("home")) return "Primary Home Site";
-  if (lower.includes("lab") || lower.includes("office")) return "Office Lab";
-  if (lower.includes("branch")) return "Branch Site";
-  return siteName;
-}
+};
 
 export type HomeDeviceRole =
   | "gateway"
@@ -378,91 +373,266 @@ export type HomeDeviceRole =
   | "ap-2603"
   | "other";
 
-export function matchHomeDeviceRole(dev: HomeInfraSiteDevice): HomeDeviceRole {
-  const sn = dev.shortname.toUpperCase();
-  if (sn === "UDMEA4C") return "gateway";
-  if (sn === "US624P") return "sw-poe";
-  if (sn === "US68P") return "sw-liyixue";
-  if (sn === "U7PROXGS") return "ap-ceiling";
-  if (sn === "UPS26" || dev.name.includes("UPS")) return "ups";
-  if (sn === "USPRPS" || dev.name.includes("RPS")) return "rps";
-  if (dev.productLine === "protect" || sn.includes("UVC")) return "camera";
-  return "other";
+export interface ResolvedTenantTopology {
+  hasCustomHomeBlueprint: boolean;
+  home: HomeTopologyConfigShape;
+  apRegistry: typeof HOME_AP_REGISTRY;
+  lab: typeof LAB_TOPOLOGY_CONFIG;
+  hospital: typeof HOSPITAL_TOPOLOGY_CONFIG;
+  partner: typeof XIONGGE_TOPOLOGY_CONFIG;
+  apGroupPrefixes: { wiredA: string; wiredB: string };
+  resolveSiteDisplayName: (siteName: string) => string;
+  matchHomeDeviceRole: (dev: HomeInfraSiteDevice) => HomeDeviceRole;
+  resolveHomeApRegistry: (dev: HomeInfraSiteDevice) => {
+    assetId: string;
+    displayName: string;
+    roleBadge: string;
+    uplinkLabel: string;
+    summary: string;
+  };
+  resolveSiteDeviceCanonicalMeta: (
+    siteName: string,
+    dev: HomeInfraSiteDevice,
+    isGw: boolean,
+  ) => { assetId: string; displayName: string; roleBadge: string; uplinkLabel?: string; summary?: string };
 }
 
-export function resolveHomeApRegistry(dev: HomeInfraSiteDevice): {
-  assetId: string;
-  displayName: string;
-  roleBadge: string;
-  uplinkLabel: string;
-  summary: string;
-} {
-  const exact = HOME_AP_REGISTRY[dev.name];
-  if (exact) return exact;
-  return {
-    assetId: `site-ap-${dev.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
-    displayName: dev.name,
-    roleBadge: "ACCESS · WI-FI AP",
-    uplinkLabel: "Core LAN",
-    summary: `${dev.model} access point.`,
+function deepMergeRecord<T extends Record<string, unknown>>(base: T, patch?: Record<string, unknown>): T {
+  if (!patch || typeof patch !== "object") return base;
+  const out: Record<string, unknown> = { ...base };
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === undefined) continue;
+    const prev = out[k];
+    if (
+      prev &&
+      typeof prev === "object" &&
+      !Array.isArray(prev) &&
+      v &&
+      typeof v === "object" &&
+      !Array.isArray(v)
+    ) {
+      out[k] = deepMergeRecord(prev as Record<string, unknown>, v as Record<string, unknown>);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out as T;
+}
+
+export function resolveEffectiveTopology(override?: PrivateTopologyOverride): ResolvedTenantTopology {
+  const home = deepMergeRecord(HOME_TOPOLOGY_CONFIG, override?.home);
+  const apRegistry = { ...HOME_AP_REGISTRY, ...(override?.apRegistry ?? {}) };
+  const lab = deepMergeRecord(LAB_TOPOLOGY_CONFIG, override?.lab);
+  const hospital = deepMergeRecord(HOSPITAL_TOPOLOGY_CONFIG, override?.hospital);
+  const partner = deepMergeRecord(XIONGGE_TOPOLOGY_CONFIG, override?.partner);
+  const apGroupPrefixes = {
+    wiredA: override?.apGroupPrefixes?.wiredA || "ZoneA-",
+    wiredB: override?.apGroupPrefixes?.wiredB || "ZoneB-",
   };
+  const customSiteNames = override?.siteDisplayNames ?? {};
+  const roleRules = override?.roleRules ?? [];
+
+  const siteDisplayFn = (siteName: string): string => {
+    const lower = siteName.toLowerCase();
+    for (const [matchKey, label] of Object.entries(customSiteNames)) {
+      if (lower === matchKey.toLowerCase() || lower.includes(matchKey.toLowerCase())) {
+        return label;
+      }
+    }
+    if (lower.includes("partner") || lower.includes("ext")) return "Partner Site";
+    if (lower.includes("home")) return "Primary Home Site";
+    if (lower.includes("lab") || lower.includes("office")) return "Office Lab";
+    if (lower.includes("branch") || lower.includes("hospital")) return "Branch Site";
+    return siteName;
+  };
+
+  const matchRoleFn = (dev: HomeInfraSiteDevice): HomeDeviceRole => {
+    const sn = dev.shortname.toUpperCase();
+    for (const rule of roleRules) {
+      if (rule.shortname && sn !== rule.shortname.toUpperCase()) continue;
+      if (rule.nameIncludes && !dev.name.includes(rule.nameIncludes)) continue;
+      if (rule.nameStartsWith && !dev.name.startsWith(rule.nameStartsWith)) continue;
+      if (rule.productLine && dev.productLine !== rule.productLine) continue;
+      return rule.role;
+    }
+    if (sn === "UDMEA4C") return "gateway";
+    if (sn === "US624P") return "sw-poe";
+    if (sn === "US68P") return "sw-liyixue";
+    if (sn === "U7PROXGS") return "ap-ceiling";
+    if (sn === "UPS26" || dev.name.includes("UPS")) return "ups";
+    if (sn === "USPRPS" || dev.name.includes("RPS")) return "rps";
+    if (dev.productLine === "protect" || sn.includes("UVC")) return "camera";
+    if (apGroupPrefixes.wiredA && dev.name.startsWith(apGroupPrefixes.wiredA)) return "ap-2703";
+    if (apGroupPrefixes.wiredB && dev.name.startsWith(apGroupPrefixes.wiredB)) return "ap-2603";
+    return "other";
+  };
+
+  const resolveApFn = (dev: HomeInfraSiteDevice) => {
+    const exact = apRegistry[dev.name];
+    if (exact) return exact;
+    return {
+      assetId: `site-ap-${dev.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+      displayName: dev.name,
+      roleBadge: "ACCESS · WI-FI AP",
+      uplinkLabel: "Core LAN",
+      summary: `${dev.model} access point.`,
+    };
+  };
+
+  const resolveSiteDevMetaFn = (
+    siteName: string,
+    dev: HomeInfraSiteDevice,
+    isGw: boolean,
+  ): { assetId: string; displayName: string; roleBadge: string; uplinkLabel?: string; summary?: string } => {
+    const lower = siteName.toLowerCase();
+    const isPartner = lower.includes("partner") || lower.includes("ext") || lower.includes("friend");
+    if (lower.includes("home") && !isPartner && !(customSiteNames && Object.keys(customSiteNames).some((k) => k.toLowerCase() !== "home" && lower.includes(k.toLowerCase()) && !k.toLowerCase().includes("home")))) {
+      switch (matchRoleFn(dev)) {
+        case "gateway":
+          return {
+            assetId: home.gateway.assetId,
+            displayName: home.gateway.defaultName,
+            roleBadge: home.gateway.roleBadge,
+          };
+        case "sw-poe":
+          return {
+            assetId: home.swPoe.assetId,
+            displayName: home.swPoe.defaultName,
+            roleBadge: home.swPoe.roleBadge,
+            uplinkLabel: home.swPoe.uplinkLabel,
+            summary: home.swPoe.summary,
+          };
+        case "sw-liyixue":
+          return {
+            assetId: home.swLiyixue.assetId,
+            displayName: home.swLiyixue.defaultName,
+            roleBadge: home.swLiyixue.roleBadge,
+            uplinkLabel: home.swLiyixue.uplinkLabel,
+            summary: home.swLiyixue.summary,
+          };
+        case "ups":
+          return {
+            assetId: home.ups.assetId,
+            displayName: home.ups.defaultName,
+            roleBadge: home.ups.roleBadge,
+            uplinkLabel: home.ups.uplinkLabel,
+            summary: home.ups.defaultSummary,
+          };
+        case "rps":
+          return {
+            assetId: home.rps.assetId,
+            displayName: home.rps.defaultName,
+            roleBadge: home.rps.roleBadge,
+            uplinkLabel: home.rps.uplinkLabel,
+            summary: home.rps.defaultSummary,
+          };
+        case "camera":
+          return {
+            assetId: home.camera.assetId,
+            displayName: home.camera.displayName,
+            roleBadge: home.camera.roleBadge,
+            uplinkLabel: home.camera.uplinkLabel,
+            summary: home.camera.summary,
+          };
+        default:
+          return resolveApFn(dev);
+      }
+    }
+    if (lower.includes("lab") || lower.includes("office")) {
+      if (isGw) {
+        return {
+          assetId: lab.gateway.assetId,
+          displayName: lab.gateway.displayName,
+          roleBadge: lab.gateway.roleBadge,
+          summary: lab.gateway.summary,
+        };
+      }
+      if (dev.name.includes("Pro")) {
+        return {
+          assetId: lab.u6Pro.assetId,
+          displayName: lab.u6Pro.displayName,
+          roleBadge: lab.u6Pro.roleBadgeSingle,
+          uplinkLabel: lab.u6Pro.uplinkLabel,
+          summary: lab.u6Pro.summarySingle,
+        };
+      }
+      if (dev.name.includes("Mesh")) {
+        return {
+          assetId: lab.u6Mesh.assetId,
+          displayName: lab.u6Mesh.displayName,
+          roleBadge: lab.u6Mesh.roleBadgeSingle,
+          uplinkLabel: lab.u6Mesh.uplinkLabel,
+          summary: lab.u6Mesh.summarySingle,
+        };
+      }
+    }
+    if (lower.includes("hospital") || lower.includes("branch")) {
+      if (isGw) {
+        return {
+          assetId: hospital.gateway.assetId,
+          displayName: hospital.gateway.displayName,
+          roleBadge: hospital.gateway.roleBadge,
+          summary: hospital.gateway.summary,
+        };
+      }
+    }
+    if (isGw && override?.partner && lower.includes("partner")) {
+      return {
+        assetId: partner.gateway.assetId,
+        displayName: partner.gateway.displayName,
+        roleBadge: partner.gateway.roleBadge,
+        summary: partner.gateway.summary,
+      };
+    }
+    const exact = apRegistry[dev.name];
+    if (exact) return exact;
+    return {
+      assetId: `${siteName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${dev.shortname.toLowerCase()}`,
+      displayName: dev.name,
+      roleBadge: isGw ? "CORE · GATEWAY" : "ACCESS · DEVICE",
+    };
+  };
+
+  return {
+    hasCustomHomeBlueprint: Boolean(override?.home),
+    home,
+    apRegistry,
+    lab,
+    hospital,
+    partner,
+    apGroupPrefixes,
+    resolveSiteDisplayName: siteDisplayFn,
+    matchHomeDeviceRole: matchRoleFn,
+    resolveHomeApRegistry: resolveApFn,
+    resolveSiteDeviceCanonicalMeta: resolveSiteDevMetaFn,
+  };
+}
+
+const DEFAULT_RESOLVED = resolveEffectiveTopology();
+
+export function resolveSiteDisplayName(siteName: string, override?: PrivateTopologyOverride): string {
+  return (override ? resolveEffectiveTopology(override) : DEFAULT_RESOLVED).resolveSiteDisplayName(siteName);
+}
+
+export function matchHomeDeviceRole(dev: HomeInfraSiteDevice, override?: PrivateTopologyOverride): HomeDeviceRole {
+  return (override ? resolveEffectiveTopology(override) : DEFAULT_RESOLVED).matchHomeDeviceRole(dev);
+}
+
+export function resolveHomeApRegistry(dev: HomeInfraSiteDevice, override?: PrivateTopologyOverride) {
+  return (override ? resolveEffectiveTopology(override) : DEFAULT_RESOLVED).resolveHomeApRegistry(dev);
 }
 
 export function resolveSiteDeviceCanonicalMeta(
   siteName: string,
   dev: HomeInfraSiteDevice,
   isGw: boolean,
-): { assetId: string; displayName: string; roleBadge: string; uplinkLabel?: string; summary?: string } {
-  const lower = siteName.toLowerCase();
-  if (lower.includes("home")) {
-    switch (matchHomeDeviceRole(dev)) {
-      case "gateway":
-        return {
-          assetId: HOME_TOPOLOGY_CONFIG.gateway.assetId,
-          displayName: HOME_TOPOLOGY_CONFIG.gateway.defaultName,
-          roleBadge: HOME_TOPOLOGY_CONFIG.gateway.roleBadge,
-        };
-      case "sw-poe":
-        return {
-          assetId: HOME_TOPOLOGY_CONFIG.swPoe.assetId,
-          displayName: HOME_TOPOLOGY_CONFIG.swPoe.defaultName,
-          roleBadge: HOME_TOPOLOGY_CONFIG.swPoe.roleBadge,
-          uplinkLabel: HOME_TOPOLOGY_CONFIG.swPoe.uplinkLabel,
-          summary: HOME_TOPOLOGY_CONFIG.swPoe.summary,
-        };
-      case "ups":
-        return {
-          assetId: HOME_TOPOLOGY_CONFIG.ups.assetId,
-          displayName: HOME_TOPOLOGY_CONFIG.ups.defaultName,
-          roleBadge: HOME_TOPOLOGY_CONFIG.ups.roleBadge,
-          uplinkLabel: HOME_TOPOLOGY_CONFIG.ups.uplinkLabel,
-          summary: HOME_TOPOLOGY_CONFIG.ups.defaultSummary,
-        };
-      case "rps":
-        return {
-          assetId: HOME_TOPOLOGY_CONFIG.rps.assetId,
-          displayName: HOME_TOPOLOGY_CONFIG.rps.defaultName,
-          roleBadge: HOME_TOPOLOGY_CONFIG.rps.roleBadge,
-          uplinkLabel: HOME_TOPOLOGY_CONFIG.rps.uplinkLabel,
-          summary: HOME_TOPOLOGY_CONFIG.rps.defaultSummary,
-        };
-      case "camera":
-        return {
-          assetId: HOME_TOPOLOGY_CONFIG.camera.assetId,
-          displayName: HOME_TOPOLOGY_CONFIG.camera.displayName,
-          roleBadge: HOME_TOPOLOGY_CONFIG.camera.roleBadge,
-          uplinkLabel: HOME_TOPOLOGY_CONFIG.camera.uplinkLabel,
-          summary: HOME_TOPOLOGY_CONFIG.camera.summary,
-        };
-      default:
-        return resolveHomeApRegistry(dev);
-    }
-  }
-  return {
-    assetId: `${siteName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${dev.shortname.toLowerCase()}`,
-    displayName: dev.name,
-    roleBadge: isGw ? "CORE · GATEWAY" : "ACCESS · DEVICE",
-  };
+  override?: PrivateTopologyOverride,
+) {
+  return (override ? resolveEffectiveTopology(override) : DEFAULT_RESOLVED).resolveSiteDeviceCanonicalMeta(
+    siteName,
+    dev,
+    isGw,
+  );
 }
 
 export function buildHomeStatusMapKey(id: string): HealthState | undefined {

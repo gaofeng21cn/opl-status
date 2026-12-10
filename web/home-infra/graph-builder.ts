@@ -4,6 +4,7 @@ import type {
   HomeInfraSiteDevice,
   HomeInfraSiteSummary,
   HomeInfraStoredSnapshot,
+  PrivateTopologyOverride,
 } from "../../src/types.ts";
 import { fmtLocalTime } from "../shared/format.ts";
 import {
@@ -29,14 +30,9 @@ import {
 } from "./layout.ts";
 import {
   HOME_MULTI_SITE_CORE_SHORTNAMES,
-  HOME_TOPOLOGY_CONFIG,
-  HOSPITAL_TOPOLOGY_CONFIG,
-  LAB_TOPOLOGY_CONFIG,
-  matchHomeDeviceRole,
-  resolveHomeApRegistry,
-  resolveSiteDeviceCanonicalMeta,
-  resolveSiteDisplayName,
-  XIONGGE_TOPOLOGY_CONFIG,
+  type HomeTopologyConfigShape,
+  type ResolvedTenantTopology,
+  resolveEffectiveTopology,
 } from "./topology-config.ts";
 
 export interface BuildHomeTopologyOptions {
@@ -47,6 +43,7 @@ export interface BuildHomeTopologyOptions {
 
 export interface BuildSingleSiteTopologyOptions {
   orientation?: TopoOrientation;
+  topologyConfig?: PrivateTopologyOverride;
 }
 
 function statusBadgeText(opts: {
@@ -103,7 +100,10 @@ interface HomeDeviceBuckets {
   remainingDevs: HomeInfraSiteDevice[];
 }
 
-function extractHomeDeviceBuckets(snap: HomeInfraStoredSnapshot): HomeDeviceBuckets {
+function extractHomeDeviceBuckets(
+  snap: HomeInfraStoredSnapshot,
+  resolved: ResolvedTenantTopology,
+): HomeDeviceBuckets {
   const homeSite =
     snap.sites.find((s) => !s.managedFriend && s.name.toLowerCase().includes("home")) ??
     snap.sites.find((s) => !s.managedFriend);
@@ -128,22 +128,31 @@ function extractHomeDeviceBuckets(snap: HomeInfraStoredSnapshot): HomeDeviceBuck
 
   return {
     homeSite,
-    swPoeDev: takeDev((d) => matchHomeDeviceRole(d) === "sw-poe"),
-    swLiyixueDev: takeDev((d) => matchHomeDeviceRole(d) === "sw-liyixue"),
-    apCeilingDev: takeDev((d) => matchHomeDeviceRole(d) === "ap-ceiling"),
-    upsDev: takeDev((d) => matchHomeDeviceRole(d) === "ups"),
-    rpsDev: takeDev((d) => matchHomeDeviceRole(d) === "rps"),
-    meshGuestDev: takeDev((d) => matchHomeDeviceRole(d) === "mesh-guest"),
-    meshLivingDev: takeDev((d) => matchHomeDeviceRole(d) === "mesh-living"),
-    cameraDev: takeDev((d) => matchHomeDeviceRole(d) === "camera"),
-    wired2703Aps: takeAllDevs((d) => d.name.startsWith("2703")),
-    wired2603Aps: takeAllDevs((d) => d.name.startsWith("2603")),
+    swPoeDev: takeDev((d) => resolved.matchHomeDeviceRole(d) === "sw-poe"),
+    swLiyixueDev: takeDev((d) => resolved.matchHomeDeviceRole(d) === "sw-liyixue"),
+    apCeilingDev: takeDev((d) => resolved.matchHomeDeviceRole(d) === "ap-ceiling"),
+    upsDev: takeDev((d) => resolved.matchHomeDeviceRole(d) === "ups"),
+    rpsDev: takeDev((d) => resolved.matchHomeDeviceRole(d) === "rps"),
+    meshGuestDev: takeDev((d) => resolved.matchHomeDeviceRole(d) === "mesh-guest"),
+    meshLivingDev: takeDev((d) => resolved.matchHomeDeviceRole(d) === "mesh-living"),
+    cameraDev: takeDev((d) => resolved.matchHomeDeviceRole(d) === "camera"),
+    wired2703Aps: takeAllDevs(
+      (d) =>
+        resolved.matchHomeDeviceRole(d) === "ap-2703" ||
+        Boolean(resolved.apGroupPrefixes.wiredA && d.name.startsWith(resolved.apGroupPrefixes.wiredA)),
+    ),
+    wired2603Aps: takeAllDevs(
+      (d) =>
+        resolved.matchHomeDeviceRole(d) === "ap-2603" ||
+        Boolean(resolved.apGroupPrefixes.wiredB && d.name.startsWith(resolved.apGroupPrefixes.wiredB)),
+    ),
     remainingDevs: takeAllDevs(() => true),
   };
 }
 
 export function countExpandableHomeAps(snap: HomeInfraStoredSnapshot): number {
-  const { wired2703Aps, wired2603Aps } = extractHomeDeviceBuckets(snap);
+  const resolved = resolveEffectiveTopology(snap.topologyConfig);
+  const { wired2703Aps, wired2603Aps } = extractHomeDeviceBuckets(snap, resolved);
   return wired2703Aps.length + wired2603Aps.length;
 }
 
@@ -151,13 +160,14 @@ type NodeWithoutBox = Omit<TopoNode, "x" | "y" | "w" | "h">;
 
 function buildApGroupOrExpandedNodes(
   aps: HomeInfraSiteDevice[],
-  groupCfg: (typeof HOME_TOPOLOGY_CONFIG.apGroups)[keyof typeof HOME_TOPOLOGY_CONFIG.apGroups],
+  groupCfg: HomeTopologyConfigShape["apGroups"][keyof HomeTopologyConfigShape["apGroups"]],
   isExpanded: boolean,
+  resolved: ResolvedTenantTopology,
 ): Array<{ node: NodeWithoutBox; edgeLabel: string }> {
   if (aps.length === 0) return [];
   if (isExpanded) {
     return aps.map((d) => {
-      const reg = resolveHomeApRegistry(d);
+      const reg = resolved.resolveHomeApRegistry(d);
       const state = deviceStatusToHealth(d.status);
       const shortModel = d.model.replace("U6 Enterprise IW", "U6 Ent IW");
       return {
@@ -203,7 +213,7 @@ function buildApGroupOrExpandedNodes(
         summary: groupCfg.summary,
         metrics: [{ label: "在线占比", value: `${onlineCount}/${aps.length}` }, groupCfg.extraMetric],
         children: aps.map((d) => {
-          const reg = resolveHomeApRegistry(d);
+          const reg = resolved.resolveHomeApRegistry(d);
           return { ...d, name: reg.displayName };
         }),
         expandGroupId: groupCfg.id,
@@ -213,12 +223,235 @@ function buildApGroupOrExpandedNodes(
   ];
 }
 
+function mapCategoryToNodeKind(cat: HomeInfraLocalNode["category"]): TopoNode["kind"] {
+  if (cat === "pve") return "pve";
+  if (cat === "nas") return "nas";
+  if (cat === "router") return "router";
+  if (cat === "gateway") return "gateway";
+  if (cat === "power") return "power";
+  return "service";
+}
+
+function buildDynamicGenericHomeGraph(
+  snap: HomeInfraStoredSnapshot,
+  orientation: TopoOrientation,
+  resolved: ResolvedTenantTopology,
+): TopoGraph {
+  const primarySite = snap.sites.find((s) => !s.managedFriend) ?? snap.sites[0];
+  const gwLocal = snap.localNodes.find((n) => n.category === "gateway");
+  const routerLocal = snap.localNodes.find((n) => n.category === "router");
+  const otherLocals = snap.localNodes.filter((n) => n !== gwLocal && n !== routerLocal);
+  const siteDevs = (primarySite?.devices ?? []).filter((d) =>
+    primarySite ? !isGatewayDevice(primarySite, d) : true,
+  );
+
+  const siteLabel = primarySite ? resolved.resolveSiteDisplayName(primarySite.name) : "私有主站点";
+  const gwId = gwLocal?.id ?? (primarySite ? `site:${primarySite.id}` : "home-gateway");
+  const gwState: HealthState =
+    gwLocal?.state ?? (primarySite ? (primarySite.connected ? primarySite.state : "outage") : "operational");
+  const wanLatText = typeof snap.wan?.latencyMs === "number" ? `${snap.wan.latencyMs.toFixed(1)}ms` : undefined;
+
+  const wanNode: NodeWithoutBox = {
+    id: "home-wan",
+    assetId: "wan-01",
+    label: snap.wan?.ispName ? `${snap.wan.ispName} WAN` : "广域网出口 (WAN)",
+    sublabel: snap.wan?.source || "Primary Uplink",
+    detailLine: [
+      wanLatText,
+      typeof snap.wan?.clients === "number" ? `${snap.wan.clients} 终端` : null,
+    ]
+      .filter(Boolean)
+      .join(" · ") || undefined,
+    kind: "internet",
+    state: gwState,
+    roleBadge: "ACCESS · WAN",
+    badgeText: wanLatText ?? statusBadgeText({ state: gwState }),
+    summary: "主站点广域网边界与实时链路探针。",
+  };
+
+  const gwNode: NodeWithoutBox = {
+    id: gwId,
+    assetId: gwLocal?.id ?? "gw-01",
+    label: gwLocal?.name ?? primarySite?.name ?? "核心安全网关",
+    sublabel: primarySite?.model ?? "Core Gateway",
+    detailLine: gwLocal?.ip || primarySite?.wanSummary || undefined,
+    kind: "gateway",
+    state: gwState,
+    focal: true,
+    ip: gwLocal?.ip,
+    model: primarySite?.model,
+    version: primarySite?.version,
+    roleBadge: "CORE · GATEWAY",
+    badgeText: primarySite ? `${primarySite.deviceOnline}/${primarySite.deviceTotal}` : statusBadgeText({ state: gwState }),
+    summary: gwLocal?.summary || primarySite?.wanSummary || `${siteLabel} 核心网关。`,
+    metrics: gwLocal?.metrics ? nodeMetricsFromRecord(gwLocal.metrics) : [],
+  };
+
+  const columns: VerticalColumnSpec[] = [];
+  for (const n of otherLocals) {
+    columns.push({
+      primaryEdgeLabel: n.category.toUpperCase(),
+      primaryEdgeStyle: "solid",
+      primary: {
+        id: n.id,
+        assetId: n.id,
+        label: n.name,
+        sublabel: n.category.toUpperCase(),
+        detailLine: `${n.ip}${typeof n.latencyMs === "number" ? ` · ${n.latencyMs}ms` : ""}`,
+        kind: mapCategoryToNodeKind(n.category),
+        state: n.state,
+        ip: n.ip,
+        latencyMs: n.latencyMs,
+        roleBadge: `LOCAL · ${n.category.toUpperCase()}`,
+        badgeText: statusBadgeText({ latencyMs: n.latencyMs, state: n.state }),
+        summary: n.summary,
+        metrics: nodeMetricsFromRecord(n.metrics),
+      },
+    });
+  }
+  for (const dev of siteDevs) {
+    const st = deviceStatusToHealth(dev.status);
+    columns.push({
+      primaryEdgeLabel: "LAN",
+      primaryEdgeStyle: "solid",
+      primary: {
+        id: `dev:${dev.name}`,
+        assetId: dev.shortname.toLowerCase(),
+        label: dev.name,
+        sublabel: dev.model,
+        detailLine: dev.ip || undefined,
+        kind: "ap",
+        state: st,
+        ip: dev.ip,
+        model: dev.model,
+        version: dev.version,
+        roleBadge: "ACCESS · DEVICE",
+        badgeText: statusBadgeText({ state: st, status: dev.status }),
+        summary: `${dev.model} 接入设备`,
+        metrics: buildDeviceNodeMetrics(dev),
+      },
+    });
+  }
+  if (columns.length === 0) {
+    columns.push({
+      primaryEdgeLabel: "Collector",
+      primaryEdgeStyle: "solid",
+      primary: {
+        id: "collector-host",
+        assetId: "collector-01",
+        label: snap.collectorHost,
+        sublabel: "Telemetry Agent",
+        kind: "service",
+        state: "operational",
+        roleBadge: "OPS · COLLECTOR",
+        badgeText: "在线",
+        summary: "私有空间遥测上报节点。",
+      },
+    });
+  }
+
+  if (orientation === "vertical") {
+    return layoutVerticalBlueprint({
+      viewId: "home",
+      frameTitle: `SYSTEM TOPOLOGY · ${siteLabel}`,
+      title: `${siteLabel} 实时拓扑（纵向）`,
+      subtitle: `采集节点 ${snap.collectorHost} · 本地节点 ${snap.localNodes.length} 台`,
+      caption: `${siteLabel} · 自动发现拓扑视图`,
+      defaultSelectedId: gwId,
+      wanNode,
+      tier2Nodes: routerLocal
+        ? [
+            {
+              edgeLabel: "Router",
+              edgeStyle: "solid",
+              node: {
+                id: routerLocal.id,
+                assetId: routerLocal.id,
+                label: routerLocal.name,
+                sublabel: "Border Router",
+                detailLine: routerLocal.ip,
+                kind: "router",
+                state: routerLocal.state,
+                ip: routerLocal.ip,
+                roleBadge: "EDGE · ROUTER",
+                badgeText: statusBadgeText({ latencyMs: routerLocal.latencyMs, state: routerLocal.state }),
+                summary: routerLocal.summary,
+                metrics: nodeMetricsFromRecord(routerLocal.metrics),
+              },
+            },
+          ]
+        : [],
+      tier2ToGatewayEdge: { label: "WAN", style: "solid", state: gwState },
+      gatewayNode: gwNode,
+      tierLabels: {
+        t1: "广域网接入边界 (WAN)",
+        t2: routerLocal ? "边界路由层" : undefined,
+        t3: "核心安全网关",
+        t4: "内网算力 · 存储 · 接入设备",
+      },
+      columns,
+    });
+  }
+
+  const rootTree: TreeNodeSpec = {
+    id: "home-wan",
+    col: 0,
+    node: wanNode,
+    children: [
+      {
+        id: gwId,
+        col: 1,
+        edgeLabel: "WAN",
+        edgeStyle: "solid",
+        node: gwNode,
+        children: columns.map((c) => ({
+          id: c.primary.id,
+          col: 2,
+          edgeLabel: c.primaryEdgeLabel,
+          edgeStyle: c.primaryEdgeStyle,
+          node: c.primary,
+        })),
+      },
+    ],
+  };
+
+  return layoutTreeGraph(
+    "home",
+    `${siteLabel} 实时拓扑（横向）`,
+    `采集节点 ${snap.collectorHost} · 本地节点 ${snap.localNodes.length} 台`,
+    [rootTree],
+    [],
+    84,
+    gwId,
+    {
+      frameTitle: `SYSTEM TOPOLOGY · ${siteLabel}`,
+      caption: `${siteLabel} · 自动发现拓扑视图`,
+      columns: SINGLE_SITE_COLUMNS,
+    },
+  );
+}
+
 export function buildHomeTopologyGraph(
   snap: HomeInfraStoredSnapshot,
   options: BuildHomeTopologyOptions = {},
 ): TopoGraph {
-  const cfg = HOME_TOPOLOGY_CONFIG;
+  const resolved = resolveEffectiveTopology(snap.topologyConfig);
+  const cfg = resolved.home;
   const orientation: TopoOrientation = options.orientation ?? "vertical";
+
+  const knownStarterIds = new Set<string>([
+    cfg.gateway.id,
+    cfg.r76s1.id,
+    cfg.router.id,
+    cfg.r76s2.id,
+    cfg.unas.id,
+    cfg.rs422.id,
+  ]);
+  const matchesBlueprintIds = snap.localNodes.some((n) => knownStarterIds.has(n.id));
+  if (!resolved.hasCustomHomeBlueprint && !matchesBlueprintIds) {
+    return buildDynamicGenericHomeGraph(snap, orientation, resolved);
+  }
+
   const expandSet = options.expandedGroups ?? new Set<string>();
   const expandAll = Boolean(options.expandAllAps);
   const expand2703 = expandAll || expandSet.has(cfg.apGroups.wired2703.id);
@@ -242,7 +475,9 @@ export function buildHomeTopologyGraph(
     wired2703Aps,
     wired2603Aps,
     remainingDevs,
-  } = extractHomeDeviceBuckets(snap);
+  } = extractHomeDeviceBuckets(snap, resolved);
+
+  const homeDisplayName = resolved.resolveSiteDisplayName(homeSite?.name ?? "home");
 
   const gwNode = localMap.get(cfg.gateway.id);
   const r76s1Node = localMap.get(cfg.r76s1.id);
@@ -346,7 +581,7 @@ export function buildHomeTopologyGraph(
     metrics:
       routerNode?.metrics
         ? nodeMetricsFromRecord(routerNode.metrics)
-        : [{ label: "宿主机宿主态", value: r76s1Node?.ok ? "依赖 R76S #1 正常" : "未知" }],
+        : [{ label: "宿主机宿主态", value: r76s1Node?.ok ? `依赖 ${cfg.r76s1.defaultName} 正常` : "未知" }],
   };
 
   const gwTopoNode: NodeWithoutBox = {
@@ -505,8 +740,18 @@ export function buildHomeTopologyGraph(
     metrics: nodeMetricsFromRecord(r76s2Node?.metrics),
   };
 
-  const poe2703Branches = buildApGroupOrExpandedNodes(wired2703Aps, cfg.apGroups.wired2703, expand2703);
-  const liyixue2603Branches = buildApGroupOrExpandedNodes(wired2603Aps, cfg.apGroups.wired2603, expand2603);
+  const poe2703Branches = buildApGroupOrExpandedNodes(
+    wired2703Aps,
+    cfg.apGroups.wired2703,
+    expand2703,
+    resolved,
+  );
+  const liyixue2603Branches = buildApGroupOrExpandedNodes(
+    wired2603Aps,
+    cfg.apGroups.wired2603,
+    expand2603,
+    resolved,
+  );
   const upsBranchNode = makePowerNode(upsNode, upsDev, cfg.ups);
   const rpsBranchNode = makePowerNode(rpsNode, rpsDev, cfg.rps);
 
@@ -608,7 +853,7 @@ export function buildHomeTopologyGraph(
       sublabel: `${remOnline}/${remainingDevs.length} 在线`,
       kind: "ap-group",
       state: aggregateDeviceGroupState(remainingDevs),
-      uplinkLabel: "Gaofeng-Home LAN",
+      uplinkLabel: `${homeDisplayName} LAN`,
       roleBadge: "ACCESS · DISCOVERED",
       badgeText: `${remOnline}/${remainingDevs.length}`,
       summary: "UniFi 控制器新发现或暂未单独归类的接入设备清单。",
@@ -694,9 +939,9 @@ export function buildHomeTopologyGraph(
 
     const vSpec: VerticalBlueprintSpec = {
       viewId: "home",
-      frameTitle: "SYSTEM TOPOLOGY · 家庭主网核心架构",
-      title: "家庭主网核心拓扑（纵向）",
-      subtitle: "双线宽带、PVE #1 / OpenWrt 串联分流、UDM Beast 核心网关、万兆交换与 NAS / 智能家居",
+      frameTitle: `SYSTEM TOPOLOGY · ${homeDisplayName}核心架构`,
+      title: `${homeDisplayName}核心拓扑（纵向）`,
+      subtitle: `${cfg.wan.label} · ${cfg.r76s1.defaultName} / ${cfg.router.defaultName} · ${cfg.gateway.defaultModel} · 万兆交换与存储算力`,
       caption: "纵向分层视图 · UniFi / PVE / NAS 实时状态",
       defaultSelectedId: cfg.gateway.id,
       wanNode: wanTopoNode,
@@ -709,9 +954,9 @@ export function buildHomeTopologyGraph(
       bypassEdge: { label: cfg.wan.wan2EdgeLabel, style: "dashed", state: wanState },
       tierLabels: {
         t1: "广域网接入边界 (WAN / ONT)",
-        t2: "边界虚拟化与分流路由 (PVE #1 + OpenWrt)",
-        t3: "核心安全网关 (UDM Beast 双 WAN)",
-        t4: "核心汇聚交换 · 万兆存储 · 智能家居宿主",
+        t2: `边界虚拟化与分流路由 (${cfg.r76s1.defaultName} + ${cfg.router.defaultName})`,
+        t3: `核心安全网关 (${cfg.gateway.defaultModel})`,
+        t4: "核心汇聚交换 · 万兆存储 · 服务宿主机",
         t5: "无线 AP · 备电 · 虚拟化负载",
       },
       columns,
@@ -719,7 +964,6 @@ export function buildHomeTopologyGraph(
     return layoutVerticalBlueprint(vSpec);
   }
 
-  // Horizontal layout fallback / toggle mode
   const poeChildren: TreeNodeSpec[] = [
     ...poe2703Branches.map((b) => ({
       id: b.node.id,
@@ -873,14 +1117,14 @@ export function buildHomeTopologyGraph(
 
   return layoutTreeGraph(
     "home",
-    "家庭主网核心拓扑（横向）",
-    "双线宽带、PVE #1 / OpenWrt 串联分流、UDM Beast 核心网关、万兆交换与 NAS / 智能家居",
+    `${homeDisplayName}核心拓扑（横向）`,
+    `${cfg.wan.label} · ${cfg.r76s1.defaultName} / ${cfg.router.defaultName} · ${cfg.gateway.defaultModel} · 万兆交换与存储算力`,
     [rootTree],
     [wan2Edge],
     expand2703 || expand2603 ? 76 : 82,
     cfg.gateway.id,
     {
-      frameTitle: "SYSTEM TOPOLOGY · 家庭主网核心架构",
+      frameTitle: `SYSTEM TOPOLOGY · ${homeDisplayName}核心架构`,
       caption: "横向分层视图 · UniFi / PVE / NAS 实时状态",
       columns: HOME_COLUMNS_HORIZ,
     },
@@ -888,6 +1132,7 @@ export function buildHomeTopologyGraph(
 }
 
 export function buildMultiSiteTopologyGraph(snap: HomeInfraStoredSnapshot): TopoGraph {
+  const resolved = resolveEffectiveTopology(snap.topologyConfig);
   const orderedSites = [...snap.sites].sort((a, b) => {
     const af = a.managedFriend ? 1 : 0;
     const bf = b.managedFriend ? 1 : 0;
@@ -905,19 +1150,19 @@ export function buildMultiSiteTopologyGraph(snap: HomeInfraStoredSnapshot): Topo
 
   const siteSpecs: TreeNodeSpec[] = orderedSites.map((site) => {
     const isHome = !site.managedFriend && site.name.toLowerCase().includes("home");
-    const isLab = !site.managedFriend && site.name.toLowerCase().includes("lab");
-    const isHospital = !site.managedFriend && site.name.toLowerCase().includes("hospital");
+    const isLab = !site.managedFriend && (site.name.toLowerCase().includes("lab") || site.name.toLowerCase().includes("office"));
+    const isHospital = !site.managedFriend && (site.name.toLowerCase().includes("hospital") || site.name.toLowerCase().includes("branch"));
     const friend = Boolean(site.managedFriend);
     const siteState: HealthState = friend ? "unknown" : site.connected ? site.state : "outage";
     const tabKey = isHome ? "home" : `site:${site.id}`;
     const siteAssetId = isHome
-      ? HOME_TOPOLOGY_CONFIG.gateway.assetId
+      ? resolved.home.gateway.assetId
       : isLab
-        ? LAB_TOPOLOGY_CONFIG.gateway.assetId
+        ? resolved.lab.gateway.assetId
         : isHospital
-          ? HOSPITAL_TOPOLOGY_CONFIG.gateway.assetId
-          : XIONGGE_TOPOLOGY_CONFIG.gateway.assetId;
-    const siteDisplayName = resolveSiteDisplayName(site.name);
+          ? resolved.hospital.gateway.assetId
+          : resolved.partner.gateway.assetId;
+    const siteDisplayName = resolved.resolveSiteDisplayName(site.name);
     const children: TreeNodeSpec[] = [];
 
     if (isHome) {
@@ -938,9 +1183,9 @@ export function buildMultiSiteTopologyGraph(snap: HomeInfraStoredSnapshot): Topo
             sublabel: `${swOk}/${switches.length} 在线 · PoE/UPS/RPS`,
             kind: "switch",
             state: aggregateDeviceGroupState(switches),
-            roleBadge: "Home 核心分发",
+            roleBadge: "核心分发",
             badgeText: `${swOk}/${switches.length}`,
-            summary: "home-sw-01 (24口 PoE)、home-sw-02 (8口 PoE)、UPS 2U 与 USP RPS。",
+            summary: `${resolved.home.swPoe.defaultName}、${resolved.home.swLiyixue.defaultName} 与机柜电源保护。`,
             children: switches,
             targetSiteTab: "home",
           },
@@ -956,36 +1201,38 @@ export function buildMultiSiteTopologyGraph(snap: HomeInfraStoredSnapshot): Topo
           node: {
             id: `ms:${site.id}:wireless`,
             assetId: "home-wireless-mesh",
-            label: "全屋 Wi-Fi 与安防",
-            sublabel: `${wOk}/${wireless.length} 在线 · 2703/2702/2603`,
+            label: "全站 Wi-Fi 与安防",
+            sublabel: `${wOk}/${wireless.length} 在线`,
             kind: "ap-group",
             state: aggregateDeviceGroupState(wireless),
             roleBadge: "无线覆盖",
             badgeText: `${wOk}/${wireless.length}`,
-            summary: `2703 / 2702 / 2603 AP 集群与 Protect 节点（共 ${wireless.length} 台）。`,
+            summary: `无线 AP 集群与安防节点（共 ${wireless.length} 台）。`,
             children: wireless,
             targetSiteTab: "home",
           },
         });
       }
-      children.push({
-        id: `ms:${site.id}:local`,
-        col: 2,
-        edgeLabel: "VLAN 1 内网",
-        edgeStyle: "solid",
-        node: {
+      if (snap.localNodes.length > 0) {
+        children.push({
           id: `ms:${site.id}:local`,
-          assetId: "home-compute-storage",
-          label: "算力与双 NAS 集群",
-          sublabel: `${nodesOk}/${snap.localNodes.length} 健康 · PVE/UNAS/RS422+`,
-          kind: "nas",
-          state: combineWorstState(snap.localNodes.map((n) => n.state)),
-          roleBadge: "Home 本地节点",
-          badgeText: `${nodesOk}/${snap.localNodes.length}`,
-          summary: "R76S #1/#2、UNAS Pro 4、RS422+、HAOS 与 Scrypted。",
-          targetSiteTab: "home",
-        },
-      });
+          col: 2,
+          edgeLabel: "内网算力与存储",
+          edgeStyle: "solid",
+          node: {
+            id: `ms:${site.id}:local`,
+            assetId: "home-compute-storage",
+            label: "本地算力与 NAS 集群",
+            sublabel: `${nodesOk}/${snap.localNodes.length} 健康`,
+            kind: "nas",
+            state: combineWorstState(snap.localNodes.map((n) => n.state)),
+            roleBadge: "本地节点",
+            badgeText: `${nodesOk}/${snap.localNodes.length}`,
+            summary: snap.localNodes.map((n) => n.name).slice(0, 6).join("、"),
+            targetSiteTab: "home",
+          },
+        });
+      }
     } else {
       const downstream = site.devices.filter((d) => !isGatewayDevice(site, d));
       const u6Pro = isLab ? downstream.find((d) => d.name.includes("Pro")) : undefined;
@@ -994,21 +1241,21 @@ export function buildMultiSiteTopologyGraph(snap: HomeInfraStoredSnapshot): Topo
         children.push({
           id: `ms:${site.id}:u6pro`,
           col: 2,
-          edgeLabel: LAB_TOPOLOGY_CONFIG.u6Pro.edgeLabelMulti,
+          edgeLabel: resolved.lab.u6Pro.edgeLabelMulti,
           edgeStyle: "solid",
           node: {
             id: `ms:${site.id}:u6pro`,
-            assetId: LAB_TOPOLOGY_CONFIG.u6Pro.assetId,
-            label: LAB_TOPOLOGY_CONFIG.u6Pro.displayName,
+            assetId: resolved.lab.u6Pro.assetId,
+            label: resolved.lab.u6Pro.displayName,
             sublabel: `${u6Pro.model}${u6Pro.ip ? ` · ${u6Pro.ip}` : ""}`,
             kind: "ap",
             state: deviceStatusToHealth(u6Pro.status, friend),
             ip: u6Pro.ip,
             model: u6Pro.model,
             version: u6Pro.version,
-            roleBadge: LAB_TOPOLOGY_CONFIG.u6Pro.roleBadgeMulti,
+            roleBadge: resolved.lab.u6Pro.roleBadgeMulti,
             badgeText: statusBadgeText({ status: u6Pro.status, managedFriend: friend }),
-            summary: LAB_TOPOLOGY_CONFIG.u6Pro.summaryMulti,
+            summary: resolved.lab.u6Pro.summaryMulti,
             metrics: buildDeviceNodeMetrics(u6Pro),
             targetSiteTab: tabKey,
           },
@@ -1016,21 +1263,21 @@ export function buildMultiSiteTopologyGraph(snap: HomeInfraStoredSnapshot): Topo
             {
               id: `ms:${site.id}:u6mesh`,
               col: 3,
-              edgeLabel: LAB_TOPOLOGY_CONFIG.u6Mesh.edgeLabel,
+              edgeLabel: resolved.lab.u6Mesh.edgeLabel,
               edgeStyle: "dashed",
               node: {
                 id: `ms:${site.id}:u6mesh`,
-                assetId: LAB_TOPOLOGY_CONFIG.u6Mesh.assetId,
-                label: LAB_TOPOLOGY_CONFIG.u6Mesh.displayName,
+                assetId: resolved.lab.u6Mesh.assetId,
+                label: resolved.lab.u6Mesh.displayName,
                 sublabel: `${u6Mesh.model}${u6Mesh.ip ? ` · ${u6Mesh.ip}` : ""}`,
                 kind: "ap",
                 state: deviceStatusToHealth(u6Mesh.status, friend),
                 ip: u6Mesh.ip,
                 model: u6Mesh.model,
                 version: u6Mesh.version,
-                roleBadge: LAB_TOPOLOGY_CONFIG.u6Mesh.roleBadgeMulti,
+                roleBadge: resolved.lab.u6Mesh.roleBadgeMulti,
                 badgeText: statusBadgeText({ status: u6Mesh.status, managedFriend: friend }),
-                summary: LAB_TOPOLOGY_CONFIG.u6Mesh.summaryMulti,
+                summary: resolved.lab.u6Mesh.summaryMulti,
                 metrics: buildDeviceNodeMetrics(u6Mesh),
                 targetSiteTab: tabKey,
               },
@@ -1039,7 +1286,7 @@ export function buildMultiSiteTopologyGraph(snap: HomeInfraStoredSnapshot): Topo
         });
       } else if (downstream.length > 0) {
         for (const dev of downstream) {
-          const meta = resolveSiteDeviceCanonicalMeta(site.name, dev, false);
+          const meta = resolved.resolveSiteDeviceCanonicalMeta(site.name, dev, false);
           children.push({
             id: `ms:${site.id}:${dev.name}`,
             col: 2,
@@ -1072,16 +1319,16 @@ export function buildMultiSiteTopologyGraph(snap: HomeInfraStoredSnapshot): Topo
           edgeStyle: "solid",
           node: {
             id: `ms:${site.id}:integrated`,
-            assetId: isHospital ? HOSPITAL_TOPOLOGY_CONFIG.wifi.assetId : `${siteAssetId}-wifi`,
-            label: isHospital ? HOSPITAL_TOPOLOGY_CONFIG.wifi.displayName : "内置 Wi-Fi 6 + LAN",
+            assetId: isHospital ? resolved.hospital.wifi.assetId : `${siteAssetId}-wifi`,
+            label: isHospital ? resolved.hospital.wifi.displayName : "内置 Wi-Fi 6 + LAN",
             sublabel: site.wanSummary || `${site.deviceOnline}/${site.deviceTotal} 在线`,
             kind: "ap",
             state: siteState,
             model: site.model,
             version: site.version,
-            roleBadge: isHospital ? HOSPITAL_TOPOLOGY_CONFIG.wifi.roleBadge : "一体化终端",
+            roleBadge: isHospital ? resolved.hospital.wifi.roleBadge : "一体化终端",
             badgeText: `${site.deviceOnline}/${site.deviceTotal}`,
-            summary: `${site.name} 站点采用一体化网关与内置无线接入，并下联 GL-KVM 运维终端。`,
+            summary: `${siteDisplayName} 采用一体化网关与内置无线接入。`,
             children: site.devices,
             targetSiteTab: tabKey,
           },
@@ -1146,6 +1393,8 @@ export function buildMultiSiteTopologyGraph(snap: HomeInfraStoredSnapshot): Topo
     };
   });
 
+  const captionNames = orderedSites.map((s) => resolved.resolveSiteDisplayName(s.name)).join(" · ") || "多站点全景";
+
   const hubRoot: TreeNodeSpec = {
     id: "cloud-hub",
     col: 0,
@@ -1159,7 +1408,7 @@ export function buildMultiSiteTopologyGraph(snap: HomeInfraStoredSnapshot): Topo
       focal: true,
       roleBadge: "CONTROL · MULTI-SITE",
       badgeText: `${ownedOnlineSites}/${ownedSites.length}`,
-      summary: "UniFi Site Manager 站点状态与 Tailscale 跨站路由",
+      summary: "UniFi Site Manager 站点状态与跨站路由",
       metrics: [
         { label: "在线站点", value: `${ownedOnlineSites}/${ownedSites.length}` },
         { label: "在线设备", value: `${ownedOnlineDevs}/${ownedTotalDevs}` },
@@ -1171,14 +1420,14 @@ export function buildMultiSiteTopologyGraph(snap: HomeInfraStoredSnapshot): Topo
   return layoutTreeGraph(
     "multi-site",
     "多站点全景拓扑",
-    "UniFi 多站点与 Tailscale 跨站组网实时状态",
+    "UniFi 多站点与跨站组网实时状态",
     [hubRoot],
     [],
     84,
     orderedSites[0] ? `site:${orderedSites[0].id}` : "cloud-hub",
     {
-      frameTitle: "SYSTEM TOPOLOGY · 多站点 UNIFI 与 TAILNET 全景",
-      caption: "家庭主网 · 实验室 · 医院驻点 · 雄哥家",
+      frameTitle: "SYSTEM TOPOLOGY · 多站点全景",
+      caption: captionNames,
       columns: MULTI_SITE_COLUMNS,
     },
   );
@@ -1188,12 +1437,14 @@ export function buildSingleSiteTopologyGraph(
   site: HomeInfraSiteSummary,
   options: BuildSingleSiteTopologyOptions = {},
 ): TopoGraph {
+  const resolved = resolveEffectiveTopology(options.topologyConfig);
   const orientation: TopoOrientation = options.orientation ?? "vertical";
   const friend = Boolean(site.managedFriend);
   const siteState: HealthState = friend ? "unknown" : site.connected ? site.state : "outage";
   const downstream = site.devices.filter((d) => !isGatewayDevice(site, d));
-  const isLab = !friend && site.name.toLowerCase().includes("lab");
-  const isHospital = !friend && site.name.toLowerCase().includes("hospital");
+  const lowerName = site.name.toLowerCase();
+  const isLab = !friend && (lowerName.includes("lab") || lowerName.includes("office"));
+  const isHospital = !friend && (lowerName.includes("hospital") || lowerName.includes("branch"));
 
   const wanInspectMetrics: TopoMetric[] = [];
   if (site.wanMetrics?.ispName) wanInspectMetrics.push({ label: "运营商", value: site.wanMetrics.ispName });
@@ -1227,16 +1478,16 @@ export function buildSingleSiteTopologyGraph(
       : statusBadgeText({ state: siteState, managedFriend: friend });
 
   const gwAssetId = isLab
-    ? LAB_TOPOLOGY_CONFIG.gateway.assetId
+    ? resolved.lab.gateway.assetId
     : isHospital
-      ? HOSPITAL_TOPOLOGY_CONFIG.gateway.assetId
-      : XIONGGE_TOPOLOGY_CONFIG.gateway.assetId;
+      ? resolved.hospital.gateway.assetId
+      : resolved.partner.gateway.assetId;
   const gwDisplayName = isLab
-    ? LAB_TOPOLOGY_CONFIG.gateway.displayName
+    ? resolved.lab.gateway.displayName
     : isHospital
-      ? HOSPITAL_TOPOLOGY_CONFIG.gateway.displayName
+      ? resolved.hospital.gateway.displayName
       : friend
-        ? XIONGGE_TOPOLOGY_CONFIG.gateway.displayName
+        ? resolved.partner.gateway.displayName
         : site.name;
 
   const gatewayNode: NodeWithoutBox = {
@@ -1251,14 +1502,14 @@ export function buildSingleSiteTopologyGraph(
     version: site.version,
     managedFriend: friend,
     uplinkLabel: site.wanSummary,
-    roleBadge: friend ? XIONGGE_TOPOLOGY_CONFIG.gateway.roleBadge : "CORE · GATEWAY",
+    roleBadge: friend ? resolved.partner.gateway.roleBadge : "CORE · GATEWAY",
     badgeText: friend ? "观测" : `${site.deviceOnline}/${site.deviceTotal}`,
     summary: isLab
-      ? LAB_TOPOLOGY_CONFIG.gateway.summary
+      ? resolved.lab.gateway.summary
       : isHospital
-        ? HOSPITAL_TOPOLOGY_CONFIG.gateway.summary
+        ? resolved.hospital.gateway.summary
         : friend
-          ? XIONGGE_TOPOLOGY_CONFIG.gateway.summary
+          ? resolved.partner.gateway.summary
           : `${site.name} (${site.model})，当前在线设备 ${site.deviceOnline}/${site.deviceTotal}。`,
     metrics: [
       { label: "UniFi 站点名", value: site.name },
@@ -1281,7 +1532,7 @@ export function buildSingleSiteTopologyGraph(
     const columns: VerticalColumnSpec[] = [];
 
     if (isLab) {
-      const cfg = LAB_TOPOLOGY_CONFIG;
+      const cfg = resolved.lab;
       wanNode = {
         id: `${site.id}:wan`,
         assetId: cfg.cpe.assetId,
@@ -1392,13 +1643,12 @@ export function buildSingleSiteTopologyGraph(
           model: cfg.nas.model,
           uplinkLabel: cfg.nas.uplinkLabel,
           roleBadge: cfg.nas.roleBadge,
-          badgeText: "链路断开",
+          badgeText: cfg.nas.edgeLabel.includes("断") ? "链路断开" : "存储",
           summary: cfg.nas.summary,
-          metrics: [{ label: "物理链路", value: "P11 SFP+ 当前断开 (待现场恢复)" }],
         },
       });
     } else if (isHospital) {
-      const cfg = HOSPITAL_TOPOLOGY_CONFIG;
+      const cfg = resolved.hospital;
       wanNode = {
         id: `${site.id}:wan`,
         assetId: cfg.router.assetId,
@@ -1408,7 +1658,7 @@ export function buildSingleSiteTopologyGraph(
         state: siteState,
         ip: cfg.router.ip,
         model: cfg.router.model,
-        uplinkLabel: "医院上游内网 → iStoreOS + NetFleet 0.9.64",
+        uplinkLabel: cfg.router.summary,
         roleBadge: cfg.router.roleBadge,
         badgeText: wanBadge,
         summary: cfg.router.summary,
@@ -1449,16 +1699,15 @@ export function buildSingleSiteTopologyGraph(
             model: cfg.glkvm.model,
             uplinkLabel: cfg.glkvm.uplinkLabel,
             roleBadge: cfg.glkvm.roleBadge,
-            badgeText: "~57ms",
+            badgeText: statusBadgeText({ state: siteState }),
             summary: cfg.glkvm.summary,
-            metrics: [{ label: "Peer Relay", value: "香港直连旁路 (~57ms)" }],
           },
         },
       );
     } else {
       wanNode = {
         id: `${site.id}:wan`,
-        assetId: friend ? "ext-xg-wan-01" : `${site.id}-wan`,
+        assetId: friend ? "partner-wan-01" : `${site.id}-wan`,
         label: `${site.name} WAN 上联`,
         sublabel: wanSub,
         kind: "internet",
@@ -1471,7 +1720,7 @@ export function buildSingleSiteTopologyGraph(
       };
       if (downstream.length > 0) {
         for (const dev of downstream) {
-          const meta = resolveSiteDeviceCanonicalMeta(site.name, dev, false);
+          const meta = resolved.resolveSiteDeviceCanonicalMeta(site.name, dev, false);
           columns.push({
             primaryEdgeLabel: friend ? "有线 AP" : "LAN",
             primaryEdgeStyle: friend ? "dashed" : "solid",
@@ -1515,7 +1764,7 @@ export function buildSingleSiteTopologyGraph(
       }
     }
 
-    const siteTitle = resolveSiteDisplayName(site.name);
+    const siteTitle = resolved.resolveSiteDisplayName(site.name);
     return layoutVerticalBlueprint({
       viewId: `site:${site.id}`,
       frameTitle: `SYSTEM TOPOLOGY · ${siteTitle} (${site.name.toUpperCase()})`,
@@ -1529,8 +1778,8 @@ export function buildSingleSiteTopologyGraph(
       gatewayNode,
       bypassEdge,
       tierLabels: {
-        t1: isHospital ? "医院边界分流路由 (FastRhino R68S)" : "广域网接入边界 (WAN / CPE)",
-        t2: isLab ? "边界分流路由 (QHora OpenWrt)" : undefined,
+        t1: isHospital ? `边界分流路由 (${resolved.hospital.router.model})` : "广域网接入边界 (WAN / CPE)",
+        t2: isLab ? `边界分流路由 (${resolved.lab.router.model})` : undefined,
         t3: "站点核心安全网关",
         t4: "下游接入 · 无线覆盖 · 存储终端",
         t5: isLab ? "无线 Mesh 扩展" : undefined,
@@ -1539,10 +1788,9 @@ export function buildSingleSiteTopologyGraph(
     });
   }
 
-  // Horizontal mode for single site
   const childSpecs: TreeNodeSpec[] = [];
   if (isLab) {
-    const cfg = LAB_TOPOLOGY_CONFIG;
+    const cfg = resolved.lab;
     const u6Pro = downstream.find((d) => d.name.includes("Pro"));
     const u6Mesh = downstream.find((d) => d.name.includes("Mesh"));
     if (u6Pro) {
@@ -1612,12 +1860,12 @@ export function buildSingleSiteTopologyGraph(
         model: cfg.nas.model,
         uplinkLabel: cfg.nas.uplinkLabel,
         roleBadge: cfg.nas.roleBadge,
-        badgeText: "链路断开",
+        badgeText: cfg.nas.edgeLabel.includes("断") ? "链路断开" : "存储",
         summary: cfg.nas.summary,
       },
     });
   } else if (isHospital) {
-    const cfg = HOSPITAL_TOPOLOGY_CONFIG;
+    const cfg = resolved.hospital;
     childSpecs.push(
       {
         id: `${site.id}:builtin-ap`,
@@ -1654,14 +1902,14 @@ export function buildSingleSiteTopologyGraph(
           model: cfg.glkvm.model,
           uplinkLabel: cfg.glkvm.uplinkLabel,
           roleBadge: cfg.glkvm.roleBadge,
-          badgeText: "~57ms",
+          badgeText: statusBadgeText({ state: siteState }),
           summary: cfg.glkvm.summary,
         },
       },
     );
   } else if (downstream.length > 0) {
     for (const dev of downstream) {
-      const meta = resolveSiteDeviceCanonicalMeta(site.name, dev, false);
+      const meta = resolved.resolveSiteDeviceCanonicalMeta(site.name, dev, false);
       childSpecs.push({
         id: `${site.id}:${dev.name}`,
         col: 2,
@@ -1692,8 +1940,8 @@ export function buildSingleSiteTopologyGraph(
     col: 0,
     node: {
       id: `${site.id}:wan`,
-      assetId: isLab ? LAB_TOPOLOGY_CONFIG.cpe.assetId : isHospital ? HOSPITAL_TOPOLOGY_CONFIG.router.assetId : `${site.id}-wan`,
-      label: isLab ? `${LAB_TOPOLOGY_CONFIG.cpe.displayName} / QHora` : isHospital ? HOSPITAL_TOPOLOGY_CONFIG.router.displayName : `${site.name} WAN 上联`,
+      assetId: isLab ? resolved.lab.cpe.assetId : isHospital ? resolved.hospital.router.assetId : `${site.id}-wan`,
+      label: isLab ? resolved.lab.cpe.displayName : isHospital ? resolved.hospital.router.displayName : `${site.name} WAN 上联`,
       sublabel: wanSub,
       kind: isHospital ? "router" : "internet",
       state: siteState,
@@ -1715,7 +1963,7 @@ export function buildSingleSiteTopologyGraph(
     ],
   };
 
-  const siteTitle = resolveSiteDisplayName(site.name);
+  const siteTitle = resolved.resolveSiteDisplayName(site.name);
   return layoutTreeGraph(
     `site:${site.id}`,
     `${siteTitle} 拓扑（横向）`,
