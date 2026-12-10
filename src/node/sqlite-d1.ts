@@ -155,7 +155,12 @@ export class SqliteD1Database implements D1Database {
       this.sqlite.exec("ALTER TABLE sessions ADD COLUMN oidc_access_token TEXT;");
     }
 
-    this.sqlite.exec(fs.readFileSync(path.join(migrationsDir, "0004_d1_read_optimization.sql"), "utf8"));
+    for (const file of fs
+      .readdirSync(migrationsDir)
+      .filter((f) => f >= "0004_" && f.endsWith(".sql"))
+      .sort()) {
+      this.sqlite.exec(fs.readFileSync(path.join(migrationsDir, file), "utf8"));
+    }
   }
 
   prepare(query: string): D1PreparedStatement {
