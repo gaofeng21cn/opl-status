@@ -47,11 +47,52 @@ function applyDocumentLang(lang: OplLang): void {
   document.documentElement.dataset.lang = lang;
 }
 
+function readExplicitStoredLang(): OplLang | null {
+  try {
+    const cookieLang = readOplLangCookie();
+    if (cookieLang) return cookieLang;
+    if (typeof window !== "undefined" && window.localStorage) {
+      return normalizeOplLang(window.localStorage.getItem(OPL_LANG_STORAGE_KEY));
+    }
+  } catch {
+    // Ignore restricted storage contexts.
+  }
+  return null;
+}
+
 /**
- * Resolves initial language with strict Chinese (`zh-CN`) default.
- * Never auto-switches to English based on `navigator.language` so first-time
- * visitors always receive the canonical Chinese experience unless they
- * explicitly switch (or follow an explicit `?lang=en` link).
+ * Resolves browser/OS preferred language following international convention
+ * (`zh*` -> `"zh-CN"`, other explicit browser locales -> `"en"`), with
+ * `"zh-CN"` as the Chinese-first canonical fallback for SSR or unspecified environments.
+ */
+export function detectSystemOplLang(): OplLang {
+  try {
+    if (typeof window !== "undefined" && typeof navigator !== "undefined") {
+      const candidates =
+        Array.isArray(navigator.languages) && navigator.languages.length > 0
+          ? navigator.languages
+          : navigator.language
+            ? [navigator.language]
+            : [];
+      for (const raw of candidates) {
+        if (!raw || !raw.trim()) continue;
+        const lower = raw.trim().replaceAll("_", "-").toLowerCase();
+        return lower === "zh" || lower.startsWith("zh-") ? "zh-CN" : "en";
+      }
+    }
+  } catch {
+    // Ignore restricted navigator environments.
+  }
+  return "zh-CN";
+}
+
+/**
+ * Priority order:
+ * 1. Explicit `?lang=en|zh-CN` URL query override (persists across root cookie domain)
+ * 2. Explicit root-domain `opl_lang` cookie
+ * 3. Explicit `localStorage["opl-lang"]`
+ * 4. OS / browser language (`navigator.languages` / `navigator.language`)
+ * 5. Chinese-first canonical fallback (`"zh-CN"`)
  */
 function detectInitialOplLang(): OplLang {
   try {
@@ -86,7 +127,7 @@ function detectInitialOplLang(): OplLang {
   } catch {
     // Ignore SSR / test environment storage access errors.
   }
-  return "zh-CN";
+  return detectSystemOplLang();
 }
 
 function ensureGlobalSyncListeners(): void {
@@ -94,7 +135,17 @@ function ensureGlobalSyncListeners(): void {
   listenersBound = true;
   window.addEventListener("storage", (e) => {
     if (e.key === OPL_LANG_STORAGE_KEY) {
-      const next = normalizeOplLang(e.newValue) ?? readOplLangCookie() ?? "zh-CN";
+      const next = normalizeOplLang(e.newValue) ?? readOplLangCookie() ?? detectSystemOplLang();
+      if (next !== activeLang) {
+        activeLang = next;
+        applyDocumentLang(next);
+        window.dispatchEvent(new CustomEvent<OplLang>(OPL_LANG_CHANGE_EVENT, { detail: next }));
+      }
+    }
+  });
+  window.addEventListener("languagechange", () => {
+    if (!readExplicitStoredLang()) {
+      const next = detectSystemOplLang();
       if (next !== activeLang) {
         activeLang = next;
         applyDocumentLang(next);

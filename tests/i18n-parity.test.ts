@@ -67,17 +67,16 @@ class MockElement {
   focus(): void {}
 }
 
-describe("i18n Anti-Drift Gate: Strict zh-CN Default, 100% English Parity & Zero Private Leaks", () => {
+describe("i18n Anti-Drift Gate: OS-Language Detection, Chinese-First Fallback, 100% English Parity & Zero Private Leaks", () => {
   afterEach(() => {
     setUiLocale("zh-CN");
     resetCachedOplLangForTests();
     vi.unstubAllGlobals();
   });
 
-  it("defaults strictly to zh-CN even when browser navigator.language is en-US, and resolves root cookie domain", () => {
+  it("follows OS/browser navigator.languages by default, falls back to zh-CN, and honors explicit opl_lang override", () => {
     const store = new Map<string, string>();
-    vi.stubGlobal("navigator", { language: "en-US", languages: ["en-US", "en"] });
-    vi.stubGlobal("window", {
+    const makeWindow = () => ({
       location: { hostname: "status.demo.example", search: "", protocol: "https:" },
       localStorage: {
         getItem: (k: string) => store.get(k) ?? null,
@@ -86,20 +85,31 @@ describe("i18n Anti-Drift Gate: Strict zh-CN Default, 100% English Parity & Zero
       dispatchEvent: () => true,
       addEventListener: () => {},
     });
-    vi.stubGlobal("document", {
-      cookie: "",
-      documentElement: { lang: "zh-CN", dataset: {} },
-    });
 
+    vi.stubGlobal("navigator", { language: "zh-CN", languages: ["zh-CN", "en-US"] });
+    vi.stubGlobal("window", makeWindow());
+    vi.stubGlobal("document", { cookie: "", documentElement: { lang: "zh-CN", dataset: {} } });
     resetCachedOplLangForTests();
     expect(getUiLocale()).toBe("zh-CN");
+    expect(store.has("opl-lang")).toBe(false);
+
+    vi.stubGlobal("navigator", { language: "en-US", languages: ["en-US", "en"] });
+    resetCachedOplLangForTests();
+    expect(getUiLocale()).toBe("en");
+    expect(store.has("opl-lang")).toBe(false);
+
+    vi.stubGlobal("navigator", { language: "", languages: [] });
+    resetCachedOplLangForTests();
+    expect(getUiLocale()).toBe("zh-CN");
+
+    vi.stubGlobal("navigator", { language: "en-US", languages: ["en-US", "en"] });
+    setUiLocale("zh-CN");
+    expect(getUiLocale()).toBe("zh-CN");
+    expect(store.get("opl-lang")).toBe("zh-CN");
+
     expect(resolveOplCookieDomain("status.demo.example")).toBe(".demo.example");
     expect(resolveOplCookieDomain("localhost")).toBe("");
     expect(resolveOplCookieDomain("127.0.0.1")).toBe("");
-
-    setUiLocale("en");
-    expect(getUiLocale()).toBe("en");
-    expect(store.get("opl-lang")).toBe("en");
   });
 
   it("enforces zero unwrapped CJK UI literals across all web/**/*.ts view and helper files", () => {

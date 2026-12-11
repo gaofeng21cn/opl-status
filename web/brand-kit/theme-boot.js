@@ -23,6 +23,19 @@
     if (t === "zh" || t === "zh-cn" || t.indexOf("zh-") === 0) return "zh-CN";
     return null;
   }
+  function sysLang() {
+    try {
+      var list = (typeof navigator !== "undefined" && navigator.languages && navigator.languages.length)
+        ? navigator.languages
+        : (typeof navigator !== "undefined" && navigator.language ? [navigator.language] : []);
+      for (var i = 0; i < list.length; i++) {
+        var raw = String(list[i] || "").trim().replace(/_/g, "-").toLowerCase();
+        if (!raw) continue;
+        return (raw === "zh" || raw.indexOf("zh-") === 0) ? "zh-CN" : "en";
+      }
+    } catch (_) {}
+    return "zh-CN";
+  }
   try {
     var m = (document.cookie || "").match(/(?:^|;\s*)opl_theme=(light|dark|system)(?:;|$)/);
     var c = m ? m[1] : null;
@@ -66,7 +79,7 @@
       try { localStorage.setItem("opl-lang", lang); } catch (_) {}
       if (ql) writeRootCookie("opl_lang", ql);
     }
-    var finalLang = lang || "zh-CN";
+    var finalLang = lang || sysLang();
     document.documentElement.lang = finalLang;
     document.documentElement.dataset.lang = finalLang;
   } catch (_) {}
