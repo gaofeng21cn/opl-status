@@ -553,9 +553,9 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
         name: "课题组计算资源",
         description: "课题组 GPU / CPU 算力工作站实时负载",
         visibilityMode: "internal_members",
-        viewerDomains: ["fenggaolab.org", "medopl.com"],
+        viewerDomains: ["lab.example.org", "staff.example.org"],
         hideIpForViewers: false,
-        ownerEmail: "gf@fenggaolab.org",
+        ownerEmail: "pi@lab.example.org",
       },
     ]);
     const seeded = await getSharedSpaceRecord(db, "lab-compute");
