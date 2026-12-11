@@ -1,4 +1,3 @@
-import { invalidateStatusCache } from "../storage.ts";
 import {
   canUserCreateSharedSpace,
   ensureSharedSpacesSchema,
@@ -19,6 +18,7 @@ import {
 import {
   createTenantIngestToken,
   ensureTenantSpace,
+  invalidateTenantVaultCache,
   revokeTenantIngestToken,
   setTenantVaultEntry,
 } from "../tenant/vault.ts";
@@ -83,12 +83,12 @@ export function buildSharedSpaceComputeDemoPayload(spaceName: string, slug: stri
         ok: true,
         state: "operational",
         latencyMs: 0.2,
-        summary: "4× RTX 4090 (空闲 1/4 · 显存 64.2/96.0 GiB) · CPU 44% · 内存 55%",
+        summary: "4× RTX 4090 (空闲 1/4 · 1张低算力占显存) · CPU 44% · 内存 55%",
         metrics: {
           角色: "深度学习训练节点（示例预览）",
           "AI 卡 #0": "RTX 4090 · 算力 92% · 显存 22.1/24.0 GiB · 66°C · 占用: chen_phd (21.8G)",
           "AI 卡 #1": "RTX 4090 · 算力 88% · 显存 21.4/24.0 GiB · 65°C · 占用: chen_phd (21.1G)",
-          "AI 卡 #2": "RTX 4090 · 算力 85% · 显存 20.3/24.0 GiB · 64°C · 占用: chen_phd (20.1G)",
+          "AI 卡 #2": "RTX 4090 · 算力 1% · 显存 21.0/24.0 GiB · 41°C · 占用: wang_ms (21.0G)",
           "AI 卡 #3": "RTX 4090 · 算力 2% · 显存 0.4/24.0 GiB · 37°C",
           CPU负载: "28.1 / 25.4 / 22.0 (64 核)",
           内存: "143360 / 262144 MiB (55%)",
@@ -150,7 +150,7 @@ export function buildSharedSpaceComputeDemoPayload(spaceName: string, slug: stri
         state: "operational",
         deviceTotal: 5,
         deviceOnline: 5,
-        wanSummary: "示例预览 · 待实验室服务器盘点就绪后安装 private-probe.py 即自动替换为真实 CPU / AI / 存储与用户台账",
+        wanSummary: "示例预览 · 待实验室服务器盘点就绪后安装 private-probe.py 即自动替换为真实空闲算力与成员协调台账",
         coreDevices: [],
         devices: [],
       },
@@ -214,19 +214,34 @@ export function buildSharedSpaceComputeDemoPayload(spaceName: string, slug: stri
       },
       {
         user: "chen_phd",
-        cpuCoresUsed: 26.5,
-        cpuPct: 2650,
-        memUsedGib: 118.4,
-        aiCardCount: 3,
-        aiVramUsedGib: 63.0,
+        cpuCoresUsed: 26.2,
+        cpuPct: 2620,
+        memUsedGib: 112.0,
+        aiCardCount: 2,
+        aiVramUsedGib: 42.9,
         storageUsedGib: 4680,
         storageBreakdown: [
           { label: "共享数据集 NAS", usedGib: 3840, sharedKey: "nfs4:datasets:chen_phd" },
           { label: `${slug}-gpu-01:NVMe暂存盘`, usedGib: 840 },
         ],
-        procCount: 12,
+        procCount: 8,
         activeHosts: [`${slug}-gpu-01`],
         topCommand: "python3",
+      },
+      {
+        user: "wang_ms",
+        cpuCoresUsed: 0.3,
+        cpuPct: 30,
+        memUsedGib: 14.2,
+        aiCardCount: 1,
+        aiVramUsedGib: 21.0,
+        storageUsedGib: 920,
+        storageBreakdown: [
+          { label: "共享数据集 NAS", usedGib: 920, sharedKey: "nfs4:datasets:wang_ms" },
+        ],
+        procCount: 1,
+        activeHosts: [`${slug}-gpu-01`],
+        topCommand: "ipykernel_launcher",
       },
       {
         user: "zhao_bioinfo",
@@ -311,13 +326,13 @@ export function buildSharedSpaceComputeDemoPayload(spaceName: string, slug: stri
             index: 2,
             name: "RTX 4090",
             vendor: "nvidia",
-            utilPct: 85,
-            vramUsedMib: 20780,
+            utilPct: 1,
+            vramUsedMib: 21504,
             vramTotalMib: 24564,
-            tempC: 64,
-            powerW: 294,
+            tempC: 41,
+            powerW: 38,
             activeProcs: 1,
-            owners: ["chen_phd (20.1G)"],
+            owners: ["wang_ms (21.0G)"],
           },
           {
             index: 3,
@@ -645,7 +660,7 @@ export async function handleSharedSpacesApi(
       { tenantSub: sharedSpaceVaultSub(slug), tenantEmail: creatorEmail, displayName: name },
       nowIso,
     );
-    invalidateStatusCache(env.DB);
+    invalidateTenantVaultCache(env.DB, sharedSpaceVaultSub(slug));
 
     const created = (await getSharedSpaceRecord(env.DB, slug))!;
     const view = await buildSharedSpaceFullView(
@@ -744,7 +759,7 @@ export async function handleSharedSpacesApi(
       },
       nowIso,
     );
-    invalidateStatusCache(env.DB);
+    invalidateTenantVaultCache(env.DB, sharedSpaceVaultSub(resolved.space.slug));
 
     const updated = (await getSharedSpaceRecord(env.DB, resolved.space.slug))!;
     const spaceView = await buildSharedSpaceFullView(env, updated, resolved, nowMs);
@@ -772,7 +787,7 @@ export async function handleSharedSpacesApi(
       env.DB.prepare(`DELETE FROM tenant_vault_entries WHERE tenant_sub = ?1`).bind(vaultSub),
       env.DB.prepare(`DELETE FROM tenant_spaces WHERE tenant_sub = ?1`).bind(vaultSub),
     ]);
-    invalidateStatusCache(env.DB);
+    invalidateTenantVaultCache(env.DB, vaultSub);
     const sharedSpaces = await listAccessibleSharedSpaceSummaries(env, auth.session, Date.now());
     return jsonResponse({ ok: true, deleted: resolved.space.slug, sharedSpaces });
   }

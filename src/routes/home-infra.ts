@@ -1,7 +1,6 @@
 import { sendOwnerOnlyHomeInfraAlert } from "../alerts/dispatcher.ts";
 import { getHomeInfraOwnerEmail } from "../auth/oidc.ts";
 import { INSTANCE_CONFIG } from "../catalog.ts";
-import { invalidateStatusCache } from "../storage.ts";
 import {
   listSharedSpaceAdminEmails,
   slugFromSharedSpaceVaultSub,
@@ -12,6 +11,7 @@ import {
   deleteTenantVaultEntry,
   ensureTenantSpace,
   getTenantVaultEntry,
+  invalidateTenantVaultCache,
   listAllTenantSpaces,
   maybeMigrateLegacyKeysForTenant,
   resolveTenantTargetForSession,
@@ -885,7 +885,6 @@ export async function persistTenantHomeInfraSnapshot(
   }
   const modes = await Promise.all(writes);
   const storageMode = modes.includes("memory_fallback") ? "memory_fallback" : "d1";
-  invalidateStatusCache(env.DB);
   return {
     stored: normalized,
     storageMode,
@@ -954,7 +953,7 @@ export async function removeCollectorFromTenantSpace(
         : deleteTenantVaultEntry(env.DB, target.tenantSub, VAULT_SNAPSHOT_KEY),
     ]);
   }
-  invalidateStatusCache(env.DB);
+  invalidateTenantVaultCache(env.DB, target.tenantSub);
   return { removed: true, remainingCollectors: remaining };
 }
 
@@ -966,7 +965,7 @@ export async function clearTenantHomeInfraSnapshot(
     deleteTenantVaultEntry(env.DB, tenantSub, VAULT_COLLECTORS_KEY),
     deleteTenantVaultEntry(env.DB, tenantSub, VAULT_SNAPSHOT_KEY),
   ]);
-  invalidateStatusCache(env.DB);
+  invalidateTenantVaultCache(env.DB, tenantSub);
 }
 
 export async function handleIngestHomeInfra(request: Request, env: Env): Promise<Response> {

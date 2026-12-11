@@ -716,4 +716,71 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
     expect(alumni?.storageUsedGib).toBe(5200);
     expect(alumni?.activeHosts).toEqual([]);
   });
+
+  it("serves static assets with strong ETag / 304 Not Modified and maintains read-through vault cache coherence on clear", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      TENANT_VAULT_KEY: "perf-cache-vault-master-secret-32chars!!",
+    });
+
+    const firstJs = await handleHttpRequest(new Request(`${env.APP_ORIGIN}/app.js`), env);
+    expect(firstJs.status).toBe(200);
+    const etag = firstJs.headers.get("ETag");
+    expect(etag?.startsWith('"opl-')).toBe(true);
+
+    const conditionalJs = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/app.js`, { headers: { "If-None-Match": etag! } }),
+      env,
+    );
+    expect(conditionalJs.status).toBe(304);
+
+    const adminCookie = await issueSignedSession(env, {
+      sub: "99",
+      email: "pi@lab.example.org",
+      name: "Lab PI",
+      role: "admin",
+    });
+
+    await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/spaces`, {
+        method: "POST",
+        headers: {
+          Origin: env.APP_ORIGIN,
+          Cookie: adminCookie,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ slug: "lab-compute", name: "课题组计算资源" }),
+      }),
+      env,
+    );
+
+    const demoLoad = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/spaces/lab-compute/demo-snapshot`, {
+        method: "POST",
+        headers: { Origin: env.APP_ORIGIN, Cookie: adminCookie },
+      }),
+      env,
+    );
+    expect(demoLoad.status).toBe(200);
+    const loadedJson = (await demoLoad.json()) as { spaceView: HomeInfraView };
+    expect(loadedJson.spaceView.snapshot?.userResources?.some((u) => u.user === "wang_ms")).toBe(true);
+
+    // Warm read hits read-through decrypted vault cache cleanly, and DELETE immediately invalidates it
+    const warmRead = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/spaces/lab-compute`, { headers: { Cookie: adminCookie } }),
+      env,
+    );
+    expect(warmRead.status).toBe(200);
+
+    const demoClear = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/spaces/lab-compute/demo-snapshot`, {
+        method: "DELETE",
+        headers: { Origin: env.APP_ORIGIN, Cookie: adminCookie },
+      }),
+      env,
+    );
+    expect(demoClear.status).toBe(200);
+    const clearedJson = (await demoClear.json()) as { spaceView: HomeInfraView };
+    expect(clearedJson.spaceView.snapshot).toBeNull();
+  });
 });

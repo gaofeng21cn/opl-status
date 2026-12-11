@@ -19,8 +19,16 @@ import type {
 const VAULT_HKDF_SALT = "opl-status-tenant-vault-v1";
 const VAULT_HKDF_INFO = "opl-status-private-space-aes256gcm";
 const VALID_SCOPES = new Set<TenantIngestScope>(["home_infra", "autocast"]);
+const VAULT_READ_CACHE_TTL_MS = 15_000;
+const VAULT_READ_CACHE_MAX_ENTRIES = 256;
+const TOKEN_LAST_USED_WRITE_INTERVAL_MS = 240_000;
 
+const derivedAesKeyCache = new Map<string, Promise<CryptoKey>>();
 const tenantVaultMemFallback = new WeakMap<D1Database, Map<string, { value: unknown; expiresAtMs: number }>>();
+const tenantVaultReadCache = new WeakMap<
+  D1Database,
+  Map<string, { value: unknown; cachedUntilMs: number; rowExpiresAt: string }>
+>();
 
 function getTenantMemMap(db: D1Database): Map<string, { value: unknown; expiresAtMs: number }> {
   let map = tenantVaultMemFallback.get(db);
@@ -31,6 +39,30 @@ function getTenantMemMap(db: D1Database): Map<string, { value: unknown; expiresA
   return map;
 }
 
+function getTenantReadCacheMap(
+  db: D1Database,
+): Map<string, { value: unknown; cachedUntilMs: number; rowExpiresAt: string }> {
+  let map = tenantVaultReadCache.get(db);
+  if (!map) {
+    map = new Map();
+    tenantVaultReadCache.set(db, map);
+  }
+  return map;
+}
+
+export function invalidateTenantVaultCache(db: D1Database, tenantSub?: string): void {
+  const readMap = tenantVaultReadCache.get(db);
+  if (!readMap) return;
+  if (!tenantSub) {
+    readMap.clear();
+    return;
+  }
+  const prefix = `${tenantSub}::`;
+  for (const k of readMap.keys()) {
+    if (k.startsWith(prefix)) readMap.delete(k);
+  }
+}
+
 function resolveVaultMasterSecret(env: Env): string {
   const explicit = env.TENANT_VAULT_KEY?.trim();
   if (explicit) return explicit;
@@ -39,22 +71,35 @@ function resolveVaultMasterSecret(env: Env): string {
   throw new Error("Missing TENANT_VAULT_KEY or SESSION_SECRET for tenant vault encryption");
 }
 
-async function deriveTenantAesKey(env: Env, usage: "encrypt" | "decrypt"): Promise<CryptoKey> {
-  const enc = new TextEncoder();
+function deriveTenantAesKey(env: Env, usage: "encrypt" | "decrypt"): Promise<CryptoKey> {
   const secret = resolveVaultMasterSecret(env);
-  const baseKey = await crypto.subtle.importKey("raw", enc.encode(secret), "HKDF", false, ["deriveKey"]);
-  return crypto.subtle.deriveKey(
-    {
-      name: "HKDF",
-      hash: "SHA-256",
-      salt: enc.encode(VAULT_HKDF_SALT),
-      info: enc.encode(VAULT_HKDF_INFO),
-    },
-    baseKey,
-    { name: "AES-GCM", length: 256 },
-    false,
-    [usage],
-  );
+  const cacheKey = `${usage}:${secret}`;
+  const cached = derivedAesKeyCache.get(cacheKey);
+  if (cached) return cached;
+
+  const pending = (async () => {
+    const enc = new TextEncoder();
+    const baseKey = await crypto.subtle.importKey("raw", enc.encode(secret), "HKDF", false, ["deriveKey"]);
+    return crypto.subtle.deriveKey(
+      {
+        name: "HKDF",
+        hash: "SHA-256",
+        salt: enc.encode(VAULT_HKDF_SALT),
+        info: enc.encode(VAULT_HKDF_INFO),
+      },
+      baseKey,
+      { name: "AES-GCM", length: 256 },
+      false,
+      [usage],
+    );
+  })();
+
+  if (derivedAesKeyCache.size >= 32) {
+    const oldest = derivedAesKeyCache.keys().next().value;
+    if (oldest) derivedAesKeyCache.delete(oldest);
+  }
+  derivedAesKeyCache.set(cacheKey, pending);
+  return pending;
 }
 
 function buildVaultAad(tenantSub: string, entryKey: string): Uint8Array<ArrayBuffer> {
@@ -114,18 +159,40 @@ export async function getTenantVaultEntry<T>(
   nowIso = new Date().toISOString(),
 ): Promise<T | null> {
   const memKey = `${tenantSub}::${entryKey}`;
+  const nowMs = Date.parse(nowIso) || Date.now();
+  const readCache = getTenantReadCacheMap(env.DB);
+  const hit = readCache.get(memKey);
+  if (hit && hit.cachedUntilMs > nowMs && hit.rowExpiresAt > nowIso) {
+    return hit.value as T;
+  }
+
   try {
     const row = await env.DB.prepare(
       `SELECT ciphertext, expires_at FROM tenant_vault_entries WHERE tenant_sub = ?1 AND entry_key = ?2`,
     )
       .bind(tenantSub, entryKey)
       .first<{ ciphertext: string; expires_at: string }>();
-    if (!row || row.expires_at <= nowIso) return null;
-    return await openTenantJson<T>(env, tenantSub, entryKey, row.ciphertext);
+    if (!row || row.expires_at <= nowIso) {
+      readCache.delete(memKey);
+      return null;
+    }
+    const opened = await openTenantJson<T>(env, tenantSub, entryKey, row.ciphertext);
+    if (opened !== null) {
+      if (readCache.size >= VAULT_READ_CACHE_MAX_ENTRIES) {
+        const oldestKey = readCache.keys().next().value;
+        if (oldestKey) readCache.delete(oldestKey);
+      }
+      readCache.set(memKey, {
+        value: opened,
+        cachedUntilMs: nowMs + VAULT_READ_CACHE_TTL_MS,
+        rowExpiresAt: row.expires_at,
+      });
+    }
+    return opened;
   } catch (err) {
     if (!isD1QuotaError(err)) throw err;
     const fb = getTenantMemMap(env.DB).get(memKey);
-    if (!fb || fb.expiresAtMs <= Date.parse(nowIso)) return null;
+    if (!fb || fb.expiresAtMs <= nowMs) return null;
     return fb.value as T;
   }
 }
@@ -141,7 +208,18 @@ export async function setTenantVaultEntry(
   const nowIso = new Date(nowMs).toISOString();
   const expiresAtMs = nowMs + ttlSeconds * 1000;
   const expiresAt = new Date(expiresAtMs).toISOString();
-  getTenantMemMap(env.DB).set(`${tenantSub}::${entryKey}`, { value, expiresAtMs });
+  const memKey = `${tenantSub}::${entryKey}`;
+  getTenantMemMap(env.DB).set(memKey, { value, expiresAtMs });
+  const readCache = getTenantReadCacheMap(env.DB);
+  if (readCache.size >= VAULT_READ_CACHE_MAX_ENTRIES && !readCache.has(memKey)) {
+    const oldestKey = readCache.keys().next().value;
+    if (oldestKey) readCache.delete(oldestKey);
+  }
+  readCache.set(memKey, {
+    value,
+    cachedUntilMs: nowMs + VAULT_READ_CACHE_TTL_MS,
+    rowExpiresAt: expiresAt,
+  });
 
   const ciphertext = await sealTenantJson(env, tenantSub, entryKey, value);
   try {
@@ -167,7 +245,9 @@ export async function deleteTenantVaultEntry(
   tenantSub: string,
   entryKey: string,
 ): Promise<void> {
-  getTenantMemMap(db).delete(`${tenantSub}::${entryKey}`);
+  const memKey = `${tenantSub}::${entryKey}`;
+  getTenantMemMap(db).delete(memKey);
+  tenantVaultReadCache.get(db)?.delete(memKey);
   try {
     await db
       .prepare(`DELETE FROM tenant_vault_entries WHERE tenant_sub = ?1 AND entry_key = ?2`)
@@ -549,7 +629,7 @@ export async function authenticateTenantIngestRequest(
   const tokenHash = await sha256Hex(rawToken);
   try {
     const row = await env.DB.prepare(
-      `SELECT token_id, tenant_sub, tenant_email, scopes
+      `SELECT token_id, tenant_sub, tenant_email, scopes, last_used_at
        FROM tenant_ingest_tokens WHERE token_sha256 = ?1`,
     )
       .bind(tokenHash)
@@ -558,6 +638,7 @@ export async function authenticateTenantIngestRequest(
         tenant_sub: string;
         tenant_email: string;
         scopes: string;
+        last_used_at: string | null;
       }>();
 
     if (row) {
@@ -565,10 +646,14 @@ export async function authenticateTenantIngestRequest(
       if (!scopes.includes(requiredScope)) {
         return { ok: false, status: 403, error: "insufficient_token_scope" };
       }
-      await env.DB.prepare(`UPDATE tenant_ingest_tokens SET last_used_at = ?2 WHERE token_id = ?1`)
-        .bind(row.token_id, nowIso)
-        .run()
-        .catch(() => undefined);
+      const nowMs = Date.parse(nowIso) || Date.now();
+      const prevUsedMs = row.last_used_at ? Date.parse(row.last_used_at) : 0;
+      if (!prevUsedMs || nowMs - prevUsedMs >= TOKEN_LAST_USED_WRITE_INTERVAL_MS) {
+        await env.DB.prepare(`UPDATE tenant_ingest_tokens SET last_used_at = ?2 WHERE token_id = ?1`)
+          .bind(row.token_id, nowIso)
+          .run()
+          .catch(() => undefined);
+      }
 
       const space = await ensureTenantSpace(
         env,

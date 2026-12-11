@@ -20,16 +20,16 @@ import {
 import { evaluateHomeInfraDeadman, handleIngestHomeInfra, handleTestHomeInfraAlert } from "./routes/home-infra.ts";
 import { jsonResponse, nextUtcMidnightIso, securityHeaders, verifySameOrigin } from "./routes/http.ts";
 import { handleIngestHost, handleIngestOplLinkPush } from "./routes/ingest.ts";
+import { handleSharedSpacesApi } from "./routes/shared-spaces.ts";
 import {
+  type CollectionOptions,
   handleAdminBillingSnapshot,
   handleAdminRefresh,
   handleGetAdminRuntime,
   handleStatusApi,
   purgePublicStatusCaches,
   runFullCollection,
-  type CollectionOptions,
 } from "./routes/status.ts";
-import { handleSharedSpacesApi } from "./routes/shared-spaces.ts";
 import {
   evaluateAllTenantCloudTargets,
   handlePutTenantCloudTargets,
@@ -55,6 +55,73 @@ export {
 };
 
 const SPA_HTML_ROUTES = new Set(["/", "/index.html", "/home-infra", "/autocast", "/alerts"]);
+
+function fnv1aHex(input: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+const decodedBinaryCache = new Map<string, Uint8Array<ArrayBuffer>>();
+const assetEtagCache = new Map<string, string>();
+
+function getDecodedBinaryAsset(key: string, b64: string): Uint8Array<ArrayBuffer> {
+  const hit = decodedBinaryCache.get(key);
+  if (hit) return hit;
+  const raw = atob(b64);
+  const bytes = new Uint8Array(new ArrayBuffer(raw.length));
+  for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+  decodedBinaryCache.set(key, bytes);
+  return bytes;
+}
+
+function getAssetEtag(key: string, contentSample: string): string {
+  const hit = assetEtagCache.get(key);
+  if (hit) return hit;
+  const tag = `"opl-${fnv1aHex(`${contentSample.length}:${contentSample.slice(0, 512)}:${contentSample.slice(-512)}`)}"`;
+  assetEtagCache.set(key, tag);
+  return tag;
+}
+
+function serveStaticTextAsset(
+  request: Request,
+  method: string,
+  key: string,
+  body: string,
+  contentType: string,
+  cacheControl: string,
+): Response {
+  const etag = getAssetEtag(key, body);
+  const headers = securityHeaders(contentType, cacheControl);
+  headers.set("ETag", etag);
+  const inm = request.headers.get("If-None-Match");
+  if (inm && inm.split(",").some((t) => t.trim() === etag || t.trim() === `W/${etag}`)) {
+    return new Response(null, { status: 304, headers });
+  }
+  return new Response(method === "HEAD" ? null : body, { status: 200, headers });
+}
+
+function serveStaticBinaryAsset(
+  request: Request,
+  method: string,
+  key: string,
+  b64: string,
+  contentType: string,
+  cacheControl: string,
+): Response {
+  const etag = getAssetEtag(key, b64);
+  const headers = securityHeaders(contentType, cacheControl);
+  headers.set("ETag", etag);
+  const inm = request.headers.get("If-None-Match");
+  if (inm && inm.split(",").some((t) => t.trim() === etag || t.trim() === `W/${etag}`)) {
+    return new Response(null, { status: 304, headers });
+  }
+  const bytes = method === "HEAD" ? null : getDecodedBinaryAsset(key, b64);
+  return new Response(bytes, { status: 200, headers });
+}
 
 const TENANT_ROUTES: ReadonlyMap<string, (req: Request, env: Env, ctx?: ExecutionContext) => Promise<Response>> =
   new Map([
@@ -208,84 +275,116 @@ export async function handleHttpRequest(request: Request, env: Env, ctx?: Execut
   const isGetOrHead = method === "GET" || method === "HEAD";
   const isSharedSpaceSpaRoute = /^\/spaces\/[a-zA-Z0-9_-]+\/?$/.test(path);
   if (isGetOrHead && (SPA_HTML_ROUTES.has(path) || isSharedSpaceSpaRoute)) {
-    return new Response(method === "HEAD" ? null : EMBEDDED_ASSETS.indexHtml, {
-      status: 200,
-      headers: securityHeaders("text/html; charset=utf-8", "no-cache, must-revalidate"),
-    });
+    return serveStaticTextAsset(
+      request,
+      method,
+      "index.html",
+      EMBEDDED_ASSETS.indexHtml,
+      "text/html; charset=utf-8",
+      "no-cache, must-revalidate",
+    );
   }
   const hasVersionQuery = url.searchParams.has("v");
   const assetCacheControl = hasVersionQuery ? "public, max-age=31536000, immutable" : "no-cache, must-revalidate";
   if (isGetOrHead && path === "/app.js") {
-    return new Response(method === "HEAD" ? null : EMBEDDED_ASSETS.appJs, {
-      status: 200,
-      headers: securityHeaders("application/javascript; charset=utf-8", assetCacheControl),
-    });
+    return serveStaticTextAsset(
+      request,
+      method,
+      "app.js",
+      EMBEDDED_ASSETS.appJs,
+      "application/javascript; charset=utf-8",
+      assetCacheControl,
+    );
   }
   if (isGetOrHead && path === "/theme-boot.js") {
-    return new Response(method === "HEAD" ? null : EMBEDDED_ASSETS.themeBootJs, {
-      status: 200,
-      headers: securityHeaders("application/javascript; charset=utf-8", assetCacheControl),
-    });
+    return serveStaticTextAsset(
+      request,
+      method,
+      "theme-boot.js",
+      EMBEDDED_ASSETS.themeBootJs,
+      "application/javascript; charset=utf-8",
+      assetCacheControl,
+    );
   }
   if (isGetOrHead && path === "/styles.css") {
-    return new Response(method === "HEAD" ? null : EMBEDDED_ASSETS.stylesCss, {
-      status: 200,
-      headers: securityHeaders("text/css; charset=utf-8", assetCacheControl),
-    });
+    return serveStaticTextAsset(
+      request,
+      method,
+      "styles.css",
+      EMBEDDED_ASSETS.stylesCss,
+      "text/css; charset=utf-8",
+      assetCacheControl,
+    );
   }
   if (isGetOrHead && (path === "/opl-app-icon.webp" || path === "/favicon.webp")) {
-    const raw = atob(EMBEDDED_ASSETS.iconWebpBase64);
-    const bytes = new Uint8Array(new ArrayBuffer(raw.length));
-    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-    return new Response(method === "HEAD" ? null : bytes, {
-      status: 200,
-      headers: securityHeaders("image/webp", assetCacheControl),
-    });
+    return serveStaticBinaryAsset(
+      request,
+      method,
+      "icon.webp",
+      EMBEDDED_ASSETS.iconWebpBase64,
+      "image/webp",
+      assetCacheControl,
+    );
   }
   if (isGetOrHead && path === "/opl-app-icon-dark.webp") {
-    const raw = atob(EMBEDDED_ASSETS.iconDarkWebpBase64);
-    const bytes = new Uint8Array(new ArrayBuffer(raw.length));
-    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-    return new Response(method === "HEAD" ? null : bytes, {
-      status: 200,
-      headers: securityHeaders("image/webp", assetCacheControl),
-    });
+    return serveStaticBinaryAsset(
+      request,
+      method,
+      "icon-dark.webp",
+      EMBEDDED_ASSETS.iconDarkWebpBase64,
+      "image/webp",
+      assetCacheControl,
+    );
   }
   if (isGetOrHead && path === "/apple-touch-icon.png") {
-    const raw = atob(EMBEDDED_ASSETS.appleTouchIconBase64);
-    const bytes = new Uint8Array(new ArrayBuffer(raw.length));
-    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-    return new Response(method === "HEAD" ? null : bytes, {
-      status: 200,
-      headers: securityHeaders("image/png", assetCacheControl),
-    });
+    return serveStaticBinaryAsset(
+      request,
+      method,
+      "apple-touch-icon.png",
+      EMBEDDED_ASSETS.appleTouchIconBase64,
+      "image/png",
+      assetCacheControl,
+    );
   }
   if (isGetOrHead && path === "/opl-og-card.png") {
-    const raw = atob(EMBEDDED_ASSETS.ogCardPngBase64);
-    const bytes = new Uint8Array(new ArrayBuffer(raw.length));
-    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-    return new Response(method === "HEAD" ? null : bytes, {
-      status: 200,
-      headers: securityHeaders("image/png", assetCacheControl),
-    });
+    return serveStaticBinaryAsset(
+      request,
+      method,
+      "og-card.png",
+      EMBEDDED_ASSETS.ogCardPngBase64,
+      "image/png",
+      assetCacheControl,
+    );
   }
   if (isGetOrHead && path === "/manifest.webmanifest") {
-    return new Response(method === "HEAD" ? null : EMBEDDED_ASSETS.manifestJson, {
-      status: 200,
-      headers: securityHeaders("application/manifest+json; charset=utf-8", "public, max-age=3600"),
-    });
+    return serveStaticTextAsset(
+      request,
+      method,
+      "manifest.webmanifest",
+      EMBEDDED_ASSETS.manifestJson,
+      "application/manifest+json; charset=utf-8",
+      "public, max-age=3600",
+    );
   }
   if (isGetOrHead && path === "/agents/private-probe.py") {
-    return new Response(method === "HEAD" ? null : EMBEDDED_ASSETS.privateProbePy, {
-      status: 200,
-      headers: securityHeaders("text/x-python; charset=utf-8", "public, max-age=300"),
-    });
+    return serveStaticTextAsset(
+      request,
+      method,
+      "private-probe.py",
+      EMBEDDED_ASSETS.privateProbePy,
+      "text/x-python; charset=utf-8",
+      "public, max-age=300",
+    );
   }
   if (isGetOrHead && path === "/agents/install-private-probe.sh") {
-    return new Response(method === "HEAD" ? null : EMBEDDED_ASSETS.installPrivateProbeSh, {
-      status: 200,
-      headers: securityHeaders("text/x-shellscript; charset=utf-8", "public, max-age=300"),
-    });
+    return serveStaticTextAsset(
+      request,
+      method,
+      "install-private-probe.sh",
+      EMBEDDED_ASSETS.installPrivateProbeSh,
+      "text/x-shellscript; charset=utf-8",
+      "public, max-age=300",
+    );
   }
 
   return jsonResponse({ error: "not_found" }, 404);

@@ -2,10 +2,11 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import zlib from "node:zlib";
 import deployConfig from "../../config/deploy.config.json" with { type: "json" };
 import { handleHttpRequest, handleScheduledRun } from "../api.ts";
-import { CAPABILITIES_CONFIG, INSTANCE_CONFIG } from "../catalog.ts";
 import { timingSafeEqualStrings } from "../auth/oidc.ts";
+import { CAPABILITIES_CONFIG, INSTANCE_CONFIG } from "../catalog.ts";
 import type { Env } from "../types.ts";
 import { GcsSqliteStore } from "./gcs-store.ts";
 
@@ -17,22 +18,35 @@ const DEFAULT_CONFIGURED_HOST = (() => {
   }
 })();
 
-const CRITICAL_FLUSH_PREFIXES = ["/api/admin/", "/api/tenant/"];
+// Low-frequency human/control-plane mutations flush synchronously to GCS before returning;
+// high-frequency periodic telemetry pushes (/api/ingest/host, /api/ingest/home-infra, /api/ingest/autocast/*)
+// mark the SQLite store dirty and coalesce automatically via GcsSqliteStore's 2s/10s debounced snapshot upload.
+const CRITICAL_FLUSH_PREFIXES = ["/api/admin/", "/api/tenant/", "/api/spaces"];
 const CRITICAL_FLUSH_PATHS = new Set([
   "/auth/callback",
   "/auth/token-login",
   "/auth/logout",
-  "/api/ingest/host",
-  "/api/ingest/home-infra",
-  "/api/ingest/autocast/production",
-  "/api/ingest/autocast/publish",
   "/api/ingest/opl-link-push",
   "/api/push-bind/complete",
 ]);
 
-function isCriticalMutationPath(pathname: string): boolean {
+function isCriticalMutationPath(method: string, pathname: string): boolean {
+  if (method === "GET" || method === "HEAD") {
+    return pathname === "/auth/callback";
+  }
   if (CRITICAL_FLUSH_PATHS.has(pathname)) return true;
-  return CRITICAL_FLUSH_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+  return CRITICAL_FLUSH_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(prefix));
+}
+
+function isCompressibleContentType(contentType: string): boolean {
+  const ct = contentType.toLowerCase();
+  return (
+    ct.startsWith("text/") ||
+    ct.includes("application/javascript") ||
+    ct.includes("application/json") ||
+    ct.includes("application/manifest+json") ||
+    ct.includes("image/svg+xml")
+  );
 }
 
 export function buildNodeEnv(db: D1Database, rawEnv: NodeJS.ProcessEnv = process.env): Env {
@@ -111,7 +125,13 @@ function firstHeaderToken(val: string | string[] | undefined): string {
   return raw.split(",")[0]?.trim() ?? "";
 }
 
-async function sendWebResponse(res: http.ServerResponse, webResp: Response): Promise<void> {
+const staticGzipCache = new Map<string, Buffer>();
+
+async function sendWebResponse(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  webResp: Response,
+): Promise<void> {
   res.statusCode = webResp.status;
   const setCookies =
     typeof webResp.headers.getSetCookie === "function" ? webResp.headers.getSetCookie() : [];
@@ -123,8 +143,39 @@ async function sendWebResponse(res: http.ServerResponse, webResp: Response): Pro
   if (setCookies.length > 0) {
     res.setHeader("set-cookie", setCookies);
   }
-  const buf = new Uint8Array(await webResp.arrayBuffer());
-  res.end(buf);
+  if (req.method?.toUpperCase() === "HEAD" || webResp.status === 304 || webResp.status === 204) {
+    res.end();
+    return;
+  }
+
+  const rawBuf = Buffer.from(await webResp.arrayBuffer());
+  const acceptEnc = String(req.headers["accept-encoding"] ?? "");
+  const contentType = String(webResp.headers.get("content-type") ?? "");
+  const alreadyEncoded = webResp.headers.has("content-encoding");
+
+  if (
+    !alreadyEncoded &&
+    rawBuf.byteLength >= 1024 &&
+    /\bgzip\b/i.test(acceptEnc) &&
+    isCompressibleContentType(contentType)
+  ) {
+    const etag = webResp.headers.get("etag");
+    let gz: Buffer | undefined = etag ? staticGzipCache.get(etag) : undefined;
+    if (!gz) {
+      gz = zlib.gzipSync(rawBuf, { level: zlib.constants.Z_BEST_SPEED });
+      if (etag && staticGzipCache.size < 16) {
+        staticGzipCache.set(etag, gz);
+      }
+    }
+    res.setHeader("Content-Encoding", "gzip");
+    res.setHeader("Vary", "Accept-Encoding");
+    res.setHeader("Content-Length", gz.byteLength);
+    res.end(gz);
+    return;
+  }
+
+  res.setHeader("Content-Length", rawBuf.byteLength);
+  res.end(rawBuf);
 }
 
 function makeExecutionContext(): { ctx: ExecutionContext; flushTasks: () => Promise<void> } {
@@ -168,6 +219,7 @@ export function createNodeRequestHandler(
         const expectedSecret = env.CRON_SECRET?.trim() ?? "";
         if (!expectedSecret) {
           await sendWebResponse(
+            req,
             res,
             new Response(JSON.stringify({ error: "cron_secret_unconfigured" }), {
               status: 503,
@@ -180,6 +232,7 @@ export function createNodeRequestHandler(
         const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
         if (!token || !(await timingSafeEqualStrings(token, expectedSecret))) {
           await sendWebResponse(
+            req,
             res,
             new Response(JSON.stringify({ error: "unauthorized" }), {
               status: 401,
@@ -203,6 +256,7 @@ export function createNodeRequestHandler(
           );
         });
         await sendWebResponse(
+          req,
           res,
           new Response(
             JSON.stringify({
@@ -233,7 +287,7 @@ export function createNodeRequestHandler(
 
       const webResp = await handleHttpRequest(webReq, env, ctx);
       await flushTasks();
-      if (isCriticalMutationPath(reqUrl.pathname) && store.isDirty()) {
+      if (isCriticalMutationPath(method, reqUrl.pathname) && store.isDirty()) {
         await store.flushNow("critical_mutation").catch((err) => {
           console.error(
             JSON.stringify({
@@ -244,7 +298,7 @@ export function createNodeRequestHandler(
           );
         });
       }
-      await sendWebResponse(res, webResp);
+      await sendWebResponse(req, res, webResp);
     } catch (err) {
       console.error(
         JSON.stringify({

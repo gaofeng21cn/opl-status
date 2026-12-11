@@ -727,6 +727,229 @@ export function fmtStorageGib(gib: number): string {
   return `${gib.toFixed(1)} GiB`;
 }
 
+function parseOwnerToken(raw: string): { user: string; gib: number } {
+  const m = /^([^\s(]+)(?:\s*\(([\d.]+)G\))?/.exec(raw.trim());
+  if (!m) return { user: raw.trim(), gib: 0 };
+  return { user: m[1]!, gib: m[2] ? Number(m[2]) || 0 : 0 };
+}
+
+export function renderClusterCoordinationSection(
+  snap: HomeInfraStoredSnapshot,
+  opts: { isSharedCompute?: boolean } = {},
+): string {
+  const hosts = Array.isArray(snap.pveHosts) ? snap.pveHosts : [];
+  const hasGpuHost = hosts.some((h) => (h.gpus?.length ?? 0) > 0);
+  if (hosts.length === 0 || (!opts.isSharedCompute && !hasGpuHost)) {
+    return "";
+  }
+
+  const users = Array.isArray(snap.userResources) ? snap.userResources : [];
+
+  const analyzed = hosts.map((h) => {
+    const gpus = Array.isArray(h.gpus) ? h.gpus : [];
+    const discrete = gpus.filter((g) => g.vendor !== "apple");
+    const appleGpu = gpus.find((g) => g.vendor === "apple");
+
+    let freeCards = 0;
+    let idleHoldCards = 0;
+    let freeVramMib = 0;
+    let totalVramMib = 0;
+
+    const activeByOwner = new Map<string, { cards: number; gib: number; maxUtil: number }>();
+    const holdByOwner = new Map<string, { cards: number; gib: number; util: number }>();
+
+    for (const g of discrete) {
+      const util = typeof g.utilPct === "number" ? g.utilPct : 0;
+      const vu = typeof g.vramUsedMib === "number" ? g.vramUsedMib : 0;
+      const vt = typeof g.vramTotalMib === "number" ? g.vramTotalMib : 0;
+      const vpct = vt > 0 ? (vu / vt) * 100 : 0;
+      totalVramMib += vt;
+      freeVramMib += Math.max(0, vt - vu);
+
+      const isFree = util < 15 && vpct < 15;
+      const isLowUtilHold = !isFree && util <= 5 && (vpct >= 15 || vu >= 2048);
+      if (isFree) {
+        freeCards += 1;
+      } else if (isLowUtilHold) {
+        idleHoldCards += 1;
+      }
+
+      if (!isFree && Array.isArray(g.owners) && g.owners.length > 0) {
+        for (const rawOwner of g.owners) {
+          const parsed = parseOwnerToken(rawOwner);
+          if (isLowUtilHold) {
+            const cur = holdByOwner.get(parsed.user) ?? { cards: 0, gib: 0, util };
+            cur.cards += 1;
+            cur.gib += parsed.gib || vu / 1024;
+            cur.util = Math.max(cur.util, util);
+            holdByOwner.set(parsed.user, cur);
+          } else {
+            const cur = activeByOwner.get(parsed.user) ?? { cards: 0, gib: 0, maxUtil: 0 };
+            cur.cards += 1;
+            cur.gib += parsed.gib || vu / 1024;
+            cur.maxUtil = Math.max(cur.maxUtil, util);
+            activeByOwner.set(parsed.user, cur);
+          }
+        }
+      }
+    }
+
+    const totalCores =
+      typeof h.cpuCoresTotal === "number" && h.cpuCoresTotal > 0
+        ? h.cpuCoresTotal
+        : h.load1 > 0 && typeof h.cpuPct === "number" && h.cpuPct > 2
+          ? Math.max(1, Math.round(h.load1 / (h.cpuPct / 100)))
+          : 0;
+    const usedCores =
+      totalCores > 0 && typeof h.cpuPct === "number"
+        ? (totalCores * Math.min(100, Math.max(0, h.cpuPct))) / 100
+        : Math.max(0, h.load1);
+    const freeCores = Math.max(0, Math.round(totalCores - usedCores));
+    const freeMemGib = h.memTotalMib > 0 ? Math.max(0, h.memAvailMib / 1024) : 0;
+    const totalMemGib = h.memTotalMib > 0 ? h.memTotalMib / 1024 : 0;
+
+    const hostKeySet = new Set([h.hostName, h.collectorHost].filter(Boolean));
+    const cpuHeavyUsers = users
+      .filter(
+        (u) =>
+          u.activeHosts.some((ah) => hostKeySet.has(ah)) &&
+          !activeByOwner.has(u.user) &&
+          !holdByOwner.has(u.user) &&
+          (u.cpuCoresUsed >= 1 || u.memUsedGib >= 8),
+      )
+      .slice(0, 3);
+
+    let tierRank = 4;
+    let statusBadgeHtml = `<span class="badge badge-neutral">满载运行中</span>`;
+    if (!h.ok) {
+      tierRank = 5;
+      statusBadgeHtml = `<span class="badge badge-bad">节点离线</span>`;
+    } else if (discrete.length > 0 && freeCards > 0) {
+      tierRank = 1;
+      statusBadgeHtml = `<span class="badge badge-ok">有空闲卡 · 可直接投递 (${freeCards}/${discrete.length})</span>`;
+    } else if (discrete.length > 0 && idleHoldCards > 0) {
+      tierRank = 2;
+      statusBadgeHtml = `<span class="badge badge-warn">卡满 · ${idleHoldCards} 卡低算力占显存可协调</span>`;
+    } else if (discrete.length === 0 && (freeCores >= 8 || (totalCores > 0 && freeCores / totalCores >= 0.25))) {
+      tierRank = 3;
+      statusBadgeHtml = `<span class="badge badge-ok">${appleGpu ? "统一内存可用" : "CPU 算力充裕"}</span>`;
+    }
+
+    const occupantChips: string[] = [];
+    for (const [uname, info] of holdByOwner.entries()) {
+      occupantChips.push(
+        `<span class="badge badge-warn mono" style="margin:1px 4px 1px 0" title="显存已占用但算力利用率 ≤5%，可联系该成员确认是否释放">${esc(uname)} · 占${info.cards}卡 ${info.gib.toFixed(1)}G (算力${info.util.toFixed(0)}%·可协调)</span>`,
+      );
+    }
+    for (const [uname, info] of activeByOwner.entries()) {
+      occupantChips.push(
+        `<span class="badge badge-neutral mono" style="margin:1px 4px 1px 0">${esc(uname)} · ${info.cards}卡 ${info.gib.toFixed(1)}G (算力${info.maxUtil.toFixed(0)}%)</span>`,
+      );
+    }
+    for (const u of cpuHeavyUsers) {
+      occupantChips.push(
+        `<span class="badge badge-neutral mono" style="margin:1px 4px 1px 0">${esc(u.user)} · ${u.cpuCoresUsed.toFixed(1)}核/${u.memUsedGib.toFixed(0)}G${u.topCommand ? ` (${esc(u.topCommand)})` : ""}</span>`,
+      );
+    }
+
+    const aiFreeCell =
+      discrete.length > 0
+        ? `<strong>空闲 ${freeCards} / ${discrete.length} 卡</strong><div class="resource-id-sub mono">余 ${(freeVramMib / 1024).toFixed(1)} / ${(totalVramMib / 1024).toFixed(0)} GiB 显存</div>`
+        : appleGpu && typeof appleGpu.vramTotalMib === "number" && typeof appleGpu.vramUsedMib === "number"
+          ? `<span>统一内存余 ${Math.max(0, (appleGpu.vramTotalMib - appleGpu.vramUsedMib) / 1024).toFixed(0)} GiB</span>`
+          : `<span style="color:var(--text-muted)">纯 CPU 节点</span>`;
+
+    const cpuFreeCell =
+      totalCores > 0
+        ? `<strong>余 ~${freeCores} / ${totalCores} 核</strong><div class="resource-id-sub mono">余 ${freeMemGib.toFixed(0)} / ${totalMemGib.toFixed(0)} GiB 内存</div>`
+        : totalMemGib > 0
+          ? `<span>余 ${freeMemGib.toFixed(0)} / ${totalMemGib.toFixed(0)} GiB 内存</span>`
+          : `--`;
+
+    return {
+      host: h,
+      tierRank,
+      freeCards,
+      idleHoldCards,
+      freeVramMib,
+      freeCores,
+      statusBadgeHtml,
+      aiFreeCell,
+      cpuFreeCell,
+      occupantsHtml:
+        occupantChips.length > 0
+          ? occupantChips.join("")
+          : h.ok
+            ? `<span style="color:var(--text-muted)">当前无重度占用进程</span>`
+            : `<span style="color:var(--text-muted)">心跳超时</span>`,
+    };
+  });
+
+  analyzed.sort((a, b) => {
+    if (a.tierRank !== b.tierRank) return a.tierRank - b.tierRank;
+    if (b.freeCards !== a.freeCards) return b.freeCards - a.freeCards;
+    if (b.idleHoldCards !== a.idleHoldCards) return b.idleHoldCards - a.idleHoldCards;
+    if (b.freeVramMib !== a.freeVramMib) return b.freeVramMib - a.freeVramMib;
+    return b.freeCores - a.freeCores;
+  });
+
+  const totalFreeCards = analyzed.filter((x) => x.host.ok).reduce((s, x) => s + x.freeCards, 0);
+  const totalHoldCards = analyzed.filter((x) => x.host.ok).reduce((s, x) => s + x.idleHoldCards, 0);
+
+  const rowsHtml = analyzed
+    .map(
+      (row) => `
+      <tr class="inventory-row" data-jump-tab="home" data-jump-node="${esc(row.host.nodeId)}" tabindex="0" title="点击定位至该节点详情">
+        <th scope="row">
+          <div class="inv-name-cell">
+            <span class="status-dot status-${esc(row.host.state)}"></span>
+            <div style="min-width:0">
+              <div class="inv-name-line">
+                <strong>${esc(row.host.displayName)}</strong>
+                ${row.host.roleLabel ? `<span class="inv-kind-pill inv-kind-host">${esc(row.host.roleLabel)}</span>` : ""}
+              </div>
+              <div class="resource-id-sub mono">${esc(row.host.hostName)} · ${esc(row.host.ip)}</div>
+            </div>
+          </div>
+        </th>
+        <td data-label="可投递状态">${row.statusBadgeHtml}</td>
+        <td data-label="空闲加速卡" class="mono">${row.aiFreeCell}</td>
+        <td data-label="空闲 CPU / 内存" class="mono">${row.cpuFreeCell}</td>
+        <td data-label="当前占用人与协调线索">${row.occupantsHtml}</td>
+      </tr>`,
+    )
+    .join("");
+
+  return `
+    <section class="section-card" aria-label="算力空闲速查与成员协调看板">
+      <div class="inv-header">
+        <div>
+          <h2>算力空闲速查与成员协调看板</h2>
+          <p class="region-subtitle">按可用空闲资源优先排序，直接展示哪台机器现在能上任务、以及被占卡位是谁在跑或低算力挂机占显存</p>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+          <span class="badge ${totalFreeCards > 0 ? "badge-ok" : "badge-neutral"}">立即可用 ${totalFreeCards} 卡</span>
+          ${totalHoldCards > 0 ? `<span class="badge badge-warn">低算力占显存 ${totalHoldCards} 卡（可协调）</span>` : ""}
+        </div>
+      </div>
+      <div class="table-wrapper" tabindex="0">
+        <table class="billing-table home-inventory-table">
+          <thead>
+            <tr>
+              <th>算力节点与直连地址</th>
+              <th>当前可投递状态</th>
+              <th>空闲 AI 卡与显存</th>
+              <th>空闲 CPU 与内存</th>
+              <th>被占资源归属与协调线索（谁在用）</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    </section>
+  `;
+}
+
 export function renderUserResourcesSection(
   snap: HomeInfraStoredSnapshot,
   state: HomeInfraPageState,
@@ -928,9 +1151,17 @@ function renderPveHostCard(
             }
             const util = typeof g.utilPct === "number" ? Math.max(0, Math.min(100, g.utilPct)) : 0;
             const barPct = Math.max(util, vramPct);
-            const isIdle = util < 15 && vramPct < 20;
+            const isIdle = util < 15 && vramPct < 15;
+            const isLowUtilHold =
+              !isIdle && util <= 5 && (vramPct >= 15 || (typeof g.vramUsedMib === "number" && g.vramUsedMib >= 2048));
             const isBusy = util >= 75 || vramPct >= 85;
-            const stateLabel = isIdle ? "空闲" : isBusy ? "高负载" : "运行中";
+            const stateLabel = isIdle
+              ? "空闲可用"
+              : isLowUtilHold
+                ? "占显存低算力（可协调）"
+                : isBusy
+                  ? "高负载"
+                  : "运行中";
             const cardPrefix =
               g.vendor === "ppu"
                 ? `PPU #${g.index}`

@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 
 type SqliteParam = string | number | Uint8Array | null;
+const MAX_CACHED_STMTS = 128;
 
 function toSqliteParams(values: unknown[]): SqliteParam[] {
   return values.map((v) => {
@@ -17,24 +18,29 @@ function isMutatingSql(sql: string): boolean {
 }
 
 class SqliteD1PreparedStatement {
-  private readonly db: DatabaseSync;
+  private readonly getStmt: (sql: string) => StatementSync;
   private readonly sql: string;
   private readonly params: unknown[];
   private readonly onMutate?: () => void;
 
-  constructor(db: DatabaseSync, sql: string, params: unknown[] = [], onMutate?: () => void) {
-    this.db = db;
+  constructor(
+    getStmt: (sql: string) => StatementSync,
+    sql: string,
+    params: unknown[] = [],
+    onMutate?: () => void,
+  ) {
+    this.getStmt = getStmt;
     this.sql = sql;
     this.params = params;
     this.onMutate = onMutate;
   }
 
   bind(...values: unknown[]): D1PreparedStatement {
-    return new SqliteD1PreparedStatement(this.db, this.sql, values, this.onMutate) as unknown as D1PreparedStatement;
+    return new SqliteD1PreparedStatement(this.getStmt, this.sql, values, this.onMutate) as unknown as D1PreparedStatement;
   }
 
   async first<T = unknown>(colName?: string): Promise<T | null> {
-    const stmt = this.db.prepare(this.sql);
+    const stmt = this.getStmt(this.sql);
     const row = stmt.get(...toSqliteParams(this.params)) as Record<string, unknown> | undefined;
     if (isMutatingSql(this.sql)) {
       this.onMutate?.();
@@ -46,7 +52,7 @@ class SqliteD1PreparedStatement {
 
   async run<T = Record<string, unknown>>(): Promise<D1Result<T>> {
     const started = Date.now();
-    const stmt = this.db.prepare(this.sql);
+    const stmt = this.getStmt(this.sql);
     const info = stmt.run(...toSqliteParams(this.params));
     const changes = Number(info.changes ?? 0);
     if (changes > 0 || isMutatingSql(this.sql)) {
@@ -69,7 +75,7 @@ class SqliteD1PreparedStatement {
 
   async all<T = Record<string, unknown>>(): Promise<D1Result<T>> {
     const started = Date.now();
-    const stmt = this.db.prepare(this.sql);
+    const stmt = this.getStmt(this.sql);
     const rows = stmt.all(...toSqliteParams(this.params)) as T[];
     if (isMutatingSql(this.sql)) {
       this.onMutate?.();
@@ -90,7 +96,7 @@ class SqliteD1PreparedStatement {
   }
 
   async raw<T = unknown[]>(): Promise<T[]> {
-    const stmt = this.db.prepare(this.sql);
+    const stmt = this.getStmt(this.sql);
     const rows = stmt.all(...toSqliteParams(this.params)) as Record<string, unknown>[];
     if (isMutatingSql(this.sql)) {
       this.onMutate?.();
@@ -100,7 +106,7 @@ class SqliteD1PreparedStatement {
 
   executeSync<T = Record<string, unknown>>(): D1Result<T> {
     const started = Date.now();
-    const stmt = this.db.prepare(this.sql);
+    const stmt = this.getStmt(this.sql);
     const info = stmt.run(...toSqliteParams(this.params));
     const changes = Number(info.changes ?? 0);
     return {
@@ -123,6 +129,7 @@ export class SqliteD1Database implements D1Database {
   private readonly sqlite: DatabaseSync;
   private readonly dbPath: string;
   private readonly onMutate?: () => void;
+  private readonly stmtCache = new Map<string, StatementSync>();
   private closed = false;
 
   constructor(dbPath: string, migrationsDir: string, onMutate?: () => void) {
@@ -133,10 +140,28 @@ export class SqliteD1Database implements D1Database {
     }
     this.sqlite = new DatabaseSync(dbPath);
     if (dbPath !== ":memory:") {
-      this.sqlite.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;");
+      this.sqlite.exec(
+        "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA cache_size = -16000; PRAGMA temp_store = MEMORY;",
+      );
     }
     this.applyMigrations(migrationsDir);
   }
+
+  private getCompiledStatement = (sql: string): StatementSync => {
+    const hit = this.stmtCache.get(sql);
+    if (hit) {
+      this.stmtCache.delete(sql);
+      this.stmtCache.set(sql, hit);
+      return hit;
+    }
+    const compiled = this.sqlite.prepare(sql);
+    if (this.stmtCache.size >= MAX_CACHED_STMTS) {
+      const oldest = this.stmtCache.keys().next().value;
+      if (oldest) this.stmtCache.delete(oldest);
+    }
+    this.stmtCache.set(sql, compiled);
+    return compiled;
+  };
 
   private applyMigrations(migrationsDir: string): void {
     this.sqlite.exec(fs.readFileSync(path.join(migrationsDir, "0001_init.sql"), "utf8"));
@@ -164,7 +189,7 @@ export class SqliteD1Database implements D1Database {
   }
 
   prepare(query: string): D1PreparedStatement {
-    return new SqliteD1PreparedStatement(this.sqlite, query, [], this.onMutate) as unknown as D1PreparedStatement;
+    return new SqliteD1PreparedStatement(this.getCompiledStatement, query, [], this.onMutate) as unknown as D1PreparedStatement;
   }
 
   async batch<T = unknown>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]> {
@@ -194,6 +219,7 @@ export class SqliteD1Database implements D1Database {
   }
 
   async exec(query: string): Promise<D1ExecResult> {
+    this.stmtCache.clear();
     this.sqlite.exec(query);
     if (isMutatingSql(query)) {
       this.onMutate?.();
@@ -226,6 +252,7 @@ export class SqliteD1Database implements D1Database {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.stmtCache.clear();
     this.sqlite.close();
   }
 }

@@ -15,6 +15,7 @@ import { combineWorstState } from "./layout.ts";
 import {
   fmtStorageGib,
   renderBackupsSection,
+  renderClusterCoordinationSection,
   renderInspectorPanel,
   renderInventorySection,
   renderOpsSplitSection,
@@ -826,6 +827,7 @@ export function renderHomeInfraPage(
     </section>
   `;
 
+  const coordinationHtml = renderClusterCoordinationSection(snap, { isSharedCompute: Boolean(shared) });
   const userResourcesHtml = renderUserResourcesSection(snap, state, { isSharedCompute: Boolean(shared) });
   const opsSplitHtml = renderOpsSplitSection(hi, snap, data.generatedAt, buildDateSeriesFn);
 
@@ -835,6 +837,7 @@ export function renderHomeInfraPage(
         noticeHtml,
         state.showTenantAccess ? renderTenantAccessPanel(hi, state) : "",
         metricRailHtml,
+        coordinationHtml,
         userResourcesHtml,
         opsSplitHtml,
         topologySectionHtml,
