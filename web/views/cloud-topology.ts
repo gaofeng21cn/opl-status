@@ -15,7 +15,7 @@ import {
   type TreeNodeSpec,
 } from "../shared/blueprint-topology.ts";
 import { esc, fmtBytes, fmtGib, fmtLocalTime, fmtMbps, stateLabel } from "../shared/format.ts";
-import { tr } from "../shared/i18n.ts";
+import { pickLocale, tr } from "../shared/i18n.ts";
 import type { HealthState, HostNetworkMetrics, ServiceView, StatusResponse } from "../shared/types.ts";
 
 export interface CloudTopologyState {
@@ -52,7 +52,7 @@ function serviceSummaryChild(svc: ServiceView): TopoInspectorChild {
   const sub = [svc.endpoint, lat].filter(Boolean).join(" · ");
   const badge = up && svc.state === "operational" ? up : stateLabel(svc.state, svc.optional, svc.kind);
   return {
-    name: svc.name,
+    name: pickLocale(svc.name, svc.nameEn),
     sub,
     state: svc.state,
     badgeText: badge,
@@ -123,8 +123,11 @@ export function buildCloudTopologyGraph(data: StatusResponse): TopoGraph {
           id: rid,
           priority: idx + 1,
           name: rid.toUpperCase(),
+          nameEn: rid.toUpperCase(),
           tierLabel: "CORE",
+          tierLabelEn: "CORE",
           subtitle: "",
+          subtitleEn: "",
         }));
 
   const regionTrees: TreeNodeSpec[] = effectiveRegions
@@ -146,7 +149,7 @@ export function buildCloudTopologyGraph(data: StatusResponse): TopoGraph {
         edgeStyle: svc.visibility === "private" ? "dashed" : "solid",
         node: {
           id: `topo-svc-${svc.id}`,
-          label: svc.name,
+          label: pickLocale(svc.name, svc.nameEn),
           sublabel: `${svc.endpoint ?? ""}${svc.uptimePct !== null ? ` · ${svc.uptimePct.toFixed(2)}%` : ""}`,
           kind: svc.kind.includes("backup")
             ? "backup"
@@ -156,9 +159,9 @@ export function buildCloudTopologyGraph(data: StatusResponse): TopoGraph {
                 ? "gateway"
                 : "service",
           state: svc.state,
-          roleBadge: reg.tierLabel,
+          roleBadge: pickLocale(reg.tierLabel, reg.tierLabelEn),
           badgeText: serviceBadge(svc),
-          summary: svc.description,
+          summary: pickLocale(svc.description, svc.descriptionEn),
           metrics: serviceMetrics(svc, data.authenticated),
           jumpRegionId: reg.id,
         },
@@ -190,11 +193,11 @@ export function buildCloudTopologyGraph(data: StatusResponse): TopoGraph {
       return {
         id: `topo-reg-${reg.id}`,
         col: 1,
-        edgeLabel: reg.tierLabel,
+        edgeLabel: pickLocale(reg.tierLabel, reg.tierLabelEn),
         edgeStyle: "solid" as const,
         node: {
           id: `topo-reg-${reg.id}`,
-          label: reg.name,
+          label: pickLocale(reg.name, reg.nameEn),
           sublabel: `${okCount}/${regSvcs.length} ${tr("在线", "Online")}`,
           kind: idx === 0 ? ("cluster" as const) : ("cloud" as const),
           state: combineWorstState([
@@ -202,9 +205,9 @@ export function buildCloudTopologyGraph(data: StatusResponse): TopoGraph {
             ...(hostNetDegraded ? (["degraded"] as HealthState[]) : []),
           ]),
           focal: idx === 0,
-          roleBadge: reg.tierLabel,
+          roleBadge: pickLocale(reg.tierLabel, reg.tierLabelEn),
           badgeText: regBadge,
-          summary: reg.subtitle,
+          summary: pickLocale(reg.subtitle, reg.subtitleEn),
           metrics: regMetrics,
           inspectorChildren: regSvcs.map(serviceSummaryChild),
           jumpRegionId: reg.id,

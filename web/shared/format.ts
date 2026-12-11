@@ -1,5 +1,5 @@
 import { MONITORED_HOSTS } from "../../config/instance.config.ts";
-import { getUiLocale, tr } from "./i18n.ts";
+import { getUiLocale, pickLocale, tr } from "./i18n.ts";
 import type { HealthState } from "./types.ts";
 
 export function esc(value: unknown): string {
@@ -148,13 +148,13 @@ export function badgeClassForState(state: string): string {
 export function deliveryStatusMeta(status: string): { label: string; badgeCls: string } {
   switch (status) {
     case "sent":
-      return { label: "已投递", badgeCls: "badge-ok" };
+      return { label: tr("已投递", "Delivered"), badgeCls: "badge-ok" };
     case "partial":
-      return { label: "部分送达", badgeCls: "badge-warn" };
+      return { label: tr("部分送达", "Partial"), badgeCls: "badge-warn" };
     case "failed":
-      return { label: "投递失败", badgeCls: "badge-bad" };
+      return { label: tr("投递失败", "Failed"), badgeCls: "badge-bad" };
     default:
-      return { label: "已跳过", badgeCls: "badge-neutral" };
+      return { label: tr("已跳过", "Skipped"), badgeCls: "badge-neutral" };
   }
 }
 
@@ -166,46 +166,46 @@ export function deliveryStatusBadge(status: string): string {
 export function alertChannelLabel(channel: string): string {
   switch (channel) {
     case "email":
-      return "邮件通知";
+      return tr("邮件通知", "Email");
     case "opl_link_push":
-      return "OPL Link 手机推送";
+      return tr("OPL Link 手机推送", "OPL Link Push");
     case "webhook":
-      return "Webhook 机器人";
+      return tr("Webhook 机器人", "Webhook Bot");
     default:
       return channel;
   }
 }
 
 export function containerHealthLabel(running: boolean, health?: string): string {
-  if (!running) return "已停止";
+  if (!running) return tr("已停止", "Stopped");
   const normalized = (health ?? "").trim().toLowerCase();
-  if (normalized === "healthy") return "健康";
-  if (normalized === "unhealthy") return "健康检查异常";
-  if (normalized === "starting") return "启动中";
-  return "运行中";
+  if (normalized === "healthy") return tr("健康", "Healthy");
+  if (normalized === "unhealthy") return tr("健康检查异常", "Unhealthy");
+  if (normalized === "starting") return tr("启动中", "Starting");
+  return tr("运行中", "Running");
 }
 
 export function guestStatusLabel(status: string): string {
   const normalized = (status ?? "").trim().toLowerCase();
-  if (normalized === "running") return "运行中";
-  if (normalized === "stopped") return "已停止";
-  if (normalized === "paused") return "已暂停";
-  if (normalized === "unknown" || !normalized) return "待读取";
+  if (normalized === "running") return tr("运行中", "Running");
+  if (normalized === "stopped") return tr("已停止", "Stopped");
+  if (normalized === "paused") return tr("已暂停", "Paused");
+  if (normalized === "unknown" || !normalized) return tr("待读取", "Pending");
   return status;
 }
 
 export function dataSourceLabel(key: string): string {
   const hostMatch = MONITORED_HOSTS.find((h) => h.dataSourceKey === key);
-  if (hostMatch) return hostMatch.dataSourceLabel;
+  if (hostMatch) return pickLocale(hostMatch.dataSourceLabel, hostMatch.dataSourceLabelEn);
   switch (key) {
     case "publicProbes":
-      return "公开服务 HTTP 探针";
+      return tr("公开服务 HTTP 探针", "Public HTTP Availability Probes");
     case "gcpCollector":
-      return "GCP 资源与冷备巡检";
+      return tr("GCP 资源与冷备巡检", "GCP Compute & Backup Collector");
     case "tencentBilling":
-      return "腾讯云账单与流量包 API";
+      return tr("腾讯云账单与流量包 API", "Tencent Cloud Billing & Traffic API");
     case "githubRunners":
-      return "GitHub 执行器探针";
+      return tr("GitHub 执行器探针", "GitHub Actions Runners Probe");
     default:
       return key;
   }
@@ -214,11 +214,11 @@ export function dataSourceLabel(key: string): string {
 export function dataSourceModeLabel(mode?: string): string {
   switch (mode) {
     case "live_api":
-      return "API 实时";
+      return tr("API 实时", "Live API");
     case "manual_snapshot":
-      return "手工校对";
+      return tr("手工校对", "Manual Snapshot");
     case "baseline":
-      return "台账基线";
+      return tr("台账基线", "Ledger Baseline");
     default:
       return "";
   }

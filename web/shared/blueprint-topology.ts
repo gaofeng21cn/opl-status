@@ -1,5 +1,6 @@
 import type { HealthState, HomeInfraSiteDevice } from "../../src/types.ts";
 import { badgeClassForState, esc, infraStateLabel } from "./format.ts";
+import { tr } from "./i18n.ts";
 
 export type TopoNodeKind =
   | "internet"
@@ -212,8 +213,8 @@ export function deviceStatusToHealth(status: string | undefined, managedFriend?:
 
 export function unifiStatusZh(status: string): string {
   const s = status.trim().toLowerCase();
-  if (s === "online") return "在线";
-  if (s === "offline" || s === "disconnected") return "离线";
+  if (s === "online") return tr("在线", "Online");
+  if (s === "offline" || s === "disconnected") return tr("离线", "Offline");
   return status;
 }
 
@@ -453,7 +454,7 @@ export function layoutVerticalBlueprint(spec: VerticalBlueprintSpec): TopoGraph 
 
     tiers.push({
       code: "02",
-      label: spec.tierLabels.t2 ?? "边界虚拟化与分流路由",
+      label: spec.tierLabels.t2 ?? tr("边界虚拟化与分流路由", "Edge Virtualization & Policy Routing"),
       x: MARGIN_X,
       y: 168,
       ruleX: MARGIN_X,
@@ -527,7 +528,7 @@ export function layoutVerticalBlueprint(spec: VerticalBlueprintSpec): TopoGraph 
 
     tiers.push({
       code: "02",
-      label: spec.tierLabels.t2 ?? "边界分流路由",
+      label: spec.tierLabels.t2 ?? tr("边界分流路由", "Edge Policy Router"),
       x: MARGIN_X,
       y: 168,
       ruleX: MARGIN_X,
@@ -1241,26 +1242,26 @@ export function renderBlueprintInspector(
   opts: { emptyHint?: string; showCloseBtn?: boolean; drawerMode?: boolean } = {},
 ): string {
   const closeBtnHtml = opts.showCloseBtn
-    ? `<button type="button" class="btn btn-sm inspector-close-btn" data-inspector-close="1" aria-label="收起节点详情面板">收起</button>`
+    ? `<button type="button" class="btn btn-sm inspector-close-btn" data-inspector-close="1" aria-label="${esc(tr("收起节点详情面板", "Close node details"))}">${esc(tr("收起", "Close"))}</button>`
     : "";
   const asideCls = opts.drawerMode ? "topo-inspector topo-inspector-drawer" : "topo-inspector";
 
   if (!node) {
     return `
-      <aside class="${asideCls}" aria-label="节点属性详情">
+      <aside class="${asideCls}" aria-label="${esc(tr("节点属性详情", "Node properties"))}">
         ${closeBtnHtml ? `<div class="inspector-drawer-bar">${closeBtnHtml}</div>` : ""}
-        <p class="home-empty-hint">${esc(opts.emptyHint ?? "未选中节点")}</p>
+        <p class="home-empty-hint">${esc(opts.emptyHint ?? tr("未选中节点", "No node selected"))}</p>
       </aside>
     `;
   }
 
   const kvItems: Array<{ k: string; v: string; mono?: boolean }> = [];
-  if (node.assetId) kvItems.push({ k: "资产编码", v: node.assetId, mono: true });
-  if (node.model) kvItems.push({ k: "型号 / 规格", v: node.model });
-  if (node.ip) kvItems.push({ k: "节点地址", v: node.ip, mono: true });
-  if (typeof node.latencyMs === "number") kvItems.push({ k: "实时探测延迟", v: `${node.latencyMs} ms`, mono: true });
-  if (node.version) kvItems.push({ k: "系统 / 固件", v: `v${node.version}`, mono: true });
-  if (node.uplinkLabel) kvItems.push({ k: "上联路径", v: node.uplinkLabel });
+  if (node.assetId) kvItems.push({ k: tr("资产编码", "Asset ID"), v: node.assetId, mono: true });
+  if (node.model) kvItems.push({ k: tr("型号 / 规格", "Model / Spec"), v: node.model });
+  if (node.ip) kvItems.push({ k: tr("节点地址", "Address"), v: node.ip, mono: true });
+  if (typeof node.latencyMs === "number") kvItems.push({ k: tr("实时探测延迟", "Probe Latency"), v: `${node.latencyMs} ms`, mono: true });
+  if (node.version) kvItems.push({ k: tr("系统 / 固件", "OS / Firmware"), v: `v${node.version}`, mono: true });
+  if (node.uplinkLabel) kvItems.push({ k: tr("上联路径", "Uplink"), v: node.uplinkLabel });
   for (const m of node.metrics ?? []) {
     kvItems.push({ k: m.label, v: m.value, mono: true });
   }
@@ -1293,8 +1294,8 @@ export function renderBlueprintInspector(
       ? `
       <div class="inspector-children-wrap">
         <div class="inspector-children-head">
-          <span>关联 / 下联节点</span>
-          <span class="badge badge-neutral">${normalizedChildren.filter((c) => c.state === "operational").length}/${normalizedChildren.length} 正常</span>
+          <span>${esc(tr("关联 / 下联节点", "Downstream / Linked Nodes"))}</span>
+          <span class="badge badge-neutral">${normalizedChildren.filter((c) => c.state === "operational").length}/${normalizedChildren.length} ${esc(tr("正常", "OK"))}</span>
         </div>
         <ul class="inspector-children-list">
           ${normalizedChildren
@@ -1319,16 +1320,16 @@ export function renderBlueprintInspector(
   const actionBtns: string[] = [];
   if (node.expandGroupId) {
     actionBtns.push(
-      `<button type="button" class="btn btn-primary btn-sm inspector-drill-btn" data-toggle-ap-group="${esc(node.expandGroupId)}">${node.isExpanded ? "折叠本组 AP 节点" : "就地展开本组 AP 详图"}</button>`,
+      `<button type="button" class="btn btn-primary btn-sm inspector-drill-btn" data-toggle-ap-group="${esc(node.expandGroupId)}">${esc(node.isExpanded ? tr("折叠本组 AP 节点", "Collapse AP Group") : tr("就地展开本组 AP 详图", "Expand AP Group"))}</button>`,
     );
   }
   if (node.targetSiteTab && node.targetSiteTab !== graph.viewId) {
     actionBtns.push(
-      `<button type="button" class="btn btn-primary btn-sm inspector-drill-btn" data-jump-tab="${esc(node.targetSiteTab)}">进入 ${esc(node.label)} 拓扑详图 →</button>`,
+      `<button type="button" class="btn btn-primary btn-sm inspector-drill-btn" data-jump-tab="${esc(node.targetSiteTab)}">${esc(tr(`进入 ${node.label} 拓扑详图 →`, `Open ${node.label} Topology →`))}</button>`,
     );
   } else if (node.jumpRegionId) {
     actionBtns.push(
-      `<button type="button" class="btn btn-sm inspector-drill-btn" data-jump-region="${esc(node.jumpRegionId)}">定位下方对应服务卡片 ↓</button>`,
+      `<button type="button" class="btn btn-sm inspector-drill-btn" data-jump-region="${esc(node.jumpRegionId)}">${esc(tr("定位下方对应服务卡片 ↓", "Jump to Service Card ↓"))}</button>`,
     );
   }
 
@@ -1337,7 +1338,7 @@ export function renderBlueprintInspector(
     : `<span class="badge ${badgeClassForState(node.state)}">${esc(infraStateLabel(node.state))}</span>`;
 
   return `
-    <aside class="${asideCls}" aria-label="选中节点详情">
+    <aside class="${asideCls}" aria-label="${esc(tr("选中节点详情", "Selected node details"))}">
       <div class="inspector-head">
         <div class="inspector-title-wrap">
           <span class="inspector-icon-badge inspector-icon-${esc(node.managedFriend ? "unknown" : node.state)}">${renderKindIconHtml(node.kind)}</span>
@@ -1370,10 +1371,10 @@ export function renderBlueprintFrameHeader(frameTitle: string, actionsHtml = "")
       </div>
       <div class="blueprint-frame__right">
         <div class="blueprint-frame__legend" aria-hidden="true">
-          <span><i class="blueprint-dot blueprint-dot--accent"></i>主控制链路</span>
-          <span><i class="blueprint-dot blueprint-dot--ok"></i>运行正常</span>
-          <span><i class="blueprint-dot blueprint-dot--warn"></i>波动</span>
-          <span><i class="blueprint-dot blueprint-dot--bad"></i>离线</span>
+          <span><i class="blueprint-dot blueprint-dot--accent"></i>${esc(tr("主控制链路", "Primary Path"))}</span>
+          <span><i class="blueprint-dot blueprint-dot--ok"></i>${esc(tr("运行正常", "Operational"))}</span>
+          <span><i class="blueprint-dot blueprint-dot--warn"></i>${esc(tr("波动", "Degraded"))}</span>
+          <span><i class="blueprint-dot blueprint-dot--bad"></i>${esc(tr("离线", "Offline"))}</span>
         </div>
         ${actionsHtml}
       </div>

@@ -5,6 +5,7 @@ import {
   resetTopologyCanvasPan,
 } from "../shared/blueprint-topology.ts";
 import { badgeClassForState, esc, fmtLocalTime, infraStateLabel } from "../shared/format.ts";
+import { localizeDynamicText, tr } from "../shared/i18n.ts";
 import {
   buildHomeTopologyGraph,
   buildMultiSiteTopologyGraph,
@@ -76,12 +77,12 @@ function bindCommonTenantActions(
     const input = root.querySelector<HTMLInputElement>("#new-tenant-token-label");
     const label = input?.value?.trim() || "private-probe";
     createBtn.disabled = true;
-    createBtn.textContent = "生成中…";
+    createBtn.textContent = tr("生成中…", "Generating…");
     try {
       await callbacks.onCreateToken(label, ["home_infra", "autocast"]);
     } finally {
       createBtn.disabled = false;
-      createBtn.textContent = "生成令牌与安装命令";
+      createBtn.textContent = tr("生成令牌与安装命令", "Generate Token & Install Cmd");
     }
   });
 
@@ -89,12 +90,12 @@ function bindCommonTenantActions(
   demoBtn?.addEventListener("click", async () => {
     if (!callbacks.onLoadDemoSnapshot) return;
     demoBtn.disabled = true;
-    demoBtn.textContent = "生成预览中…";
+    demoBtn.textContent = tr("生成预览中…", "Generating preview…");
     try {
       await callbacks.onLoadDemoSnapshot();
     } finally {
       demoBtn.disabled = false;
-      demoBtn.textContent = "一键预览示例拓扑";
+      demoBtn.textContent = tr("一键预览示例拓扑", "Preview Sample Topology");
     }
   });
 
@@ -102,12 +103,12 @@ function bindCommonTenantActions(
   clearDemoBtn?.addEventListener("click", async () => {
     if (!callbacks.onClearDemoSnapshot) return;
     clearDemoBtn.disabled = true;
-    clearDemoBtn.textContent = "清除中…";
+    clearDemoBtn.textContent = tr("清除中…", "Clearing…");
     try {
       await callbacks.onClearDemoSnapshot();
     } finally {
       clearDemoBtn.disabled = false;
-      clearDemoBtn.textContent = "清除示例恢复空白";
+      clearDemoBtn.textContent = tr("清除示例恢复空白", "Clear Sample Preview");
     }
   });
 
@@ -117,12 +118,12 @@ function bindCommonTenantActions(
     const siteInput = root.querySelector<HTMLInputElement>("#cloud-targets-site-name");
     const listArea = root.querySelector<HTMLTextAreaElement>("#cloud-targets-textarea");
     saveCloudBtn.disabled = true;
-    saveCloudBtn.textContent = "保存并探测中…";
+    saveCloudBtn.textContent = tr("保存并探测中…", "Saving & probing…");
     try {
       await callbacks.onSaveCloudTargets(siteInput?.value?.trim() ?? "", listArea?.value ?? "");
     } finally {
       saveCloudBtn.disabled = false;
-      saveCloudBtn.textContent = "保存并立即探测";
+      saveCloudBtn.textContent = tr("保存并立即探测", "Save & Probe Now");
     }
   });
 
@@ -130,15 +131,15 @@ function bindCommonTenantActions(
     btn.addEventListener("click", async () => {
       const text = btn.dataset.copyText ?? "";
       if (!text) return;
-      const origLabel = btn.textContent || "复制";
+      const origLabel = btn.textContent || tr("复制", "Copy");
       try {
         await navigator.clipboard.writeText(text);
-        btn.textContent = "已复制 ✓";
+        btn.textContent = tr("已复制 ✓", "Copied ✓");
         setTimeout(() => {
           btn.textContent = origLabel;
         }, 1800);
       } catch {
-        state.notice = "浏览器剪贴板受限，请直接选中命令文本复制。";
+        state.notice = tr("浏览器剪贴板受限，请直接选中命令文本复制。", "Clipboard access restricted; select and copy the command directly.");
         callbacks.onStateChange();
       }
     });
@@ -170,7 +171,7 @@ function bindCommonTenantActions(
       root.querySelector<HTMLInputElement>("#shared-space-hide-ip-checkbox")?.checked,
     );
     saveSharedBtn.disabled = true;
-    saveSharedBtn.textContent = "保存中…";
+    saveSharedBtn.textContent = tr("保存中…", "Saving…");
     try {
       await callbacks.onSaveSharedSpaceSettings({
         name,
@@ -181,7 +182,7 @@ function bindCommonTenantActions(
       });
     } finally {
       saveSharedBtn.disabled = false;
-      saveSharedBtn.textContent = "保存范围与脱敏设置";
+      saveSharedBtn.textContent = tr("保存范围与脱敏设置", "Save Visibility & Privacy");
     }
   });
 
@@ -234,7 +235,16 @@ function bindCommonTenantActions(
   const deleteSpaceBtn = root.querySelector<HTMLButtonElement>("#delete-shared-space-btn");
   deleteSpaceBtn?.addEventListener("click", async () => {
     if (!callbacks.onDeleteSharedSpace) return;
-    if (!window.confirm("确定删除此多人共享大屏及其所有上报令牌与快照数据吗？该操作不可撤销。")) return;
+    if (
+      !window.confirm(
+        tr(
+          "确定删除此多人共享大屏及其所有上报令牌与快照数据吗？该操作不可撤销。",
+          "Delete this shared dashboard along with all ingest tokens and snapshots? This cannot be undone.",
+        ),
+      )
+    ) {
+      return;
+    }
     deleteSpaceBtn.disabled = true;
     await callbacks.onDeleteSharedSpace();
   });
@@ -298,13 +308,13 @@ export function renderHomeInfraPage(
   const overallBadge = `<span class="badge ${badgeClassForState(hi.overallState)}">${esc(infraStateLabel(hi.overallState))}</span>`;
   const heartbeatBadge =
     hi.staleMinutes === null
-      ? `<span class="badge badge-neutral">待采集器首次上报</span>`
+      ? `<span class="badge badge-neutral">${esc(tr("待采集器首次上报", "Awaiting First Push"))}</span>`
       : hi.isStale
-        ? `<span class="badge badge-bad">心跳失联 ${hi.staleMinutes.toFixed(0)} 分钟（阈值 ${hi.staleThresholdMinutes}m）</span>`
-        : `<span class="badge badge-ok">心跳 ${hi.staleMinutes.toFixed(1)} 分钟前</span>`;
+        ? `<span class="badge badge-bad">${esc(tr(`心跳失联 ${hi.staleMinutes.toFixed(0)} 分钟（阈值 ${hi.staleThresholdMinutes}m）`, `Heartbeat stale ${hi.staleMinutes.toFixed(0)}m (threshold ${hi.staleThresholdMinutes}m)`))}</span>`
+        : `<span class="badge badge-ok">${esc(tr(`心跳 ${hi.staleMinutes.toFixed(1)} 分钟前`, `Heartbeat ${hi.staleMinutes.toFixed(1)}m ago`))}</span>`;
 
   const noticeHtml = state.notice
-    ? `<div class="notice-bar home-notice-bar" role="status">${esc(state.notice)}</div>`
+    ? `<div class="notice-bar home-notice-bar" role="status">${esc(localizeDynamicText(state.notice))}</div>`
     : "";
 
   const ownedSiteNames = snap
@@ -319,24 +329,24 @@ export function renderHomeInfraPage(
   const memberCount = shared?.members?.length ?? 0;
 
   const scopeBadgeHtml = shared
-    ? `<span class="badge ${shared.canManage ? "badge-ok" : "badge-neutral"}">${shared.canManage ? "多人共享 · 空间管理" : "多人共享 · 只读查看"}</span><span class="badge badge-neutral">${esc(visibilityModeLabelZh(shared.visibilityMode))}</span>`
-    : `<span class="badge badge-neutral">私人自管 · 仅 ${esc(hi.ownerEmail)} 可见 · AES-256-GCM</span>`;
+    ? `<span class="badge ${shared.canManage ? "badge-ok" : "badge-neutral"}">${esc(shared.canManage ? tr("多人共享 · 空间管理", "Shared Space · Admin") : tr("多人共享 · 只读查看", "Shared Space · Read-Only"))}</span><span class="badge badge-neutral">${esc(visibilityModeLabelZh(shared.visibilityMode))}</span>`
+    : `<span class="badge badge-neutral">${esc(tr(`私人自管 · 仅 ${hi.ownerEmail} 可见 · AES-256-GCM`, `Private Vault · Only ${hi.ownerEmail} · AES-256-GCM`))}</span>`;
 
-  const pageTitle = shared ? shared.name : "我的私人监控空间";
+  const pageTitle = shared ? shared.name : tr("我的私人监控空间", "My Private Monitoring Space");
   const pageSubtitle = shared
     ? shared.description ||
       (ownedSiteNames
-        ? `${ownedSiteNames} 共享算力、存储与多节点实时遥测`
-        : "多人共享状态大屏 · 查看权限与管理权限严格分离")
+        ? tr(`${ownedSiteNames} 共享算力、存储与多节点实时遥测`, `${ownedSiteNames} shared compute, storage, and multi-node live telemetry`)
+        : tr("多人共享状态大屏 · 查看权限与管理权限严格分离", "Multi-member shared dashboard · Strict separation of read-only and admin permissions"))
     : ownedSiteNames
-      ? `${ownedSiteNames} 多站点网络拓扑、宿主机与异机存储实时遥测`
-      : "个人独立加密空间 · 查看与管理合一，支持网页直配探活或单文件探针上报";
+      ? tr(`${ownedSiteNames} 多站点网络拓扑、宿主机与异机存储实时遥测`, `${ownedSiteNames} multi-site network topology, host vitals, and offsite backup telemetry`)
+      : tr("个人独立加密空间 · 查看与管理合一，支持网页直配探活或单文件探针上报", "Isolated encrypted personal vault · Configure HTTP probes directly or report LAN nodes via single-file agent");
 
   const manageButtonsHtml = canManage
     ? `
-        ${!shared && callbacks.onOpenCreateSharedSpace ? `<button type="button" id="open-create-shared-space-btn" class="btn btn-sm">+ 上架共享大屏</button>` : ""}
-        <button type="button" id="toggle-tenant-access-btn" class="btn btn-sm ${state.showTenantAccess || !snap ? "btn-toggle-active" : ""}">${shared ? `空间管理与凭证 (${tokenCount} 令牌 · ${memberCount} 成员)` : `接入向导与凭证 (${tokenCount})`}</button>
-        <button type="button" id="test-home-infra-alert-btn" class="btn btn-sm">${shared ? "测试空间告警" : "测试私人告警"}</button>
+        ${!shared && callbacks.onOpenCreateSharedSpace ? `<button type="button" id="open-create-shared-space-btn" class="btn btn-sm">${esc(tr("+ 上架共享大屏", "+ New Shared Space"))}</button>` : ""}
+        <button type="button" id="toggle-tenant-access-btn" class="btn btn-sm ${state.showTenantAccess || !snap ? "btn-toggle-active" : ""}">${esc(shared ? tr(`空间管理与凭证 (${tokenCount} 令牌 · ${memberCount} 成员)`, `Space & Credentials (${tokenCount} tokens · ${memberCount} members)`) : tr(`接入向导与凭证 (${tokenCount})`, `Setup & Tokens (${tokenCount})`))}</button>
+        <button type="button" id="test-home-infra-alert-btn" class="btn btn-sm">${esc(shared ? tr("测试空间告警", "Test Space Alert") : tr("测试私人告警", "Test Private Alert"))}</button>
       `
     : "";
 
@@ -363,13 +373,22 @@ export function renderHomeInfraPage(
       ${noticeHtml}
       ${canManage ? renderTenantAccessPanel(hi, state) : ""}
       <section class="section-card">
-        <h2>${shared ? (canManage ? "等待共享大屏首次采集上报" : "该共享大屏正在等待空间管理员接入探针") : "等待你的私人采集器首次上报"}</h2>
+        <h2>${esc(shared ? (canManage ? tr("等待共享大屏首次采集上报", "Awaiting Initial Shared Space Telemetry") : tr("该共享大屏正在等待空间管理员接入探针", "Awaiting Probe Setup by Space Admin")) : tr("等待你的私人采集器首次上报", "Awaiting Initial Private Telemetry Push"))}</h2>
         <p class="home-empty-hint">${
           shared
             ? canManage
-              ? "你可以点击上方「一键预览算力集群示例」立即查看效果，或在算力节点部署单文件探针 <code>private-probe.py</code> 上报真实负载。"
-              : "你已具备此多人共享大屏的只读查看权限；待空间管理员完成算力节点或服务探针接入后，此处将自动展示实时拓扑与资源占用。"
-            : "你的个人加密空间已就绪（密钥与 OIDC <code>sub</code> 强绑定）。可在上方直接填写公网 URL 探活，或签发 <code>opls_</code> 令牌上报内网节点。"
+              ? tr(
+                  "你可以点击上方「一键预览算力集群示例」立即查看效果，或在算力节点部署单文件探针 <code>private-probe.py</code> 上报真实负载。",
+                  "Click Preview Compute Cluster Sample above to explore the layout, or deploy <code>private-probe.py</code> on compute nodes to report live metrics.",
+                )
+              : tr(
+                  "你已具备此多人共享大屏的只读查看权限；待空间管理员完成算力节点或服务探针接入后，此处将自动展示实时拓扑与资源占用。",
+                  "You have read-only access to this shared dashboard. Live topology and resource utilization will appear automatically once an administrator connects probes.",
+                )
+            : tr(
+                "你的个人加密空间已就绪（密钥与 OIDC <code>sub</code> 强绑定）。可在上方直接填写公网 URL 探活，或签发 <code>opls_</code> 令牌上报内网节点。",
+                "Your personal encrypted vault is ready (key bound to OIDC <code>sub</code>). Add public HTTP targets above or issue an <code>opls_</code> token to push LAN telemetry.",
+              )
         }</p>
       </section>
     `;
@@ -399,8 +418,14 @@ export function renderHomeInfraPage(
       ? `${snap.wan.latencyMs.toFixed(1)} ms`
       : "--";
   const wanSub = hasWanMbps
-    ? `延迟 ${typeof snap.wan?.latencyMs === "number" ? `${snap.wan.latencyMs.toFixed(1)}ms` : "--"} · ${snap.wan?.clients ?? "--"} 台活跃终端`
-    : `活跃终端 ${snap.wan?.clients ?? "--"} 台 · ${snap.wan?.source ?? "WAN Probe"}`;
+    ? tr(
+        `延迟 ${typeof snap.wan?.latencyMs === "number" ? `${snap.wan.latencyMs.toFixed(1)}ms` : "--"} · ${snap.wan?.clients ?? "--"} 台活跃终端`,
+        `Latency ${typeof snap.wan?.latencyMs === "number" ? `${snap.wan.latencyMs.toFixed(1)}ms` : "--"} · ${snap.wan?.clients ?? "--"} active clients`,
+      )
+    : tr(
+        `活跃终端 ${snap.wan?.clients ?? "--"} 台 · ${snap.wan?.source ?? "WAN Probe"}`,
+        `${snap.wan?.clients ?? "--"} active clients · ${snap.wan?.source ?? "WAN Probe"}`,
+      );
 
   const isComputeClusterMode =
     Boolean(shared) ||
@@ -413,7 +438,6 @@ export function renderHomeInfraPage(
     const liveHosts = allHosts.filter((h) => h.ok);
     const activeHostsForSum = liveHosts.length > 0 ? liveHosts : allHosts;
 
-    // 1. CPU & Memory Pool
     let totalCpuCores = 0;
     let usedCpuCores = 0;
     let totalMemMib = 0;
@@ -440,14 +464,16 @@ export function renderHomeInfraPage(
     const memPoolPct = totalMemMib > 0 ? Math.round((usedMemMib / totalMemMib) * 100) : 0;
     const cpuValText =
       totalCpuCores > 0
-        ? `${usedCpuCores.toFixed(1)} / ${totalCpuCores} 核`
-        : `${nodesOk} / ${snap.localNodes.length} 节点`;
+        ? tr(`${usedCpuCores.toFixed(1)} / ${totalCpuCores} 核`, `${usedCpuCores.toFixed(1)} / ${totalCpuCores} Cores`)
+        : tr(`${nodesOk} / ${snap.localNodes.length} 节点`, `${nodesOk} / ${snap.localNodes.length} Nodes`);
     const cpuSubText =
       totalMemMib > 0
-        ? `内存 ${(usedMemMib / 1024).toFixed(0)} / ${(totalMemMib / 1024).toFixed(0)} GiB (${memPoolPct}%) · 在线宿主机 ${liveHosts.length}/${allHosts.length || snap.localNodes.length} 台`
-        : `采集节点 ${snap.collectorHost} · ${fmtLocalTime(snap.collectedAt)}`;
+        ? tr(
+            `内存 ${(usedMemMib / 1024).toFixed(0)} / ${(totalMemMib / 1024).toFixed(0)} GiB (${memPoolPct}%) · 在线宿主机 ${liveHosts.length}/${allHosts.length || snap.localNodes.length} 台`,
+            `RAM ${(usedMemMib / 1024).toFixed(0)} / ${(totalMemMib / 1024).toFixed(0)} GiB (${memPoolPct}%) · Hosts ${liveHosts.length}/${allHosts.length || snap.localNodes.length} online`,
+          )
+        : tr(`采集节点 ${snap.collectorHost} · ${fmtLocalTime(snap.collectedAt)}`, `Collector ${snap.collectorHost} · ${fmtLocalTime(snap.collectedAt)}`);
 
-    // 2. AI Accelerator Pool
     let discreteCardsTotal = 0;
     let discreteCardsIdle = 0;
     let discreteVramUsedMib = 0;
@@ -482,10 +508,10 @@ export function renderHomeInfraPage(
       discreteVramTotalMib > 0 ? Math.round((discreteVramUsedMib / discreteVramTotalMib) * 100) : null;
     const aiValText =
       discreteCardsTotal > 0
-        ? `空闲 ${discreteCardsIdle} / ${discreteCardsTotal} 卡`
+        ? tr(`空闲 ${discreteCardsIdle} / ${discreteCardsTotal} 卡`, `${discreteCardsIdle} / ${discreteCardsTotal} Free GPUs`)
         : appleUnifiedCount > 0
-          ? `统一内存 ${appleUnifiedCount} 台`
-          : "0 张加速卡";
+          ? tr(`统一内存 ${appleUnifiedCount} 台`, `${appleUnifiedCount} Unified Nodes`)
+          : tr("0 张加速卡", "0 Accelerators");
     const aiBadgeClass =
       discreteCardsTotal > 0
         ? discreteCardsIdle > 0
@@ -494,18 +520,23 @@ export function renderHomeInfraPage(
         : "badge-neutral";
     const aiBadgeText =
       vramPoolPct !== null
-        ? `显存 ${vramPoolPct}%`
+        ? tr(`显存 ${vramPoolPct}%`, `VRAM ${vramPoolPct}%`)
         : appleUnifiedCount > 0
           ? "Apple GPU"
-          : "纯 CPU 节点";
+          : tr("纯 CPU 节点", "CPU Only");
     const aiSubText =
       discreteVramTotalMib > 0
-        ? `显存已用 ${(discreteVramUsedMib / 1024).toFixed(1)} / ${(discreteVramTotalMib / 1024).toFixed(1)} GiB${appleUnifiedCount > 0 ? ` · 另有 ${appleUnifiedCount} 台统一内存节点` : ""}`
+        ? tr(
+            `显存已用 ${(discreteVramUsedMib / 1024).toFixed(1)} / ${(discreteVramTotalMib / 1024).toFixed(1)} GiB${appleUnifiedCount > 0 ? ` · 另有 ${appleUnifiedCount} 台统一内存节点` : ""}`,
+            `VRAM ${(discreteVramUsedMib / 1024).toFixed(1)} / ${(discreteVramTotalMib / 1024).toFixed(1)} GiB${appleUnifiedCount > 0 ? ` · +${appleUnifiedCount} unified-memory node(s)` : ""}`,
+          )
         : appleMemTotalMib > 0
-          ? `统一内存已用 ${(appleMemUsedMib / 1024).toFixed(1)} / ${(appleMemTotalMib / 1024).toFixed(1)} GiB`
-          : "待接入 GPU / PPU / NPU 节点或当前为纯 CPU 负载";
+          ? tr(
+              `统一内存已用 ${(appleMemUsedMib / 1024).toFixed(1)} / ${(appleMemTotalMib / 1024).toFixed(1)} GiB`,
+              `Unified RAM ${(appleMemUsedMib / 1024).toFixed(1)} / ${(appleMemTotalMib / 1024).toFixed(1)} GiB`,
+            )
+          : tr("待接入 GPU / PPU / NPU 节点或当前为纯 CPU 负载", "Awaiting GPU / PPU / NPU nodes or running CPU-only workloads");
 
-    // 3. Storage Capacity Pool (deduplicating shared network mounts by sharedKey)
     const rawVols =
       Array.isArray(snap.storageVolumes) && snap.storageVolumes.length > 0
         ? snap.storageVolumes
@@ -537,13 +568,15 @@ export function renderHomeInfraPage(
     const storageValText =
       totalStorageGib > 0
         ? `${fmtStorageGib(usedStorageGib)} / ${fmtStorageGib(totalStorageGib)}`
-        : `根盘均占 ${storagePoolPct}%`;
+        : tr(`根盘均占 ${storagePoolPct}%`, `Avg Root ${storagePoolPct}%`);
     const storageSubText =
       dedupVols.size > 0
-        ? `共 ${dedupVols.size} 个存储卷${sharedVolCount > 0 ? `（含 ${sharedVolCount} 个共享网络卷已去重）` : ""}`
-        : `异机备份 ${backupsOk}/${snap.backups.length} 项正常`;
+        ? tr(
+            `共 ${dedupVols.size} 个存储卷${sharedVolCount > 0 ? `（含 ${sharedVolCount} 个共享网络卷已去重）` : ""}`,
+            `${dedupVols.size} volume(s)${sharedVolCount > 0 ? ` (${sharedVolCount} shared NFS volume(s) deduplicated)` : ""}`,
+          )
+        : tr(`异机备份 ${backupsOk}/${snap.backups.length} 项正常`, `Offsite backups ${backupsOk}/${snap.backups.length} healthy`);
 
-    // 4. Per-User Attribution Overview
     const users = snap.userResources ?? [];
     const activeComputeUsers = users.filter(
       (u) => u.aiCardCount > 0 || u.aiVramUsedGib > 0 || u.cpuCoresUsed >= 0.1,
@@ -555,27 +588,34 @@ export function renderHomeInfraPage(
       .filter((u) => (u.storageUsedGib ?? 0) > 0)
       .sort((a, b) => (b.storageUsedGib ?? 0) - (a.storageUsedGib ?? 0))[0];
     const userValText =
-      users.length > 0 ? `${activeComputeUsers.length} 人在跑 · ${users.length} 人在册` : "待上报用户台账";
+      users.length > 0
+        ? tr(`${activeComputeUsers.length} 人在跑 · ${users.length} 人在册`, `${activeComputeUsers.length} active · ${users.length} tracked`)
+        : tr("待上报用户台账", "Awaiting user ledger");
     const userSubBits = [
       topComputeUser && (topComputeUser.aiVramUsedGib > 0 || topComputeUser.cpuCoresUsed >= 0.1)
-        ? `最高算力: ${topComputeUser.user}`
+        ? tr(`最高算力: ${topComputeUser.user}`, `Top compute: ${topComputeUser.user}`)
         : null,
-      topStorageUser ? `最高存储: ${topStorageUser.user} (${fmtStorageGib(topStorageUser.storageUsedGib!)})` : null,
+      topStorageUser
+        ? tr(
+            `最高存储: ${topStorageUser.user} (${fmtStorageGib(topStorageUser.storageUsedGib!)})`,
+            `Top storage: ${topStorageUser.user} (${fmtStorageGib(topStorageUser.storageUsedGib!)})`,
+          )
+        : null,
     ].filter(Boolean);
 
     metricRailHtml = `
-      <section class="home-metric-rail" aria-label="计算集群三大资源总池与用户占用">
+      <section class="home-metric-rail" aria-label="${esc(tr("计算集群三大资源总池与用户占用", "Cluster Resource Pools & User Attribution"))}">
         <div class="rail-cell">
           <div class="rail-head">
-            <span>CPU 与内存总池</span>
-            <span class="badge ${cpuPoolPct !== null && cpuPoolPct >= 88 ? "badge-warn" : "badge-ok"}">${cpuPoolPct !== null ? `CPU ${cpuPoolPct}%` : "在线"}</span>
+            <span>${esc(tr("CPU 与内存总池", "CPU & Memory Pool"))}</span>
+            <span class="badge ${cpuPoolPct !== null && cpuPoolPct >= 88 ? "badge-warn" : "badge-ok"}">${esc(cpuPoolPct !== null ? `CPU ${cpuPoolPct}%` : tr("在线", "Online"))}</span>
           </div>
           <div class="rail-val tabular">${esc(cpuValText)}</div>
           <div class="rail-sub">${esc(cpuSubText)}</div>
         </div>
         <div class="rail-cell">
           <div class="rail-head">
-            <span>AI 算力与显存总池</span>
+            <span>${esc(tr("AI 算力与显存总池", "AI Accelerator & VRAM Pool"))}</span>
             <span class="badge ${aiBadgeClass}">${esc(aiBadgeText)}</span>
           </div>
           <div class="rail-val tabular">${esc(aiValText)}</div>
@@ -583,28 +623,28 @@ export function renderHomeInfraPage(
         </div>
         <div class="rail-cell">
           <div class="rail-head">
-            <span>存储容量总池</span>
-            <span class="badge ${storagePoolPct >= 88 ? "badge-warn" : "badge-ok"}">已用 ${storagePoolPct}%</span>
+            <span>${esc(tr("存储容量总池", "Storage Capacity Pool"))}</span>
+            <span class="badge ${storagePoolPct >= 88 ? "badge-warn" : "badge-ok"}">${esc(tr(`已用 ${storagePoolPct}%`, `Used ${storagePoolPct}%`))}</span>
           </div>
           <div class="rail-val tabular">${esc(storageValText)}</div>
           <div class="rail-sub">${esc(storageSubText)}</div>
         </div>
         <div class="rail-cell">
           <div class="rail-head">
-            <span>用户算力与存储占用</span>
-            <span class="badge ${users.length > 0 ? "badge-ok" : "badge-neutral"}">${users.length > 0 ? "用户级归因" : "待采集"}</span>
+            <span>${esc(tr("用户算力与存储占用", "Per-User Compute & Storage"))}</span>
+            <span class="badge ${users.length > 0 ? "badge-ok" : "badge-neutral"}">${esc(users.length > 0 ? tr("用户级归因", "Attributed") : tr("待采集", "Pending"))}</span>
           </div>
           <div class="rail-val tabular">${esc(userValText)}</div>
-          <div class="rail-sub">${esc(userSubBits.join(" · ") || "按账号汇总 GPU / CPU / 存储目录")}</div>
+          <div class="rail-sub">${esc(userSubBits.join(" · ") || tr("按账号汇总 GPU / CPU / 存储目录", "Aggregates GPU, CPU, and volume usage per user"))}</div>
         </div>
       </section>
     `;
   } else {
     metricRailHtml = `
-      <section class="home-metric-rail" aria-label="关键运行指标">
+      <section class="home-metric-rail" aria-label="${esc(tr("关键运行指标", "Key Infrastructure Metrics"))}">
         <div class="rail-cell">
           <div class="rail-head">
-            <span>${esc(primaryHomeLabel)} WAN 出口</span>
+            <span>${esc(primaryHomeLabel)} ${esc(tr("WAN 出口", "WAN Uplink"))}</span>
             <span class="badge ${typeof snap.wan?.latencyMs === "number" ? "badge-ok" : "badge-neutral"}">${esc(snap.wan?.source ?? "WAN")}</span>
           </div>
           <div class="rail-val tabular">${esc(wanValue)}</div>
@@ -612,33 +652,33 @@ export function renderHomeInfraPage(
         </div>
         <div class="rail-cell">
           <div class="rail-head">
-            <span>自有站点与网络</span>
-            <span class="badge ${ownedOnlineSites === ownedSites.length ? "badge-ok" : "badge-warn"}">${ownedOnlineSites}/${ownedSites.length} 在线</span>
+            <span>${esc(tr("自有站点与网络", "Owned Sites & Network"))}</span>
+            <span class="badge ${ownedOnlineSites === ownedSites.length ? "badge-ok" : "badge-warn"}">${ownedOnlineSites}/${ownedSites.length} ${esc(tr("在线", "Online"))}</span>
           </div>
-          <div class="rail-val tabular">${ownedOnlineDevs} / ${ownedTotalDevs} 台设备</div>
+          <div class="rail-val tabular">${esc(tr(`${ownedOnlineDevs} / ${ownedTotalDevs} 台设备`, `${ownedOnlineDevs} / ${ownedTotalDevs} Devices`))}</div>
           <div class="rail-sub">${esc(ownedSiteNames || primaryHomeLabel)}</div>
         </div>
         <div class="rail-cell">
           <div class="rail-head">
-            <span>核心算力与存储</span>
-            <span class="badge ${nodesOk === snap.localNodes.length ? "badge-ok" : "badge-bad"}">${nodesOk}/${snap.localNodes.length} 健康</span>
+            <span>${esc(tr("核心算力与存储", "Core Compute & Storage"))}</span>
+            <span class="badge ${nodesOk === snap.localNodes.length ? "badge-ok" : "badge-bad"}">${nodesOk}/${snap.localNodes.length} ${esc(tr("健康", "Healthy"))}</span>
           </div>
-          <div class="rail-val tabular">${nodesOk} / ${snap.localNodes.length} 节点</div>
+          <div class="rail-val tabular">${esc(tr(`${nodesOk} / ${snap.localNodes.length} 节点`, `${nodesOk} / ${snap.localNodes.length} Nodes`))}</div>
           <div class="rail-sub">
             ${
               failingNode
-                ? `<button type="button" class="btn-inline-link" data-jump-tab="home" data-jump-node="${esc(failingNode.id)}">定位异常：${esc(failingNode.name)} →</button>`
-                : `采集节点 ${esc(snap.collectorHost)} · ${fmtLocalTime(snap.collectedAt)}`
+                ? `<button type="button" class="btn-inline-link" data-jump-tab="home" data-jump-node="${esc(failingNode.id)}">${esc(tr(`定位异常：${failingNode.name} →`, `Locate fault: ${failingNode.name} →`))}</button>`
+                : esc(tr(`采集节点 ${snap.collectorHost} · ${fmtLocalTime(snap.collectedAt)}`, `Collector ${snap.collectorHost} · ${fmtLocalTime(snap.collectedAt)}`))
             }
           </div>
         </div>
         <div class="rail-cell">
           <div class="rail-head">
-            <span>异机冷热备份</span>
-            <span class="badge ${backupsOk === snap.backups.length ? "badge-ok" : "badge-warn"}">${backupsOk}/${snap.backups.length} 就绪</span>
+            <span>${esc(tr("异机冷热备份", "Offsite Backups"))}</span>
+            <span class="badge ${backupsOk === snap.backups.length ? "badge-ok" : "badge-warn"}">${backupsOk}/${snap.backups.length} ${esc(tr("就绪", "Ready"))}</span>
           </div>
-          <div class="rail-val tabular">${latestBackup && typeof latestBackup.ageHours === "number" ? `${latestBackup.ageHours.toFixed(1)} 小时前` : `${backupsOk}/${snap.backups.length} 项`}</div>
-          <div class="rail-sub">${latestBackup ? esc(latestBackup.name) : "等待首轮快照"}</div>
+          <div class="rail-val tabular">${esc(latestBackup && typeof latestBackup.ageHours === "number" ? tr(`${latestBackup.ageHours.toFixed(1)} 小时前`, `${latestBackup.ageHours.toFixed(1)}h ago`) : tr(`${backupsOk}/${snap.backups.length} 项`, `${backupsOk}/${snap.backups.length} items`))}</div>
+          <div class="rail-sub">${esc(latestBackup ? latestBackup.name : tr("等待首轮快照", "Awaiting initial snapshot"))}</div>
         </div>
       </section>
     `;
@@ -660,10 +700,10 @@ export function renderHomeInfraPage(
       ? [
           {
             id: "multi-site",
-            label: "多站点全景",
-            titleAttr: "多站点全景",
+            label: tr("多站点全景", "Multi-Site Overview"),
+            titleAttr: tr("多站点全景", "Multi-Site Overview"),
             state: combineWorstState(ownedSites.map((s) => (s.connected ? s.state : "outage"))),
-            count: `${ownedSites.length} 站`,
+            count: tr(`${ownedSites.length} 站`, `${ownedSites.length} sites`),
           },
         ]
       : []),
@@ -728,8 +768,8 @@ export function renderHomeInfraPage(
       const selected = t.id === state.activeTab;
       const moveBtnsHtml = state.tabReorderMode
         ? `
-          <button type="button" class="topo-tab-move-btn" data-move-tab="${esc(t.id)}" data-move-dir="-1" aria-label="左移 ${esc(t.label)}" ${idx === 0 ? "disabled" : ""}>←</button>
-          <button type="button" class="topo-tab-move-btn" data-move-tab="${esc(t.id)}" data-move-dir="1" aria-label="右移 ${esc(t.label)}" ${idx === tabs.length - 1 ? "disabled" : ""}>→</button>
+          <button type="button" class="topo-tab-move-btn" data-move-tab="${esc(t.id)}" data-move-dir="-1" aria-label="${esc(tr(`左移 ${t.label}`, `Move ${t.label} left`))}" ${idx === 0 ? "disabled" : ""}>←</button>
+          <button type="button" class="topo-tab-move-btn" data-move-tab="${esc(t.id)}" data-move-dir="1" aria-label="${esc(tr(`右移 ${t.label}`, `Move ${t.label} right`))}" ${idx === tabs.length - 1 ? "disabled" : ""}>→</button>
         `
         : "";
       return `
@@ -746,8 +786,8 @@ export function renderHomeInfraPage(
   const tabReorderControlsHtml =
     tabs.length > 1
       ? `
-    <button type="button" id="topo-tab-reorder-btn" class="btn btn-sm topo-tab-reorder-btn ${state.tabReorderMode ? "btn-toggle-active" : ""}" title="拖拽页签或点击箭头调整顺序">${state.tabReorderMode ? "完成" : "页签排序"}</button>
-    ${state.tabReorderMode && state.tabOrder.length > 0 ? `<button type="button" id="topo-tab-order-reset" class="btn btn-sm topo-tab-reorder-btn">恢复默认</button>` : ""}
+    <button type="button" id="topo-tab-reorder-btn" class="btn btn-sm topo-tab-reorder-btn ${state.tabReorderMode ? "btn-toggle-active" : ""}" title="${esc(tr("拖拽页签或点击箭头调整顺序", "Drag tabs or use arrows to reorder"))}">${esc(state.tabReorderMode ? tr("完成", "Done") : tr("页签排序", "Reorder Tabs"))}</button>
+    ${state.tabReorderMode && state.tabOrder.length > 0 ? `<button type="button" id="topo-tab-order-reset" class="btn btn-sm topo-tab-reorder-btn">${esc(tr("恢复默认", "Reset"))}</button>` : ""}
   `
       : "";
 
@@ -757,16 +797,16 @@ export function renderHomeInfraPage(
   const expandableApCount = state.activeTab === "home" ? countExpandableHomeAps(snap) : 0;
   const expandApsBtnHtml =
     expandableApCount > 0
-      ? `<button type="button" id="toggle-expand-aps-btn" class="btn btn-sm ${allApsExpanded || state.expandedGroups.size > 0 ? "btn-toggle-active" : ""}" aria-pressed="${allApsExpanded ? "true" : "false"}">${allApsExpanded ? "折叠全部 AP" : `展开全部 AP (${expandableApCount})`}</button>`
+      ? `<button type="button" id="toggle-expand-aps-btn" class="btn btn-sm ${allApsExpanded || state.expandedGroups.size > 0 ? "btn-toggle-active" : ""}" aria-pressed="${allApsExpanded ? "true" : "false"}">${esc(allApsExpanded ? tr("折叠全部 AP", "Collapse All APs") : tr(`展开全部 AP (${expandableApCount})`, `Expand All APs (${expandableApCount})`))}</button>`
       : "";
 
   const orientationToggleHtml =
     state.activeTab !== "multi-site"
-      ? `<button type="button" id="topo-orientation-btn" class="btn btn-sm ${effectiveOrientation === "vertical" ? "btn-toggle-active" : ""}" title="切换纵向分层与横向全景布局">${effectiveOrientation === "vertical" ? "纵向分层" : "横向全景"}</button>`
+      ? `<button type="button" id="topo-orientation-btn" class="btn btn-sm ${effectiveOrientation === "vertical" ? "btn-toggle-active" : ""}" title="${esc(tr("切换纵向分层与横向全景布局", "Toggle vertical layered vs. horizontal tree layout"))}">${esc(effectiveOrientation === "vertical" ? tr("纵向分层", "Vertical") : tr("横向全景", "Horizontal"))}</button>`
       : "";
 
-  const inspectorToggleBtnHtml = `<button type="button" id="topo-inspector-toggle-btn" class="btn btn-sm ${state.inspectorOpen ? "btn-toggle-active" : ""}" aria-expanded="${state.inspectorOpen ? "true" : "false"}">${state.inspectorOpen ? "收起详情" : "节点详情"}</button>`;
-  const fullscreenBtnHtml = `<button type="button" id="topo-fullscreen-btn" class="btn btn-sm ${state.fullscreen ? "btn-toggle-active" : ""}" aria-pressed="${state.fullscreen ? "true" : "false"}">${state.fullscreen ? "退出全屏" : "全屏视图"}</button>`;
+  const inspectorToggleBtnHtml = `<button type="button" id="topo-inspector-toggle-btn" class="btn btn-sm ${state.inspectorOpen ? "btn-toggle-active" : ""}" aria-expanded="${state.inspectorOpen ? "true" : "false"}">${esc(state.inspectorOpen ? tr("收起详情", "Hide Details") : tr("节点详情", "Node Details"))}</button>`;
+  const fullscreenBtnHtml = `<button type="button" id="topo-fullscreen-btn" class="btn btn-sm ${state.fullscreen ? "btn-toggle-active" : ""}" aria-pressed="${state.fullscreen ? "true" : "false"}">${esc(state.fullscreen ? tr("退出全屏", "Exit Fullscreen") : tr("全屏视图", "Fullscreen"))}</button>`;
 
   const frameTitle = graph.frameTitle ?? `SYSTEM TOPOLOGY · ${graph.title}`;
   const workspaceClasses = [
@@ -781,21 +821,21 @@ export function renderHomeInfraPage(
     .join(" ");
 
   const topologySectionHtml = `
-    <section class="${workspaceClasses}" aria-label="网络与设备拓扑图">
+    <section class="${workspaceClasses}" aria-label="${esc(tr("网络与设备拓扑图", "Network & Device Topology"))}">
       ${renderBlueprintFrameHeader(frameTitle, fullscreenBtnHtml)}
       <div class="topo-toolbar">
         <div class="topo-tablist-wrap">
-          <div class="topo-tablist" role="tablist" aria-label="站点拓扑视图">${tabButtonsHtml}</div>
+          <div class="topo-tablist" role="tablist" aria-label="${esc(tr("站点拓扑视图", "Site Topology Views"))}">${tabButtonsHtml}</div>
           ${tabReorderControlsHtml}
         </div>
         <div class="topo-controls-right">
           ${orientationToggleHtml}
           ${expandApsBtnHtml}
-          <div class="topo-zoom-group" role="group" aria-label="画布缩放控制">
-            <button type="button" class="btn btn-sm ${state.zoom === "fit" ? "btn-toggle-active" : ""}" id="topo-zoom-fit" title="适配当前容器宽度（保留字体可读下限）">适配画布</button>
-            <button type="button" class="btn btn-sm" id="topo-zoom-out" aria-label="缩小拓扑">−</button>
-            <button type="button" class="btn btn-sm tabular" id="topo-zoom-reset" title="100% 原始清晰尺寸">${state.zoom === "fit" ? "1:1" : `${Math.round(state.zoom * 100)}%`}</button>
-            <button type="button" class="btn btn-sm" id="topo-zoom-in" aria-label="放大拓扑">+</button>
+          <div class="topo-zoom-group" role="group" aria-label="${esc(tr("画布缩放控制", "Canvas zoom controls"))}">
+            <button type="button" class="btn btn-sm ${state.zoom === "fit" ? "btn-toggle-active" : ""}" id="topo-zoom-fit" title="${esc(tr("适配当前容器宽度（保留字体可读下限）", "Fit to container width"))}">${esc(tr("适配画布", "Fit"))}</button>
+            <button type="button" class="btn btn-sm" id="topo-zoom-out" aria-label="${esc(tr("缩小拓扑", "Zoom out"))}">−</button>
+            <button type="button" class="btn btn-sm tabular" id="topo-zoom-reset" title="${esc(tr("100% 原始清晰尺寸", "100% original scale"))}">${state.zoom === "fit" ? "1:1" : `${Math.round(state.zoom * 100)}%`}</button>
+            <button type="button" class="btn btn-sm" id="topo-zoom-in" aria-label="${esc(tr("放大拓扑", "Zoom in"))}">+</button>
           </div>
           ${inspectorToggleBtnHtml}
         </div>
@@ -809,8 +849,8 @@ export function renderHomeInfraPage(
               <span class="topo-canvas-sub">${esc(graph.subtitle)}</span>
             </div>
             <div class="topo-legend" aria-hidden="true">
-              <span class="legend-item"><i class="legend-line"></i>实线 有线/主链</span>
-              <span class="legend-item"><i class="legend-line legend-line-dash"></i>虚线 Mesh/备线</span>
+              <span class="legend-item"><i class="legend-line"></i>${esc(tr("实线 有线/主链", "Solid: Wired / Primary"))}</span>
+              <span class="legend-item"><i class="legend-line legend-line-dash"></i>${esc(tr("虚线 Mesh/备线", "Dashed: Mesh / Backup"))}</span>
             </div>
           </div>
           <div class="topo-canvas-scroll" id="topo-canvas-scroll" data-tab="${esc(state.activeTab)}" tabindex="0">
@@ -822,7 +862,7 @@ export function renderHomeInfraPage(
 
       <div class="blueprint-caption">
         <span>${esc(graph.caption ?? graph.subtitle)}</span>
-        <span class="mono">点击节点打开详情抽屉 · 拖拽平移 · Ctrl/⌘+滚轮缩放</span>
+        <span class="mono">${esc(tr("点击节点打开详情抽屉 · 拖拽平移 · Ctrl/⌘+滚轮缩放", "Click node to inspect · Drag to pan · Ctrl/⌘+Scroll to zoom"))}</span>
       </div>
     </section>
   `;

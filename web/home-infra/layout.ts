@@ -20,6 +20,7 @@ import {
   truncateSvgText,
   unifiStatusZh,
 } from "../shared/blueprint-topology.ts";
+import { tr } from "../shared/i18n.ts";
 import { GATEWAY_SHORTNAMES } from "./topology-config.ts";
 
 export {
@@ -60,8 +61,10 @@ export function isGatewayDevice(site: HomeInfraSiteSummary, d: HomeInfraSiteDevi
 }
 
 export function buildDeviceNodeMetrics(d: HomeInfraSiteDevice): TopoMetric[] {
-  const out: TopoMetric[] = [{ label: "UniFi 状态", value: d.status === "online" ? "在线" : d.status }];
-  if (d.productLine) out.push({ label: "产品线", value: d.productLine });
-  if (d.version) out.push({ label: "固件版本", value: `v${d.version}` });
+  const out: TopoMetric[] = [
+    { label: tr("UniFi 状态", "UniFi Status"), value: d.status === "online" ? tr("在线", "Online") : unifiStatusZh(d.status) },
+  ];
+  if (d.productLine) out.push({ label: tr("产品线", "Product Line"), value: d.productLine });
+  if (d.version) out.push({ label: tr("固件版本", "Firmware"), value: `v${d.version}` });
   return out;
 }

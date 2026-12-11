@@ -14,7 +14,7 @@ import {
   isPublicClickableDomain,
   stateLabel,
 } from "../shared/format.ts";
-import { tr } from "../shared/i18n.ts";
+import { getUiLocale, localizeDynamicText, pickLocale, tr } from "../shared/i18n.ts";
 import type {
   BillingBaselineItem,
   HostNetworkMetrics,
@@ -75,11 +75,14 @@ function advanceDateByBillingCycle(isoDate: string, isYearly: boolean, nowMs: nu
   };
 }
 
-function shortBillingResourceLabel(name: string): string {
+function shortBillingResourceLabel(item: BillingBaselineItem): string {
   for (const rule of INSTANCE_CONFIG.billing.shortLabelOverrides) {
-    if (name.includes(rule.match)) return rule.label;
+    if (item.resourceName.includes(rule.match)) {
+      return pickLocale(rule.label, rule.labelEn);
+    }
   }
-  return name.replace(/^OPL\s+/, "").split(/\s*[（(]/)[0]?.trim() || name;
+  const localized = pickLocale(item.resourceName, item.resourceNameEn);
+  return localized.replace(/^OPL\s+/, "").split(/\s*[（(]/)[0]?.trim() || localized;
 }
 
 export function deriveBillingLifecycleSummary(
@@ -90,10 +93,12 @@ export function deriveBillingLifecycleSummary(
   const recyclingCount = baselineItems.filter((i) => i.statusTag === "refunded_recycling").length;
 
   const fixedPaid = activeItems.filter((i) => i.monthlyCnyEstimate > 0);
-  const fixedParts = fixedPaid.map((i) => `${shortBillingResourceLabel(i.resourceName)} ¥${i.monthlyCnyEstimate.toFixed(0)}`);
+  const fixedParts = fixedPaid.map((i) => `${shortBillingResourceLabel(i)} ¥${i.monthlyCnyEstimate.toFixed(0)}`);
   const fixedBreakdownText = [
-    fixedParts.length > 0 ? fixedParts.join(" + ") : "按量弹性计费",
-    recyclingCount > 0 ? `${recyclingCount} 项退费待自动回收` : "",
+    fixedParts.length > 0 ? fixedParts.join(" + ") : tr("按量弹性计费", "Elastic PAYG"),
+    recyclingCount > 0
+      ? tr(`${recyclingCount} 项退费待自动回收`, `${recyclingCount} refunded pending reclamation`)
+      : "",
   ]
     .filter(Boolean)
     .join(" · ");
@@ -111,10 +116,11 @@ export function deriveBillingLifecycleSummary(
     if (item.statusTag === "grant_covered") continue;
     const rawTargetMs = Date.parse(`${item.expiresAt}T00:00:00Z`);
     const rawDaysLeft = Math.ceil((rawTargetMs - nowMs) / 86_400_000);
+    const isYearly = item.billingModel.includes("年") || (item.billingModelEn ?? "").toLowerCase().includes("annual");
     if (rawDaysLeft < 0 && item.autoRenew) {
-      const rolled = advanceDateByBillingCycle(item.expiresAt, item.billingModel.includes("年"), nowMs);
+      const rolled = advanceDateByBillingCycle(item.expiresAt, isYearly, nowMs);
       datedRenewals.push({
-        shortName: shortBillingResourceLabel(item.resourceName),
+        shortName: shortBillingResourceLabel(item),
         dateStr: rolled.dateStr,
         daysLeft: rolled.daysLeft,
         autoRenew: true,
@@ -122,7 +128,7 @@ export function deriveBillingLifecycleSummary(
       });
     } else {
       datedRenewals.push({
-        shortName: shortBillingResourceLabel(item.resourceName),
+        shortName: shortBillingResourceLabel(item),
         dateStr: item.expiresAt,
         daysLeft: rawDaysLeft,
         autoRenew: item.autoRenew,
@@ -137,28 +143,31 @@ export function deriveBillingLifecycleSummary(
     return {
       fixedBreakdownText,
       nearestRenewalDays: null,
-      nearestRenewalBadge: "常态运行",
-      nearestRenewalValue: "长期有效",
-      renewalSummaryText: recyclingCount > 0 ? `${recyclingCount} 项已退费实例等待回收清除` : "全部在役资源均处于有效周期内",
+      nearestRenewalBadge: tr("常态运行", "Continuous"),
+      nearestRenewalValue: tr("长期有效", "Always Active"),
+      renewalSummaryText:
+        recyclingCount > 0
+          ? tr(`${recyclingCount} 项已退费实例等待回收清除`, `${recyclingCount} refunded resources awaiting reclamation`)
+          : tr("全部在役资源均处于有效周期内", "All active resources are within valid billing terms"),
       recyclingCount,
     };
   }
 
   const nearestValue =
     nearest.daysLeft < 0
-      ? `已逾期 ${Math.abs(nearest.daysLeft)} 天`
+      ? tr(`已逾期 ${Math.abs(nearest.daysLeft)} 天`, `Overdue ${Math.abs(nearest.daysLeft)}d`)
       : nearest.daysLeft === 0
-        ? "今日续费"
-        : `${nearest.daysLeft} 天`;
+        ? tr("今日续费", "Renews Today")
+        : tr(`${nearest.daysLeft} 天`, `${nearest.daysLeft} Days`);
   const nearestBadge = nearest.dateStr.slice(0, 7);
 
   const summaryBits = datedRenewals.slice(0, 2).map((r) => {
     const mmdd = r.dateStr.slice(5);
     const dateDisplay = r.daysLeft > 180 ? r.dateStr : mmdd;
-    return `${r.shortName} ${dateDisplay} ${r.autoRenew ? "自动续费" : "到期"}`;
+    return `${r.shortName} ${dateDisplay} ${r.autoRenew ? tr("自动续费", "auto-renew") : tr("到期", "expires")}`;
   });
   if (recyclingCount > 0) {
-    summaryBits.push(`${recyclingCount} 项退费待回收`);
+    summaryBits.push(tr(`${recyclingCount} 项退费待回收`, `${recyclingCount} refunded recycling`));
   }
 
   return {
@@ -178,30 +187,47 @@ function overallHeadline(data: StatusResponse): { title: string; sub: string } {
   const hl = INSTANCE_CONFIG.brand.headlines;
   if (state === "operational") {
     return {
-      title: publicOnly ? hl.operational.publicTitle : hl.operational.adminTitle,
-      sub: publicOnly ? hl.operational.publicSub : hl.operational.adminSub,
+      title: publicOnly
+        ? pickLocale(hl.operational.publicTitle, hl.operational.publicTitleEn)
+        : pickLocale(hl.operational.adminTitle, hl.operational.adminTitleEn),
+      sub: publicOnly
+        ? pickLocale(hl.operational.publicSub, hl.operational.publicSubEn)
+        : pickLocale(hl.operational.adminSub, hl.operational.adminSubEn),
     };
   }
   if (state === "degraded") {
     if (overview && overview.coreState === "operational" && overview.auxAlertCount > 0) {
-      const tpl = publicOnly ? hl.degradedAuxOnly.publicTitleTemplate : hl.degradedAuxOnly.adminTitleTemplate;
+      const tpl = publicOnly
+        ? pickLocale(hl.degradedAuxOnly.publicTitleTemplate, hl.degradedAuxOnly.publicTitleTemplateEn)
+        : pickLocale(hl.degradedAuxOnly.adminTitleTemplate, hl.degradedAuxOnly.adminTitleTemplateEn);
       return {
         title: tpl.replace("{count}", String(overview.auxAlertCount)),
-        sub: publicOnly ? hl.degradedAuxOnly.publicSub : hl.degradedAuxOnly.adminSub,
+        sub: publicOnly
+          ? pickLocale(hl.degradedAuxOnly.publicSub, hl.degradedAuxOnly.publicSubEn)
+          : pickLocale(hl.degradedAuxOnly.adminSub, hl.degradedAuxOnly.adminSubEn),
       };
     }
     return {
-      title: hl.degradedGeneral.title,
-      sub: publicOnly ? hl.degradedGeneral.publicSub : hl.degradedGeneral.adminSub,
+      title: pickLocale(hl.degradedGeneral.title, hl.degradedGeneral.titleEn),
+      sub: publicOnly
+        ? pickLocale(hl.degradedGeneral.publicSub, hl.degradedGeneral.publicSubEn)
+        : pickLocale(hl.degradedGeneral.adminSub, hl.degradedGeneral.adminSubEn),
     };
   }
   if (state === "outage") {
     return {
-      title: publicOnly ? hl.outage.publicTitle : hl.outage.adminTitle,
-      sub: publicOnly ? hl.outage.publicSub : hl.outage.adminSub,
+      title: publicOnly
+        ? pickLocale(hl.outage.publicTitle, hl.outage.publicTitleEn)
+        : pickLocale(hl.outage.adminTitle, hl.outage.adminTitleEn),
+      sub: publicOnly
+        ? pickLocale(hl.outage.publicSub, hl.outage.publicSubEn)
+        : pickLocale(hl.outage.adminSub, hl.outage.adminSubEn),
     };
   }
-  return { title: hl.initializing.title, sub: hl.initializing.sub };
+  return {
+    title: pickLocale(hl.initializing.title, hl.initializing.titleEn),
+    sub: pickLocale(hl.initializing.sub, hl.initializing.subEn),
+  };
 }
 
 function computeAvgHttpLatencyMs(services: ServiceView[]): number | null {
@@ -221,19 +247,19 @@ function renderActiveIncidentsSpotlight(openIncidents: IncidentView[]): string {
         <div class="incident-head">
           <div class="incident-title-group">
             <span class="status-dot ${inc.severity === "major" ? "status-outage" : "status-degraded"}"></span>
-            <strong>${esc(inc.title)}</strong>
+            <strong>${esc(localizeDynamicText(inc.title, inc.serviceNameEn))}</strong>
           </div>
-          <span class="badge ${inc.severity === "major" ? "badge-bad" : "badge-warn"}">持续处理中 · 连续异常 ${inc.failStreak} 次</span>
+          <span class="badge ${inc.severity === "major" ? "badge-bad" : "badge-warn"}">${esc(tr(`持续处理中 · 连续异常 ${inc.failStreak} 次`, `Investigating · ${inc.failStreak} consecutive failures`))}</span>
         </div>
-        <div class="incident-body">${esc(inc.summary)} · 发生于 ${fmtLocalTime(inc.startedAt)}</div>
+        <div class="incident-body">${esc(localizeDynamicText(inc.summary, inc.serviceNameEn))} · ${esc(tr("发生于", "Started"))} ${fmtLocalTime(inc.startedAt)}</div>
       </article>`,
     )
     .join("");
   return `
-    <section class="section-card active-incidents-spotlight ${hasMajor ? "is-major" : "is-minor"}" aria-label="当前活跃异常事件">
+    <section class="section-card active-incidents-spotlight ${hasMajor ? "is-major" : "is-minor"}" aria-label="${esc(tr("当前活跃异常事件", "Active Incidents"))}">
       <div class="spotlight-head">
-        <h2>当前活跃异常事件（${openIncidents.length}）</h2>
-        <span class="spotlight-sub">探测连续恢复 2 个周期后将自动解除并归档</span>
+        <h2>${esc(tr(`当前活跃异常事件（${openIncidents.length}）`, `Active Incidents (${openIncidents.length})`))}</h2>
+        <span class="spotlight-sub">${esc(tr("探测连续恢复 2 个周期后将自动解除并归档", "Automatically resolves and archives after 2 consecutive healthy probe cycles"))}</span>
       </div>
       <div class="incident-list">${items}</div>
     </section>
@@ -253,46 +279,56 @@ function renderAdminBillingKpis(data: StatusResponse): string {
 
   const txSourceBadge =
     tx.sourceMode === "live_api"
-      ? `<span class="badge badge-ok">API 实时</span>`
+      ? `<span class="badge badge-ok">${esc(tr("API 实时", "Live API"))}</span>`
       : tx.sourceMode === "manual_snapshot"
-        ? `<span class="badge badge-neutral">手工校对</span>`
-        : `<span class="badge badge-warn">台账基线</span>`;
+        ? `<span class="badge badge-neutral">${esc(tr("手工校对", "Manual"))}</span>`
+        : `<span class="badge badge-warn">${esc(tr("台账基线", "Baseline"))}</span>`;
 
   const renewalWarn = lifecycle.nearestRenewalDays !== null && lifecycle.nearestRenewalDays <= 14;
 
   return `
-    <section class="kpi-grid" aria-label="跨云成本与预算概览">
+    <section class="kpi-grid" aria-label="${esc(tr("跨云成本与预算概览", "Cross-Cloud Cost & Budget Summary"))}">
       <article class="kpi-card">
         <div class="kpi-label">
-          <span>腾讯云可用余额</span>
+          <span>${esc(tr("腾讯云可用余额", "Tencent Cloud Balance"))}</span>
           ${txSourceBadge}
         </div>
         <div class="kpi-value">${tx.balanceCny !== null ? `¥${tx.balanceCny.toFixed(2)}` : "--"}</div>
-        <div class="kpi-sub">${esc(tx.month)} 累计消耗：${tx.monthSpendCny !== null ? `¥${tx.monthSpendCny.toFixed(2)}` : "--"} / 月预算 ¥${tx.monthlyBudgetCny}</div>
+        <div class="kpi-sub">${esc(
+          tr(
+            `${tx.month} 累计消耗：${tx.monthSpendCny !== null ? `¥${tx.monthSpendCny.toFixed(2)}` : "--"} / 月预算 ¥${tx.monthlyBudgetCny}`,
+            `${tx.month} Spend: ${tx.monthSpendCny !== null ? `¥${tx.monthSpendCny.toFixed(2)}` : "--"} / Budget ¥${tx.monthlyBudgetCny}`,
+          ),
+        )}</div>
         <div class="budget-meter"><div class="budget-meter-fill ${budgetPct >= 80 ? "warn" : ""}" style="width:${budgetPct}%"></div></div>
       </article>
 
       <article class="kpi-card">
         <div class="kpi-label">
-          <span>月度固定承诺成本</span>
-          <span class="badge badge-neutral">包年 / 包月</span>
+          <span>${esc(tr("月度固定承诺成本", "Fixed Monthly Commitment"))}</span>
+          <span class="badge badge-neutral">${esc(tr("包年 / 包月", "Prepaid"))}</span>
         </div>
-        <div class="kpi-value">¥${tx.fixedMonthlyCny.toFixed(0)} / 月</div>
+        <div class="kpi-value">¥${tx.fixedMonthlyCny.toFixed(0)} / ${esc(tr("月", "mo"))}</div>
         <div class="kpi-sub">${esc(lifecycle.fixedBreakdownText)}</div>
       </article>
 
       <article class="kpi-card">
         <div class="kpi-label">
-          <span>GCP 按量消耗（赠金抵扣）</span>
-          <span class="badge ${gcp.netOutOfPocketUsd > 0 ? "badge-warn" : "badge-ok"}">实付 $${gcp.netOutOfPocketUsd.toFixed(2)}</span>
+          <span>${esc(tr("GCP 按量消耗（赠金抵扣）", "GCP Usage (Grant Covered)"))}</span>
+          <span class="badge ${gcp.netOutOfPocketUsd > 0 ? "badge-warn" : "badge-ok"}">${esc(tr(`实付 $${gcp.netOutOfPocketUsd.toFixed(2)}`, `Net $${gcp.netOutOfPocketUsd.toFixed(2)}`))}</span>
         </div>
         <div class="kpi-value">~$${gcp.estimatedMonthUsd.toFixed(2)} / $${gcp.monthlyGrantUsd}</div>
-        <div class="kpi-sub">Cloud Run + Spot CI ${gcp.spotVmCount} 台 + 冷备 ${fmtBytes(gcp.backupTotalBytes)} · 赠金有效至 ${esc(gcp.grantValidUntil)}</div>
+        <div class="kpi-sub">${esc(
+          tr(
+            `Cloud Run + Spot CI ${gcp.spotVmCount} 台 + 冷备 ${fmtBytes(gcp.backupTotalBytes)} · 赠金有效至 ${gcp.grantValidUntil}`,
+            `Cloud Run + ${gcp.spotVmCount} Spot CI + Backups ${fmtBytes(gcp.backupTotalBytes)} · Credits valid thru ${gcp.grantValidUntil}`,
+          ),
+        )}</div>
       </article>
 
       <article class="kpi-card">
         <div class="kpi-label">
-          <span>最近续费与回收倒计时</span>
+          <span>${esc(tr("最近续费与回收倒计时", "Next Renewal & Reclamation"))}</span>
           <span class="badge ${renewalWarn ? "badge-warn" : "badge-neutral"}">${esc(lifecycle.nearestRenewalBadge)}</span>
         </div>
         <div class="kpi-value">${esc(lifecycle.nearestRenewalValue)}</div>
@@ -397,7 +433,7 @@ function renderEndpointTag(svc: ServiceView): string {
   if (!svc.endpoint) return "";
   if (svc.visibility === "public" && isPublicClickableDomain(svc.endpoint)) {
     const domain = svc.endpoint.trim();
-    return `<a class="service-endpoint service-endpoint-link" href="https://${esc(domain)}" target="_blank" rel="noopener noreferrer" title="在新标签页访问 https://${esc(domain)}"><span>${esc(domain)}</span>${telemetryIcon("external", "endpoint-ext-icon")}</a>`;
+    return `<a class="service-endpoint service-endpoint-link" href="https://${esc(domain)}" target="_blank" rel="noopener noreferrer" title="${esc(tr(`在新标签页访问 https://${domain}`, `Open https://${domain} in new tab`))}"><span>${esc(domain)}</span>${telemetryIcon("external", "endpoint-ext-icon")}</a>`;
   }
   return `<span class="service-endpoint">${esc(svc.endpoint)}</span>`;
 }
@@ -429,7 +465,7 @@ function renderHostStripShell(opts: {
     .join(`<span class="telemetry-group-sep" aria-hidden="true"></span>`);
 
   const toggleBtn = opts.toggleId
-    ? `<button type="button" class="btn btn-sm host-toggle-btn" data-toggle-panel="${esc(opts.toggleId)}" aria-expanded="${opts.isExpanded ? "true" : "false"}"><span>${esc(opts.isExpanded ? "收起明细" : (opts.toggleLabel ?? "查看明细"))}</span>${telemetryIcon("chevron", "host-toggle-chevron")}</button>`
+    ? `<button type="button" class="btn btn-sm host-toggle-btn" data-toggle-panel="${esc(opts.toggleId)}" aria-expanded="${opts.isExpanded ? "true" : "false"}"><span>${esc(opts.isExpanded ? tr("收起明细", "Hide Details") : (opts.toggleLabel ?? tr("查看明细", "Details")))}</span>${telemetryIcon("chevron", "host-toggle-chevron")}</button>`
     : "";
 
   return `
@@ -442,7 +478,7 @@ function renderHostStripShell(opts: {
           ${opts.verdict ? `<span class="badge ${verdictBadgeCls}">${esc(opts.verdict)}</span>` : ""}
         </div>
         <div class="host-strip-actions">
-          ${opts.updatedAt ? `<span class="host-updated mono">上报于 ${esc(fmtLocalTime(opts.updatedAt))}</span>` : ""}
+          ${opts.updatedAt ? `<span class="host-updated mono">${esc(tr("上报于", "Reported"))} ${esc(fmtLocalTime(opts.updatedAt))}</span>` : ""}
           ${toggleBtn}
         </div>
       </div>
@@ -463,24 +499,24 @@ function renderHostNetworkDetailGrid(
     const rateVal =
       typeof net.rxMbps === "number" || typeof net.txMbps === "number"
         ? fmtRatePair(net.rxMbps, net.txMbps)
-        : "等待下轮采样差分";
+        : tr("等待下轮采样差分", "Awaiting next delta sample");
     const todayTotal = (net.todayRxGib ?? 0) + (net.todayTxGib ?? 0);
     const monthTotal = (net.monthRxGib ?? 0) + (net.monthTxGib ?? 0);
     const retransText =
       typeof net.tcpRetransPct === "number"
-        ? `${net.tcpRetransPct.toFixed(2)}%${net.tcpRetransPct >= 3 ? "（偏高）" : ""}`
+        ? `${net.tcpRetransPct.toFixed(2)}%${net.tcpRetransPct >= 3 ? tr("（偏高）", " (High)") : ""}`
         : "--";
     const sendQKiB = typeof net.maxSendQBytes === "number" ? Math.round(net.maxSendQBytes / 1024) : 0;
     cards.push(
-      `<div class="mini-item mini-item-net"><span>实时吞吐 (${esc(net.iface)})</span><strong>${esc(rateVal)}</strong></div>`,
-      `<div class="mini-item mini-item-net"><span>今日累计流量</span><strong>${esc(fmtGib(todayTotal))}（↓${esc(fmtGib(net.todayRxGib))} / ↑${esc(fmtGib(net.todayTxGib))}）</strong></div>`,
-      `<div class="mini-item mini-item-net"><span>本月累计流量</span><strong>${esc(fmtGib(monthTotal))}（近 1 小时 ${esc(fmtGib(net.hourTotalGib))}）</strong></div>`,
-      `<div class="mini-item mini-item-net"><span>TCP 链路质量</span><strong class="${typeof net.tcpRetransPct === "number" && net.tcpRetransPct >= 3 ? "text-warn" : ""}">重传率 ${esc(retransText)} · 活跃连接 ${net.tcpEstab ?? "--"}</strong></div>`,
-      `<div class="mini-item mini-item-net"><span>内核发送缓冲队列 (Send-Q)</span><strong class="${(net.maxSendQBytes ?? 0) >= 262144 ? "text-warn" : ""}">峰值 ${sendQKiB} KiB${net.congestedSockets ? ` · ${net.congestedSockets} 条连接拥塞` : " · 无积压"}</strong></div>`,
+      `<div class="mini-item mini-item-net"><span>${esc(tr("实时吞吐", "Live Throughput"))} (${esc(net.iface)})</span><strong>${esc(rateVal)}</strong></div>`,
+      `<div class="mini-item mini-item-net"><span>${esc(tr("今日累计流量", "Today Traffic"))}</span><strong>${esc(fmtGib(todayTotal))} (↓${esc(fmtGib(net.todayRxGib))} / ↑${esc(fmtGib(net.todayTxGib))})</strong></div>`,
+      `<div class="mini-item mini-item-net"><span>${esc(tr("本月累计流量", "Monthly Traffic"))}</span><strong>${esc(fmtGib(monthTotal))} (${esc(tr("近 1 小时", "Last 1h"))} ${esc(fmtGib(net.hourTotalGib))})</strong></div>`,
+      `<div class="mini-item mini-item-net"><span>${esc(tr("TCP 链路质量", "TCP Link Quality"))}</span><strong class="${typeof net.tcpRetransPct === "number" && net.tcpRetransPct >= 3 ? "text-warn" : ""}">${esc(tr(`重传率 ${retransText} · 活跃连接 ${net.tcpEstab ?? "--"}`, `Retrans ${retransText} · Estab ${net.tcpEstab ?? "--"}`))}</strong></div>`,
+      `<div class="mini-item mini-item-net"><span>${esc(tr("内核发送缓冲队列 (Send-Q)", "Kernel Send Buffer (Send-Q)"))}</span><strong class="${(net.maxSendQBytes ?? 0) >= 262144 ? "text-warn" : ""}">${esc(tr(`峰值 ${sendQKiB} KiB`, `Peak ${sendQKiB} KiB`))}${net.congestedSockets ? esc(tr(` · ${net.congestedSockets} 条连接拥塞`, ` · ${net.congestedSockets} congested`)) : esc(tr(" · 无积压", " · Clear"))}</strong></div>`,
     );
     if (typeof net.minBbrBwMbps === "number") {
       cards.push(
-        `<div class="mini-item mini-item-net"><span>TCP BBR 估算带宽下限</span><strong>${esc(fmtMbps(net.minBbrBwMbps))}</strong></div>`,
+        `<div class="mini-item mini-item-net"><span>${esc(tr("TCP BBR 估算带宽下限", "TCP BBR Min Bandwidth"))}</span><strong>${esc(fmtMbps(net.minBbrBwMbps))}</strong></div>`,
       );
     }
   }
@@ -490,10 +526,10 @@ function renderHostNetworkDetailGrid(
       <div class="mini-item mini-item-wide">
         <div style="width:100%">
           <div style="display:flex;justify-content:space-between;gap:8px">
-            <span>腾讯云月度流量包额度 (${esc(trafficPkg.instanceId)})</span>
+            <span>${esc(tr("腾讯云月度流量包额度", "Monthly Traffic Quota"))} (${esc(trafficPkg.instanceId)})</span>
             <strong>${esc(fmtBytes(trafficPkg.usedBytes))} / ${esc(fmtBytes(trafficPkg.totalBytes))} (${trafficPkg.usedPct.toFixed(1)}%)</strong>
           </div>
-          <progress class="quota-progress ${clampedPct >= 80 ? "warn" : ""}" max="100" value="${clampedPct}" aria-label="${esc(trafficPkg.instanceId)} 官方月流量包使用率"></progress>
+          <progress class="quota-progress ${clampedPct >= 80 ? "warn" : ""}" max="100" value="${clampedPct}" aria-label="${esc(trafficPkg.instanceId)} ${esc(tr("官方月流量包使用率", "monthly traffic quota usage"))}"></progress>
         </div>
       </div>
     `);
@@ -501,14 +537,14 @@ function renderHostNetworkDetailGrid(
   const activeAlerts = Object.entries(alerts ?? {});
   const alertsHtml =
     activeAlerts.length > 0
-      ? `<div class="detail-section"><strong class="detail-section-title">宿主机当前活跃告警 (${activeAlerts.length})</strong><div class="mini-grid">${activeAlerts
-          .map(([k, v]) => `<div class="mini-item"><span>${esc(k)}</span><strong class="text-warn">${esc(v)}</strong></div>`)
+      ? `<div class="detail-section"><strong class="detail-section-title">${esc(tr(`宿主机当前活跃告警 (${activeAlerts.length})`, `Active Host Alerts (${activeAlerts.length})`))}</strong><div class="mini-grid">${activeAlerts
+          .map(([k, v]) => `<div class="mini-item"><span>${esc(k)}</span><strong class="text-warn">${esc(localizeDynamicText(v))}</strong></div>`)
           .join("")}</div></div>`
       : "";
   if (cards.length === 0 && !alertsHtml) return "";
   return `
     <div class="detail-section">
-      <strong class="detail-section-title">网络吞吐与链路质量</strong>
+      <strong class="detail-section-title">${esc(tr("网络吞吐与链路质量", "Network Throughput & Link Quality"))}</strong>
       <div class="mini-grid">${cards.join("")}</div>
       ${alertsHtml}
     </div>
@@ -524,43 +560,46 @@ function buildHostNetworkPills(
   if (typeof net.rxMbps === "number" || typeof net.txMbps === "number") {
     pills.push({
       icon: "network",
-      label: "实时吞吐",
+      label: tr("实时吞吐", "Throughput"),
       value: fmtRatePair(net.rxMbps, net.txMbps),
-      title: `网卡 ${net.iface} 实时下行 / 上行吞吐速率`,
+      title: tr(`网卡 ${net.iface} 实时下行 / 上行吞吐速率`, `Interface ${net.iface} live RX / TX throughput`),
     });
   }
   const monthTotal = (net.monthRxGib ?? 0) + (net.monthTxGib ?? 0);
   if (trafficPkg) {
     pills.push({
       icon: "traffic",
-      label: "月流量包",
+      label: tr("月流量包", "Traffic Cap"),
       value: `${fmtBytes(trafficPkg.usedBytes)} / ${fmtBytes(trafficPkg.totalBytes)}`,
       tone: trafficPkg.usedPct >= 80 ? "warn" : "neutral",
     });
   } else if (monthTotal > 0 || typeof net.todayRxGib === "number") {
     pills.push({
       icon: "traffic",
-      label: "本月流量",
+      label: tr("本月流量", "Month Traffic"),
       value: fmtGib(monthTotal),
-      title: `今日已传输 ${fmtGib((net.todayRxGib ?? 0) + (net.todayTxGib ?? 0))}`,
+      title: tr(
+        `今日已传输 ${fmtGib((net.todayRxGib ?? 0) + (net.todayTxGib ?? 0))}`,
+        `Transferred today: ${fmtGib((net.todayRxGib ?? 0) + (net.todayTxGib ?? 0))}`,
+      ),
     });
   }
   if (typeof net.tcpRetransPct === "number") {
     pills.push({
       icon: "shield",
-      label: "TCP 重传",
+      label: tr("TCP 重传", "TCP Retrans"),
       value: `${net.tcpRetransPct.toFixed(2)}%`,
       tone: net.tcpRetransPct >= 3 ? "warn" : "ok",
-      title: "TCP 报文重传率（达 3.0% 触发链路预警）",
+      title: tr("TCP 报文重传率（达 3.0% 触发链路预警）", "TCP segment retransmission rate (warn >= 3.0%)"),
     });
   }
   if (typeof net.maxSendQBytes === "number" && (net.maxSendQBytes >= 262_144 || (net.congestedSockets ?? 0) > 0)) {
     pills.push({
       icon: "queue",
-      label: "发送积压",
+      label: tr("发送积压", "Send-Q"),
       value: `${Math.round(net.maxSendQBytes / 1024)} KiB`,
       tone: "warn",
-      title: "内核 TCP Send-Q 发送队列积压偏高",
+      title: tr("内核 TCP Send-Q 发送队列积压偏高", "Elevated kernel TCP Send-Q backlog"),
     });
   }
   return pills;
@@ -568,7 +607,7 @@ function buildHostNetworkPills(
 
 function renderHostContainerMiniGrid(containers: HostTelemetryPayload["containers"]): string {
   const entries = Object.entries(containers ?? {});
-  if (entries.length === 0) return `<span>暂无容器上报明细</span>`;
+  if (entries.length === 0) return `<span>${esc(tr("暂无容器上报明细", "No container metrics reported"))}</span>`;
   return entries
     .map(([k, v]) => {
       const dotCls = !v.running ? "status-outage" : v.health === "unhealthy" ? "status-degraded" : "status-operational";
@@ -589,6 +628,8 @@ function renderConfiguredHostStrip(
   data: StatusResponse,
   expandedPanels: Set<string>,
 ): string {
+  const hostTitle = pickLocale(spec.title, spec.titleEn);
+  const hostToggleLabel = pickLocale(spec.toggleLabel, spec.toggleLabelEn);
   const hosts = data.hosts ?? {};
   let snap = hosts[spec.id];
   if (!snap && spec.legacyAliases) {
@@ -602,11 +643,11 @@ function renderConfiguredHostStrip(
   if (!snap) {
     return renderHostStripShell({
       icon: "server",
-      title: spec.title,
+      title: hostTitle,
       specTag: spec.specTag,
-      verdict: "待上报",
+      verdict: tr("待上报", "Awaiting Push"),
       verdictTone: "neutral",
-      groups: [[{ icon: "network", label: "遥测状态", value: "等待首次主机推送" }]],
+      groups: [[{ icon: "network", label: tr("遥测状态", "Telemetry"), value: tr("等待首次主机推送", "Awaiting initial host push") }]],
     });
   }
 
@@ -622,38 +663,47 @@ function renderConfiguredHostStrip(
   const computeGroup: TelemetryPillSpec[] = [
     {
       icon: "memory",
-      label: "可用内存",
-      value: `${h.memAvailableMib?.toFixed(0) ?? "--"} MiB${hasSwap ? " · 含交换区" : ""}`,
+      label: tr("可用内存", "Avail Mem"),
+      value: `${h.memAvailableMib?.toFixed(0) ?? "--"} MiB${hasSwap ? tr(" · 含交换区", " · Swap") : ""}`,
       tone:
         (h.memAvailableMib ?? 99999) < spec.thresholds.memWarnMib || (h.diskSwapUsedMib ?? 0) > swapWarnMib
           ? "warn"
           : "neutral",
       title: spec.showSwapAndCertDetails
-        ? `ZRAM 压缩内存 ${h.zramUsedMib?.toFixed(0) ?? "0"} MiB · 磁盘交换区 ${h.diskSwapUsedMib?.toFixed(0) ?? "0"} MiB`
+        ? tr(
+            `ZRAM 压缩内存 ${h.zramUsedMib?.toFixed(0) ?? "0"} MiB · 磁盘交换区 ${h.diskSwapUsedMib?.toFixed(0) ?? "0"} MiB`,
+            `ZRAM ${h.zramUsedMib?.toFixed(0) ?? "0"} MiB · Disk Swap ${h.diskSwapUsedMib?.toFixed(0) ?? "0"} MiB`,
+          )
         : h.memTotalMib
-          ? `总物理内存 ${h.memTotalMib.toFixed(0)} MiB（低于 ${spec.thresholds.memWarnMib} MiB 预警）`
+          ? tr(
+              `总物理内存 ${h.memTotalMib.toFixed(0)} MiB（低于 ${spec.thresholds.memWarnMib} MiB 预警）`,
+              `Total RAM ${h.memTotalMib.toFixed(0)} MiB (warn < ${spec.thresholds.memWarnMib} MiB)`,
+            )
           : undefined,
     },
     {
       icon: "disk",
-      label: "可用磁盘",
+      label: tr("可用磁盘", "Disk Free"),
       value: `${h.diskFreeGib?.toFixed(1) ?? "--"} GiB`,
       tone: (h.diskFreeGib ?? 999) < spec.thresholds.diskWarnGib ? "warn" : "neutral",
     },
     {
       icon: "cpu",
-      label: "15m 负载",
+      label: tr("15m 负载", "15m Load"),
       value: h.load15?.toFixed(2) ?? "--",
       tone: (h.load15 ?? 0) >= spec.thresholds.load15Warn ? "warn" : "neutral",
-      title: `15 分钟系统平均负载（预警阈值 ${spec.thresholds.load15Warn.toFixed(2)}）`,
+      title: tr(
+        `15 分钟系统平均负载（预警阈值 ${spec.thresholds.load15Warn.toFixed(2)}）`,
+        `15-minute load average (warn >= ${spec.thresholds.load15Warn.toFixed(2)})`,
+      ),
     },
   ];
   const networkGroup = buildHostNetworkPills(snap.network, pkg);
   if (spec.showSwapAndCertDetails && snap.gatewayProbe) {
     networkGroup.push({
       icon: "cert",
-      label: "TLS 证书余期",
-      value: `${snap.gatewayProbe.certDaysLeft} 天`,
+      label: tr("TLS 证书余期", "TLS Expiry"),
+      value: tr(`${snap.gatewayProbe.certDaysLeft} 天`, `${snap.gatewayProbe.certDaysLeft}d`),
       tone: snap.gatewayProbe.certDaysLeft <= 14 ? "warn" : "ok",
     });
   }
@@ -663,12 +713,12 @@ function renderConfiguredHostStrip(
     const memSectionHtml = spec.showSwapAndCertDetails
       ? `
         <div class="detail-section">
-          <strong class="detail-section-title">物理内存、交换区与证书余期</strong>
+          <strong class="detail-section-title">${esc(tr("物理内存、交换区与证书余期", "Memory, Swap & TLS Validity"))}</strong>
           <div class="mini-grid">
-            <div class="mini-item mini-item-net"><span>物理可用内存</span><strong>${h.memAvailableMib?.toFixed(0) ?? "--"} / ${h.memTotalMib?.toFixed(0) ?? "--"} MiB</strong></div>
-            <div class="mini-item mini-item-net"><span>ZRAM 压缩已用</span><strong>${h.zramUsedMib?.toFixed(0) ?? "0"} MiB</strong></div>
-            <div class="mini-item mini-item-net"><span>磁盘交换区 (DiskSwap)</span><strong class="${(h.diskSwapUsedMib ?? 0) > swapWarnMib ? "text-warn" : ""}">${h.diskSwapUsedMib?.toFixed(0) ?? "0"} MiB</strong></div>
-            ${snap.gatewayProbe ? `<div class="mini-item mini-item-net"><span>网关 TLS 证书剩余有效期</span><strong class="${snap.gatewayProbe.certDaysLeft <= 14 ? "text-warn" : ""}">${snap.gatewayProbe.certDaysLeft} 天</strong></div>` : ""}
+            <div class="mini-item mini-item-net"><span>${esc(tr("物理可用内存", "Available Physical RAM"))}</span><strong>${h.memAvailableMib?.toFixed(0) ?? "--"} / ${h.memTotalMib?.toFixed(0) ?? "--"} MiB</strong></div>
+            <div class="mini-item mini-item-net"><span>${esc(tr("ZRAM 压缩已用", "ZRAM Used"))}</span><strong>${h.zramUsedMib?.toFixed(0) ?? "0"} MiB</strong></div>
+            <div class="mini-item mini-item-net"><span>${esc(tr("磁盘交换区 (DiskSwap)", "Disk Swap"))}</span><strong class="${(h.diskSwapUsedMib ?? 0) > swapWarnMib ? "text-warn" : ""}">${h.diskSwapUsedMib?.toFixed(0) ?? "0"} MiB</strong></div>
+            ${snap.gatewayProbe ? `<div class="mini-item mini-item-net"><span>${esc(tr("网关 TLS 证书剩余有效期", "Gateway TLS Certificate Remaining"))}</span><strong class="${snap.gatewayProbe.certDaysLeft <= 14 ? "text-warn" : ""}">${esc(tr(`${snap.gatewayProbe.certDaysLeft} 天`, `${snap.gatewayProbe.certDaysLeft} days`))}</strong></div>` : ""}
           </div>
         </div>
       `
@@ -679,29 +729,29 @@ function renderConfiguredHostStrip(
           .sort((a, b) => b[1].bytesServed - a[1].bytesServed)
           .map(([p, s]) => {
             const hitPct = s.requestsTotal > 0 ? ((s.cacheHits / s.requestsTotal) * 100).toFixed(1) : "0.0";
-            return `<div class="mini-item"><span>${esc(p)}</span><span class="tabular">${s.cachedFiles} 文件 · 命中 ${hitPct}% · 已分发 ${fmtBytes(s.bytesServed)}</span></div>`;
+            return `<div class="mini-item"><span>${esc(p)}</span><span class="tabular">${esc(tr(`${s.cachedFiles} 文件 · 命中 ${hitPct}% · 已分发 ${fmtBytes(s.bytesServed)}`, `${s.cachedFiles} files · Hit ${hitPct}% · Served ${fmtBytes(s.bytesServed)}`))}</span></div>`;
           })
           .join("")
       : "";
     detailHtml = `
       <div class="host-details-panel">
-        <div><strong class="detail-section-title">${esc(spec.title)} (${esc(spec.specTag)}) 容器运行状态</strong><div class="mini-grid">${renderHostContainerMiniGrid(snap.containers)}</div></div>
+        <div><strong class="detail-section-title">${esc(hostTitle)} (${esc(spec.specTag)}) ${esc(tr("容器运行状态", "Container Health"))}</strong><div class="mini-grid">${renderHostContainerMiniGrid(snap.containers)}</div></div>
         ${memSectionHtml}
         ${renderHostNetworkDetailGrid(snap.network, pkg, snap.alerts)}
-        ${dlRows ? `<div class="detail-section"><strong class="detail-section-title">下载分发边缘缓存明细（缓存总计 ${fmtBytes(dl!.cacheBytes)} / ${dl!.cachedFiles} 个文件）</strong><div class="mini-grid">${dlRows}</div></div>` : ""}
+        ${dlRows ? `<div class="detail-section"><strong class="detail-section-title">${esc(tr(`下载分发边缘缓存明细（缓存总计 ${fmtBytes(dl!.cacheBytes)} / ${dl!.cachedFiles} 个文件）`, `OPL Mirror Edge Cache (${fmtBytes(dl!.cacheBytes)} / ${dl!.cachedFiles} files)`))}</strong><div class="mini-grid">${dlRows}</div></div>` : ""}
       </div>
     `;
   }
 
   return renderHostStripShell({
     icon: "server",
-    title: spec.title,
+    title: hostTitle,
     specTag: spec.specTag,
-    verdict: isAlert ? "指标预警" : "运行健康",
+    verdict: isAlert ? tr("指标预警", "Warning") : tr("运行健康", "Healthy"),
     verdictTone: isAlert ? "warn" : "ok",
     updatedAt: snap.collectedAt,
     toggleId: toggleKey,
-    toggleLabel: spec.toggleLabel,
+    toggleLabel: hostToggleLabel,
     isExpanded,
     groups: [computeGroup, networkGroup],
     detailHtml,
@@ -725,26 +775,41 @@ function renderHostStrip(regionId: string, data: StatusResponse, expandedPanels:
       parts.push(
         renderHostStripShell({
           icon: "cloud",
-          title: gcpStrip.title,
+          title: pickLocale(gcpStrip.title, gcpStrip.titleEn),
           specTag: gcpStrip.defaultSpecTag,
-          verdict: runnerUnconfigured ? "部分待配" : "运行健康",
+          verdict: runnerUnconfigured ? tr("部分待配", "Partial") : tr("运行健康", "Healthy"),
           verdictTone: runnerUnconfigured ? "neutral" : "ok",
           groups: [
             [
-              { icon: "cloud", label: gcpStrip.engineLabel, value: gcpStrip.engineValue, tone: "ok" },
+              {
+                icon: "cloud",
+                label: pickLocale(gcpStrip.engineLabel, gcpStrip.engineLabelEn),
+                value: pickLocale(gcpStrip.engineValue, gcpStrip.engineValueEn),
+                tone: "ok",
+              },
               {
                 icon: "backup",
-                label: gcpStrip.backupLabel,
-                value: `${backupTotalMib} MiB（${gcpHost?.host?.load15 ?? 0} 份快照）`,
+                label: pickLocale(gcpStrip.backupLabel, gcpStrip.backupLabelEn),
+                value: tr(
+                  `${backupTotalMib} MiB（${gcpHost?.host?.load15 ?? 0} 份快照）`,
+                  `${backupTotalMib} MiB (${gcpHost?.host?.load15 ?? 0} archives)`,
+                ),
                 tone: "ok",
               },
             ],
             [
-              { icon: "cpu", label: gcpStrip.spotLabel, value: `${gcpHost?.host?.load1 ?? 0} 台运行中`, tone: "neutral" },
+              {
+                icon: "cpu",
+                label: pickLocale(gcpStrip.spotLabel, gcpStrip.spotLabelEn),
+                value: tr(`${gcpHost?.host?.load1 ?? 0} 台运行中`, `${gcpHost?.host?.load1 ?? 0} active`),
+                tone: "neutral",
+              },
               {
                 icon: "runner",
-                label: gcpStrip.runnerLabel,
-                value: runnerUnconfigured ? "待配置只读令牌" : `${runnerOnline}/${runnerTotal} 在线`,
+                label: pickLocale(gcpStrip.runnerLabel, gcpStrip.runnerLabelEn),
+                value: runnerUnconfigured
+                  ? tr("待配置只读令牌", "Token unconfigured")
+                  : tr(`${runnerOnline}/${runnerTotal} 在线`, `${runnerOnline}/${runnerTotal} online`),
                 tone: runnerUnconfigured ? "neutral" : runnerOnline === runnerTotal && runnerTotal > 0 ? "ok" : "warn",
               },
             ],
@@ -758,10 +823,11 @@ function renderHostStrip(regionId: string, data: StatusResponse, expandedPanels:
 }
 
 function renderBarsHtml(svc: ServiceView, windowDays: number): string {
+  const displayName = pickLocale(svc.name, svc.nameEn);
   const barsHtml = svc.bars
     .map(
       (b, idx) =>
-        `<button type="button" class="bar-cell" data-svc="${esc(svc.id)}" data-day-idx="${idx}" data-state="${b.state}" aria-label="${esc(svc.name)} ${b.dayUtc} (UTC) ${stateLabel(b.state, svc.optional, svc.kind)}"></button>`,
+        `<button type="button" class="bar-cell" data-svc="${esc(svc.id)}" data-day-idx="${idx}" data-state="${b.state}" aria-label="${esc(displayName)} ${b.dayUtc} (UTC) ${stateLabel(b.state, svc.optional, svc.kind)}"></button>`,
     )
     .join("");
   return `
@@ -797,23 +863,25 @@ function renderServiceStatsHtml(svc: ServiceView, windowDays: number): string {
 }
 
 function renderServiceRow(svc: ServiceView, windowDays: number, compact = false): string {
+  const displayName = pickLocale(svc.name, svc.nameEn);
+  const displayDesc = pickLocale(svc.description, svc.descriptionEn);
   let extraLine = "";
   if (svc.kind === "gcp_cloudrun") {
     if (typeof svc.detail?.sizeBytes === "number" && svc.detail?.updatedAt) {
-      extraLine = `<span>运行引擎：${esc(String(svc.detail.runtime ?? "gcp-cloud-run"))} · GCS 原子快照：${fmtLocalTime(String(svc.detail.updatedAt))}（${svc.detail.ageMinutes ?? "--"} 分钟前 · ${fmtBytes(Number(svc.detail.sizeBytes))}）</span><span>边缘容灾：Cloudflare Workers + D1 自动热备</span>`;
+      extraLine = `<span>${esc(tr(`运行引擎：${String(svc.detail.runtime ?? "gcp-cloud-run")} · GCS 原子快照：${fmtLocalTime(String(svc.detail.updatedAt))}（${svc.detail.ageMinutes ?? "--"} 分钟前 · ${fmtBytes(Number(svc.detail.sizeBytes))}）`, `Runtime: ${String(svc.detail.runtime ?? "gcp-cloud-run")} · Atomic GCS Snapshot: ${fmtLocalTime(String(svc.detail.updatedAt))} (${svc.detail.ageMinutes ?? "--"}m ago · ${fmtBytes(Number(svc.detail.sizeBytes))})`))}</span><span>${esc(tr("边缘容灾：Cloudflare Workers + D1 自动热备", "Failover: Cloudflare Workers + D1 Hot Standby"))}</span>`;
     } else if (svc.detail?.error) {
-      extraLine = `<span class="text-warn">探测异常：${esc(String(svc.detail.error))}</span><span>边缘容灾：Cloudflare Workers + D1 自动热备</span>`;
+      extraLine = `<span class="text-warn">${esc(tr("探测异常：", "Probe error: "))}${esc(localizeDynamicText(String(svc.detail.error)))}</span><span>${esc(tr("边缘容灾：Cloudflare Workers + D1 自动热备", "Failover: Cloudflare Workers + D1 Hot Standby"))}</span>`;
     } else {
-      extraLine = `<span>边缘容灾：Cloudflare Workers + D1 自动热备</span>`;
+      extraLine = `<span>${esc(tr("边缘容灾：Cloudflare Workers + D1 自动热备", "Failover: Cloudflare Workers + D1 Hot Standby"))}</span>`;
     }
   } else if (svc.kind === "gcp_backup" && typeof svc.detail?.ageHours === "number") {
-    extraLine = `<span>最新加密冷备：${fmtLocalTime(String(svc.detail.latestUpdatedAt ?? ""))}（距今 ${svc.detail.ageHours} 小时 · ${fmtBytes(Number(svc.detail.latestBytes ?? 0))}）</span><span>总留存 ${Number(svc.detail.objectCount ?? 0)} 份 / ${fmtBytes(Number(svc.detail.prefixBytes ?? 0))}</span>`;
+    extraLine = `<span>${esc(tr(`最新加密冷备：${fmtLocalTime(String(svc.detail.latestUpdatedAt ?? ""))}（距今 ${svc.detail.ageHours} 小时 · ${fmtBytes(Number(svc.detail.latestBytes ?? 0))}）`, `Latest Backup: ${fmtLocalTime(String(svc.detail.latestUpdatedAt ?? ""))} (${svc.detail.ageHours}h ago · ${fmtBytes(Number(svc.detail.latestBytes ?? 0))})`))}</span><span>${esc(tr(`总留存 ${Number(svc.detail.objectCount ?? 0)} 份 / ${fmtBytes(Number(svc.detail.prefixBytes ?? 0))}`, `Retained: ${Number(svc.detail.objectCount ?? 0)} objects / ${fmtBytes(Number(svc.detail.prefixBytes ?? 0))}`))}</span>`;
   } else if (svc.detail?.dnsDrift === true) {
-    extraLine = `<span class="text-warn">⚠ DNS A 记录漂移：${esc(String(svc.detail.dnsDriftSummary ?? "解析结果偏离预期源站"))}</span><span>请核对 Cloudflare DNS 解析或反向代理变更</span>`;
+    extraLine = `<span class="text-warn">⚠ ${esc(tr("DNS A 记录漂移：", "DNS A Record Drift: "))}${esc(localizeDynamicText(String(svc.detail.dnsDriftSummary ?? tr("解析结果偏离预期源站", "Resolved IPs differ from expected origin"))))}</span><span>${esc(tr("请核对 Cloudflare DNS 解析或反向代理变更", "Verify DNS records or reverse-proxy routing"))}</span>`;
   } else if (svc.detail?.latencyDegraded === true) {
-    extraLine = `<span class="text-warn">⚠ 探测耗时 ${svc.latencyMs} ms 超过基线阈值 (${svc.detail.latencyThresholdMs ?? 1500} ms)</span><span>请排查网关拥塞或跨境链路重传</span>`;
+    extraLine = `<span class="text-warn">⚠ ${esc(tr(`探测耗时 ${svc.latencyMs} ms 超过基线阈值 (${svc.detail.latencyThresholdMs ?? 1500} ms)`, `Probe latency ${svc.latencyMs} ms exceeded threshold (${svc.detail.latencyThresholdMs ?? 1500} ms)`))}</span><span>${esc(tr("请排查网关拥塞或跨境链路重传", "Inspect gateway load or cross-region packet retransmission"))}</span>`;
   } else if (svc.visibility === "private" && svc.checkedAt && !compact) {
-    extraLine = `<span>私有探针最近校验：${fmtLocalTime(svc.checkedAt)}</span>`;
+    extraLine = `<span>${esc(tr("私有探针最近校验：", "Last private check: "))}${fmtLocalTime(svc.checkedAt)}</span>`;
   }
 
   return `
@@ -822,11 +890,11 @@ function renderServiceRow(svc: ServiceView, windowDays: number, compact = false)
         <div class="service-heading">
           <div class="service-name-group">
             <span class="status-dot status-${svc.state}"></span>
-            <span class="service-name">${esc(svc.name)}</span>
+            <span class="service-name">${esc(displayName)}</span>
             ${renderEndpointTag(svc)}
-            ${svc.visibility === "private" ? `<span class="badge badge-neutral">内部探针</span>` : ""}
+            ${svc.visibility === "private" ? `<span class="badge badge-neutral">${esc(tr("内部探针", "Internal"))}</span>` : ""}
           </div>
-          ${svc.description ? `<p class="service-desc">${esc(svc.description)}</p>` : ""}
+          ${displayDesc ? `<p class="service-desc">${esc(displayDesc)}</p>` : ""}
         </div>
         ${renderServiceStatsHtml(svc, windowDays)}
       </div>
@@ -851,6 +919,8 @@ function renderPackedRelayGrid(
 
   const tiles = svcs
     .map((svc) => {
+      const displayName = pickLocale(svc.name, svc.nameEn);
+      const displayDesc = pickLocale(svc.description, svc.descriptionEn);
       const uptimeText = svc.uptimePct !== null ? `${svc.uptimePct.toFixed(2)}%` : "--";
       const latencyText = svc.latencyMs > 0 ? `${svc.latencyMs} ms` : "--";
       const singleOpen = expandedPanels.has(`svc:${svc.id}`) || svc.state === "outage" || svc.state === "degraded";
@@ -860,18 +930,18 @@ function renderPackedRelayGrid(
           <div class="pack-tile-head-row">
             <span class="pack-tile-title">
               <span class="status-dot status-${svc.state}"></span>
-              <strong>${esc(svc.name)}</strong>
-              ${svc.visibility === "private" ? `<span class="badge badge-neutral">内部</span>` : ""}
+              <strong>${esc(displayName)}</strong>
+              ${svc.visibility === "private" ? `<span class="badge badge-neutral">${esc(tr("内部", "Internal"))}</span>` : ""}
             </span>
             <span class="pack-tile-meta tabular">
-              ${svc.latencyMs > 0 ? `<span title="最近探测响应耗时">${esc(latencyText)}</span><span aria-hidden="true">·</span>` : ""}
-              <strong title="近 ${windowDays} 天可用率">${esc(uptimeText)}</strong>
+              ${svc.latencyMs > 0 ? `<span title="${esc(tr("最近探测响应耗时", "Latest probe latency"))}">${esc(latencyText)}</span><span aria-hidden="true">·</span>` : ""}
+              <strong title="${esc(tr(`近 ${windowDays} 天可用率`, `${windowDays}-day uptime`))}">${esc(uptimeText)}</strong>
             </span>
           </div>
-          ${svc.description ? `<p class="pack-tile-desc">${esc(svc.description)}</p>` : ""}
+          ${displayDesc ? `<p class="pack-tile-desc">${esc(displayDesc)}</p>` : ""}
           <div class="pack-tile-sub">
             ${renderEndpointTag(svc)}
-            <button type="button" class="pack-trend-toggle" data-toggle-panel="svc:${esc(svc.id)}" aria-expanded="${showBars ? "true" : "false"}">${showBars ? "收起趋势" : `${windowDays}天趋势`}</button>
+            <button type="button" class="pack-trend-toggle" data-toggle-panel="svc:${esc(svc.id)}" aria-expanded="${showBars ? "true" : "false"}">${esc(showBars ? tr("收起趋势", "Hide Trend") : tr(`${windowDays}天趋势`, `${windowDays}d Trend`))}</button>
           </div>
           ${showBars ? `<div class="pack-tile-bars">${renderBarsHtml(svc, windowDays)}</div>` : ""}
         </div>
@@ -879,14 +949,22 @@ function renderPackedRelayGrid(
     })
     .join("");
 
+  const adminTitle = sec ? pickLocale(sec.adminTitle, sec.adminTitleEn) : "";
+  const adminBadge = sec ? pickLocale(sec.adminBadge, sec.adminBadgeEn) : "";
+  const publicTitle = sec ? pickLocale(sec.publicTitle, sec.publicTitleEn) : "";
+
   return `
     <div class="subpack-section">
       <div class="subpack-header">
         <div class="subpack-title">
-          ${authenticated ? `${sec?.adminBadge ? `<span class="badge badge-neutral">${esc(sec.adminBadge)}</span>` : ""}<strong>${esc(sec?.adminTitle ?? "远程协作与组网转发套件")}</strong>` : `<strong>${esc(sec?.publicTitle ?? "远程协作与网络服务")}</strong>`}
-          <span class="badge ${onlineCount === svcs.length ? "badge-ok" : "badge-warn"}">${onlineCount}/${svcs.length} 在线</span>
+          ${
+            authenticated
+              ? `${adminBadge ? `<span class="badge badge-neutral">${esc(adminBadge)}</span>` : ""}<strong>${esc(adminTitle || tr("远程协作与组网转发套件", "Remote Collaboration & Relay Pack"))}</strong>`
+              : `<strong>${esc(publicTitle || tr("远程协作与网络服务", "Remote Collaboration & Network Services"))}</strong>`
+          }
+          <span class="badge ${onlineCount === svcs.length ? "badge-ok" : "badge-warn"}">${onlineCount}/${svcs.length} ${esc(tr("在线", "Online"))}</span>
         </div>
-        <button type="button" class="btn btn-sm" data-toggle-panel="${esc(packKey)}">${isExpandedAll ? `收起全部 ${windowDays} 天趋势` : `展开全部 ${windowDays} 天趋势`}</button>
+        <button type="button" class="btn btn-sm" data-toggle-panel="${esc(packKey)}">${esc(isExpandedAll ? tr(`收起全部 ${windowDays} 天趋势`, `Hide All ${windowDays}d Trends`) : tr(`展开全部 ${windowDays} 天趋势`, `Show All ${windowDays}d Trends`))}</button>
       </div>
       <div class="pack-grid">${tiles}</div>
     </div>
@@ -901,7 +979,12 @@ function renderTaiwanBackupPack(svcs: ServiceView[], windowDays: number, expande
 
   const cards = svcs
     .map((svc) => {
-      const age = typeof svc.detail?.ageHours === "number" ? `${svc.detail.ageHours} 小时前` : "待采集";
+      const displayName = pickLocale(svc.name, svc.nameEn);
+      const displayDesc = pickLocale(svc.description, svc.descriptionEn);
+      const age =
+        typeof svc.detail?.ageHours === "number"
+          ? tr(`${svc.detail.ageHours} 小时前`, `${svc.detail.ageHours}h ago`)
+          : tr("待采集", "Pending");
       const latestSize = Number(svc.detail?.latestBytes ?? 0);
       const count = Number(svc.detail?.objectCount ?? 0);
       const prefixBytes = Number(svc.detail?.prefixBytes ?? 0);
@@ -910,15 +993,15 @@ function renderTaiwanBackupPack(svcs: ServiceView[], windowDays: number, expande
           <div class="pack-tile-head-row">
             <span class="pack-tile-title">
               <span class="status-dot status-${svc.state}"></span>
-              <strong>${esc(svc.name)}</strong>
-              <span class="badge badge-neutral">内部探针</span>
+              <strong>${esc(displayName)}</strong>
+              <span class="badge badge-neutral">${esc(tr("内部探针", "Internal"))}</span>
             </span>
             <span class="badge ${badgeClassForState(svc.state)}">${stateLabel(svc.state)}</span>
           </div>
-          ${svc.description ? `<p class="pack-tile-desc">${esc(svc.description)}</p>` : ""}
+          ${displayDesc ? `<p class="pack-tile-desc">${esc(displayDesc)}</p>` : ""}
           <div class="backup-meta-line">
-            <span>最新快照：<strong>${esc(age)}</strong>（${fmtBytes(latestSize)}）</span>
-            <span>保留桶容量：${count} 份 / ${fmtBytes(prefixBytes)}</span>
+            <span>${esc(tr("最新快照：", "Latest: "))}<strong>${esc(age)}</strong> (${fmtBytes(latestSize)})</span>
+            <span>${esc(tr(`保留桶容量：${count} 份 / ${fmtBytes(prefixBytes)}`, `Retained: ${count} archives / ${fmtBytes(prefixBytes)}`))}</span>
           </div>
           ${isExpanded ? `<div class="pack-tile-bars">${renderBarsHtml(svc, windowDays)}</div>` : ""}
         </div>
@@ -926,15 +1009,18 @@ function renderTaiwanBackupPack(svcs: ServiceView[], windowDays: number, expande
     })
     .join("");
 
+  const adminBadge = sec ? pickLocale(sec.adminBadge, sec.adminBadgeEn) : "";
+  const adminTitle = sec ? pickLocale(sec.adminTitle, sec.adminTitleEn) : "";
+
   return `
     <div class="subpack-section">
       <div class="subpack-header">
         <div class="subpack-title">
-          ${sec?.adminBadge ? `<span class="badge badge-neutral">${esc(sec.adminBadge)}</span>` : ""}
-          <strong>${esc(sec?.adminTitle ?? "异地加密冷备")}</strong>
-          <span class="badge ${okCount === svcs.length ? "badge-ok" : "badge-warn"}">${okCount}/${svcs.length} 正常</span>
+          ${adminBadge ? `<span class="badge badge-neutral">${esc(adminBadge)}</span>` : ""}
+          <strong>${esc(adminTitle || tr("异地加密冷备", "Encrypted Offsite Backups"))}</strong>
+          <span class="badge ${okCount === svcs.length ? "badge-ok" : "badge-warn"}">${okCount}/${svcs.length} ${esc(tr("正常", "OK"))}</span>
         </div>
-        <button type="button" class="btn btn-sm" data-toggle-panel="${esc(packKey)}">${isExpanded ? `收起 ${windowDays} 天趋势` : `展开 ${windowDays} 天趋势`}</button>
+        <button type="button" class="btn btn-sm" data-toggle-panel="${esc(packKey)}">${esc(isExpanded ? tr(`收起 ${windowDays} 天趋势`, `Hide ${windowDays}d Trends`) : tr(`展开 ${windowDays} 天趋势`, `Show ${windowDays}d Trends`))}</button>
       </div>
       <div class="pack-grid-2">${cards}</div>
     </div>
@@ -947,26 +1033,28 @@ function renderCiRunnersPack(svcs: ServiceView[], windowDays: number, expandedPa
   const isExpanded = expandedPanels.has(packKey);
   const cards = svcs
     .map((svc) => {
+      const displayName = pickLocale(svc.name, svc.nameEn);
+      const displayDesc = pickLocale(svc.description, svc.descriptionEn);
       const uptimeText = svc.uptimePct !== null ? `${svc.uptimePct.toFixed(2)}%` : "--";
       const runnerBadge = svc.kind === "github_runner"
-        ? `<span class="badge badge-neutral">常驻 VPC</span>`
+        ? `<span class="badge badge-neutral">${esc(tr("常驻 VPC", "Resident VPC"))}</span>`
         : svc.optional
-          ? `<span class="badge badge-neutral">可选</span>`
+          ? `<span class="badge badge-neutral">${esc(tr("可选", "Optional"))}</span>`
           : "";
       const runnerMeta = svc.kind === "github_runner" && svc.state === "unknown"
-        ? "常驻运行 · 待配置只读令牌"
-        : `${windowDays}天可用率 ${uptimeText}`;
+        ? tr("常驻运行 · 待配置只读令牌", "Resident · Read-only token unconfigured")
+        : tr(`${windowDays}天可用率 ${uptimeText}`, `${windowDays}d Uptime ${uptimeText}`);
       return `
         <div class="pack-tile pack-tile-${svc.state}">
           <div class="pack-tile-head-row">
             <span class="pack-tile-title">
               <span class="status-dot status-${svc.state}"></span>
-              <strong>${esc(svc.name)}</strong>
+              <strong>${esc(displayName)}</strong>
               ${runnerBadge}
             </span>
             <span class="badge ${badgeClassForState(svc.state)}">${stateLabel(svc.state, svc.optional, svc.kind)}</span>
           </div>
-          ${svc.description ? `<p class="pack-tile-desc">${esc(svc.description)}</p>` : ""}
+          ${displayDesc ? `<p class="pack-tile-desc">${esc(displayDesc)}</p>` : ""}
           <div class="pack-tile-sub">
             <span class="service-endpoint">${esc(svc.endpoint ?? "")}</span>
             <span class="mono">${esc(runnerMeta)}</span>
@@ -977,14 +1065,17 @@ function renderCiRunnersPack(svcs: ServiceView[], windowDays: number, expandedPa
     })
     .join("");
 
+  const adminBadge = sec ? pickLocale(sec.adminBadge, sec.adminBadgeEn) : "";
+  const adminTitle = sec ? pickLocale(sec.adminTitle, sec.adminTitleEn) : "";
+
   return `
     <div class="subpack-section">
       <div class="subpack-header">
         <div class="subpack-title">
-          ${sec?.adminBadge ? `<span class="badge badge-neutral">${esc(sec.adminBadge)}</span>` : ""}
-          <strong>${esc(sec?.adminTitle ?? "CI 与生产发布执行器")}</strong>
+          ${adminBadge ? `<span class="badge badge-neutral">${esc(adminBadge)}</span>` : ""}
+          <strong>${esc(adminTitle || tr("CI 与生产发布执行器", "CI & Production Runners"))}</strong>
         </div>
-        <button type="button" class="btn btn-sm" data-toggle-panel="${esc(packKey)}">${isExpanded ? `收起 ${windowDays} 天趋势` : `展开 ${windowDays} 天趋势`}</button>
+        <button type="button" class="btn btn-sm" data-toggle-panel="${esc(packKey)}">${esc(isExpanded ? tr(`收起 ${windowDays} 天趋势`, `Hide ${windowDays}d Trends`) : tr(`展开 ${windowDays} 天趋势`, `Show ${windowDays}d Trends`))}</button>
       </div>
       <div class="pack-grid-2">${cards}</div>
     </div>
@@ -994,6 +1085,8 @@ function renderCiRunnersPack(svcs: ServiceView[], windowDays: number, expandedPa
 function renderCompactEdgeServices(svcs: ServiceView[], windowDays: number, expandedPanels: Set<string>): string {
   return svcs
     .map((svc) => {
+      const displayName = pickLocale(svc.name, svc.nameEn);
+      const displayDesc = pickLocale(svc.description, svc.descriptionEn);
       const isExpanded = expandedPanels.has(`svc:${svc.id}`) || svc.state === "outage" || svc.state === "degraded";
       return `
         <div class="service-row service-row-compact">
@@ -1001,14 +1094,14 @@ function renderCompactEdgeServices(svcs: ServiceView[], windowDays: number, expa
             <div class="service-heading">
               <div class="service-name-group">
                 <span class="status-dot status-${svc.state}"></span>
-                <span class="service-name">${esc(svc.name)}</span>
+                <span class="service-name">${esc(displayName)}</span>
                 ${renderEndpointTag(svc)}
               </div>
-              ${svc.description ? `<p class="service-desc">${esc(svc.description)}</p>` : ""}
+              ${displayDesc ? `<p class="service-desc">${esc(displayDesc)}</p>` : ""}
             </div>
             <div class="service-stats-wrap">
               ${renderServiceStatsHtml(svc, windowDays)}
-              <button type="button" class="btn btn-sm" data-toggle-panel="svc:${esc(svc.id)}">${isExpanded ? `收起 ${windowDays} 天趋势` : `展开 ${windowDays} 天趋势`}</button>
+              <button type="button" class="btn btn-sm" data-toggle-panel="svc:${esc(svc.id)}">${esc(isExpanded ? tr(`收起 ${windowDays} 天趋势`, `Hide ${windowDays}d Trend`) : tr(`展开 ${windowDays} 天趋势`, `Show ${windowDays}d Trend`))}</button>
             </div>
           </div>
           ${isExpanded ? renderBarsHtml(svc, windowDays) : ""}
@@ -1038,9 +1131,11 @@ function renderDeclarativeSection(
     return `<div class="service-list">${renderCompactEdgeServices(svcs, data.windowDays, expandedPanels)}</div>`;
   }
 
-  const titleText = data.authenticated ? sec.adminTitle : (sec.publicTitle ?? sec.adminTitle);
-  const badgeHtml =
-    data.authenticated && sec.adminBadge ? `<span class="badge badge-neutral">${esc(sec.adminBadge)}</span>` : "";
+  const titleText = data.authenticated
+    ? pickLocale(sec.adminTitle, sec.adminTitleEn)
+    : pickLocale(sec.publicTitle ?? sec.adminTitle, sec.publicTitleEn ?? sec.adminTitleEn);
+  const badgeText = data.authenticated ? pickLocale(sec.adminBadge, sec.adminBadgeEn) : "";
+  const badgeHtml = badgeText ? `<span class="badge badge-neutral">${esc(badgeText)}</span>` : "";
   const metaRightHtml =
     data.authenticated && sec.metaRight
       ? `<span class="mono" style="font-size:0.75rem;color:var(--text-muted)">${esc(sec.metaRight)}</span>`
@@ -1086,7 +1181,6 @@ function renderRegionBody(reg: RegionView, data: StatusResponse, expandedPanels:
     `;
   }
 
-  // Match services belonging to this region OR explicitly assigned to cross-region groups (like ci-runners in gcp)
   const sectionGroups = new Set(sections.map((s) => s.group));
   const otherRegionClaimedGroups = new Set<string>();
   for (const r of INSTANCE_CONFIG.regions) {
@@ -1111,8 +1205,8 @@ function renderRegionBody(reg: RegionView, data: StatusResponse, expandedPanels:
 
 function renderServiceMatrixToolbar(data: StatusResponse, currentDays: number): string {
   const title = data.authenticated
-    ? INSTANCE_CONFIG.brand.matrixTitles.adminText
-    : INSTANCE_CONFIG.brand.matrixTitles.publicText;
+    ? pickLocale(INSTANCE_CONFIG.brand.matrixTitles.adminText, INSTANCE_CONFIG.brand.matrixTitles.adminTextEn)
+    : pickLocale(INSTANCE_CONFIG.brand.matrixTitles.publicText, INSTANCE_CONFIG.brand.matrixTitles.publicTextEn);
   return `
     <div class="matrix-toolbar" aria-label="${esc(tr("服务状态时间窗口控制", "Availability window controls"))}">
       <div class="matrix-toolbar-left">
@@ -1158,10 +1252,10 @@ function renderIncidentHistory(incidents: IncidentView[]): string {
       (inc) => `
       <div class="incident-item">
         <div class="incident-head">
-          <span>${esc(inc.title)}</span>
+          <span>${esc(localizeDynamicText(inc.title, inc.serviceNameEn))}</span>
           <span class="badge badge-ok">${esc(tr("已恢复", "Resolved"))}</span>
         </div>
-        <div class="incident-body">${esc(inc.summary)} · ${esc(tr("开始于", "Started"))} ${fmtLocalTime(inc.startedAt)}${inc.resolvedAt ? ` · ${esc(tr("恢复于", "Resolved"))} ${fmtLocalTime(inc.resolvedAt)}` : ""}</div>
+        <div class="incident-body">${esc(localizeDynamicText(inc.summary, inc.serviceNameEn))} · ${esc(tr("开始于", "Started"))} ${fmtLocalTime(inc.startedAt)}${inc.resolvedAt ? ` · ${esc(tr("恢复于", "Resolved"))} ${fmtLocalTime(inc.resolvedAt)}` : ""}</div>
       </div>`,
     )
     .join("");
@@ -1171,12 +1265,12 @@ function renderIncidentHistory(incidents: IncidentView[]): string {
 function renderRuntimeEnvironmentMatrix(runtimeEnv: RuntimeEnvironmentReport | undefined): string {
   if (!runtimeEnv || runtimeEnv.items.length === 0) return "";
   const hostLabel = (host: string, state: string): { text: string; cls: string } => {
-    if (state === "missing_required") return { text: "缺少必需配置", cls: "badge-bad" };
-    if (state === "optional_unconfigured") return { text: "可选未配", cls: "badge-neutral" };
-    if (state === "ready_edge_federated") return { text: "边缘网关桥接", cls: "badge-ok" };
-    if (host === "both") return { text: "主备双端共享", cls: "badge-ok" };
-    if (host === "edge") return { text: "边缘节点承载", cls: "badge-ok" };
-    return { text: "主站直连就绪", cls: "badge-ok" };
+    if (state === "missing_required") return { text: tr("缺少必需配置", "Missing Required"), cls: "badge-bad" };
+    if (state === "optional_unconfigured") return { text: tr("可选未配", "Optional"), cls: "badge-neutral" };
+    if (state === "ready_edge_federated") return { text: tr("边缘网关桥接", "Edge Federated"), cls: "badge-ok" };
+    if (host === "both") return { text: tr("主备双端共享", "Shared Both"), cls: "badge-ok" };
+    if (host === "edge") return { text: tr("边缘节点承载", "Edge Hosted"), cls: "badge-ok" };
+    return { text: tr("主站直连就绪", "Primary Ready"), cls: "badge-ok" };
   };
 
   const cards = runtimeEnv.items
@@ -1186,12 +1280,12 @@ function renderRuntimeEnvironmentMatrix(runtimeEnv: RuntimeEnvironmentReport | u
         <div class="mini-item">
           <div style="min-width:0">
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-              <strong>${esc(item.label)}</strong>
+              <strong>${esc(pickLocale(item.label, item.labelEn))}</strong>
               <span class="mono" style="font-size:0.72rem;color:var(--text-muted)">${esc(item.envKeys.join(" / "))}</span>
             </div>
-            <div class="resource-id-sub">${esc(item.detail)}</div>
+            <div class="resource-id-sub">${esc(pickLocale(item.detail, item.detailEn))}</div>
           </div>
-          <span class="badge ${badge.cls}">${badge.text}</span>
+          <span class="badge ${badge.cls}">${esc(badge.text)}</span>
         </div>
       `;
     })
@@ -1199,13 +1293,16 @@ function renderRuntimeEnvironmentMatrix(runtimeEnv: RuntimeEnvironmentReport | u
 
   const archSummary =
     runtimeEnv.architecture === "dual-cloud"
-      ? `双云主备协同（主站 ${runtimeEnv.primaryRuntime} · 边缘联邦桥接${runtimeEnv.edgeFederated ? "已连通" : "待机"}）`
-      : `单运行时模式（${runtimeEnv.primaryRuntime}）`;
+      ? tr(
+          `双云主备协同（主站 ${runtimeEnv.primaryRuntime} · 边缘联邦桥接${runtimeEnv.edgeFederated ? "已连通" : "待机"}）`,
+          `Dual-Cloud Active-Standby (Primary ${runtimeEnv.primaryRuntime} · Edge Federation ${runtimeEnv.edgeFederated ? "Connected" : "Standby"})`,
+        )
+      : tr(`单运行时模式（${runtimeEnv.primaryRuntime}）`, `Single-Runtime Mode (${runtimeEnv.primaryRuntime})`);
 
   return `
     <div class="detail-section" style="margin-top:14px">
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
-        <strong class="detail-section-title" style="margin:0">服务器运行环境与跨云凭据归属矩阵（零密钥明文暴露）</strong>
+        <strong class="detail-section-title" style="margin:0">${esc(tr("服务器运行环境与跨云凭据归属矩阵（零密钥明文暴露）", "Runtime Environment & Credential Placement Matrix (Zero Secret Exposure)"))}</strong>
         <span class="mono" style="font-size:0.75rem;color:var(--text-muted)">${esc(archSummary)}</span>
       </div>
       <div class="mini-grid">${cards}</div>
@@ -1221,8 +1318,8 @@ function renderAdminBillingTable(data: StatusResponse, expandedPanels: Set<strin
       <section class="section-card">
         <div class="ops-drawer" style="margin-top:0">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
-            <strong style="font-size:0.88rem">数据源连通状态与跨云服务器运行环境自检</strong>
-            <button type="button" class="btn btn-sm" data-toggle-panel="ops:drawer">${expandedPanels.has("ops:drawer") ? "收起面板" : "展开环境自检"}</button>
+            <strong style="font-size:0.88rem">${esc(tr("数据源连通状态与跨云服务器运行环境自检", "Data Source Connectivity & Cross-Cloud Runtime Diagnostics"))}</strong>
+            <button type="button" class="btn btn-sm" data-toggle-panel="ops:drawer">${esc(expandedPanels.has("ops:drawer") ? tr("收起面板", "Hide Panel") : tr("展开环境自检", "Show Diagnostics"))}</button>
           </div>
           ${expandedPanels.has("ops:drawer") ? renderRuntimeEnvironmentMatrix(data.runtimeEnv) : ""}
         </div>
@@ -1252,35 +1349,38 @@ function renderAdminBillingTable(data: StatusResponse, expandedPanels: Set<strin
   };
 
   const modelPillHtml = (item: (typeof activeItems)[number]): string => {
+    const modelText = pickLocale(item.billingModel, item.billingModelEn);
     if (item.statusTag === "free_tier") {
-      return `<span class="billing-model-pill is-free">永久免费套餐</span>`;
+      return `<span class="billing-model-pill is-free">${esc(tr("永久免费套餐", "Always Free Tier"))}</span>`;
     }
     if (item.statusTag === "grant_covered") {
-      return `<span class="billing-model-pill is-grant">按量 · 赠金抵扣</span>`;
+      return `<span class="billing-model-pill is-grant">${esc(tr("按量 · 赠金抵扣", "PAYG · Grant Covered"))}</span>`;
     }
     if (item.statusTag === "refunded_recycling") {
-      return `<span class="billing-model-pill is-muted">${esc(item.billingModel)}</span>`;
+      return `<span class="billing-model-pill is-muted">${esc(modelText)}</span>`;
     }
-    if (item.billingModel.includes("按量")) {
-      return `<span class="billing-model-pill is-payg">${esc(item.billingModel)}</span>`;
+    if (item.billingModel.includes("按量") || (item.billingModelEn ?? "").toLowerCase().includes("pay")) {
+      return `<span class="billing-model-pill is-payg">${esc(modelText)}</span>`;
     }
-    return `<span class="billing-model-pill is-paid">${esc(item.billingModel)}</span>`;
+    return `<span class="billing-model-pill is-paid">${esc(modelText)}</span>`;
   };
 
   const renewalBadgeHtml = (item: (typeof activeItems)[number]): string => {
-    if (item.statusTag === "free_tier" && item.expiresAt === "永久免费") {
-      return `<span class="badge badge-ok">长期有效</span>`;
+    if (item.statusTag === "free_tier" && (item.expiresAt === "永久免费" || item.expiresAtEn === "Always Free")) {
+      return `<span class="badge badge-ok">${esc(tr("长期有效", "Always Active"))}</span>`;
     }
     if (item.statusTag === "grant_covered") {
-      return `<span class="badge badge-neutral">随订阅赠金抵扣</span>`;
+      return `<span class="badge badge-neutral">${esc(tr("随订阅赠金抵扣", "Covered by Credits"))}</span>`;
     }
     if (item.statusTag === "refunded_recycling") {
-      return `<span class="badge badge-neutral">已停止计费</span>`;
+      return `<span class="badge badge-neutral">${esc(tr("已停止计费", "Billing Stopped"))}</span>`;
     }
-    if (item.billingModel.includes("按量")) {
-      return `<span class="badge badge-neutral">按量后付</span>`;
+    if (item.billingModel.includes("按量") || (item.billingModelEn ?? "").toLowerCase().includes("pay")) {
+      return `<span class="badge badge-neutral">${esc(tr("按量后付", "Postpaid PAYG"))}</span>`;
     }
-    return item.autoRenew ? `<span class="badge badge-ok">自动续费</span>` : `<span class="badge badge-neutral">到期前手动续费</span>`;
+    return item.autoRenew
+      ? `<span class="badge badge-ok">${esc(tr("自动续费", "Auto-Renew"))}</span>`
+      : `<span class="badge badge-neutral">${esc(tr("到期前手动续费", "Manual Renewal"))}</span>`;
   };
 
   const renderSpecChips = (spec: string): string =>
@@ -1299,45 +1399,45 @@ function renderAdminBillingTable(data: StatusResponse, expandedPanels: Set<strin
           <div class="billing-res-cell">
             <span class="billing-res-icon">${telemetryIcon(iconForItem(item))}</span>
             <div style="min-width:0">
-              <div>${esc(item.resourceName)}</div>
-              ${item.resourceId ? `<div class="resource-id-sub mono">${esc(item.resourceId)}</div>` : ""}
+              <div>${esc(pickLocale(item.resourceName, item.resourceNameEn))}</div>
+              ${item.resourceId ? `<div class="resource-id-sub mono">${esc(getUiLocale() === "en" ? item.resourceId.replace("结算", "Billing").replace("节点池", "Pool") : item.resourceId)}</div>` : ""}
             </div>
           </div>
         </th>
-        <td data-label="云域">
-          <span class="${providerPillClass(item.region)}">${telemetryIcon(item.region === "edge" ? "globe" : "cloud")}<span>${esc(item.provider)}</span></span>
+        <td data-label="${esc(tr("云域", "Cloud"))}">
+          <span class="${providerPillClass(item.region)}">${telemetryIcon(item.region === "edge" ? "globe" : "cloud")}<span>${esc(pickLocale(item.provider, item.providerEn))}</span></span>
         </td>
-        <td data-label="规格">${renderSpecChips(item.spec)}</td>
-        <td data-label="费用">
+        <td data-label="${esc(tr("规格", "Spec"))}">${renderSpecChips(pickLocale(item.spec, item.specEn))}</td>
+        <td data-label="${esc(tr("费用", "Cost"))}">
           <div class="billing-cost-cell">
             ${modelPillHtml(item)}
-            <div class="billing-cost-sub mono">${esc(item.currencyLabel)}</div>
+            <div class="billing-cost-sub mono">${esc(pickLocale(item.currencyLabel, item.currencyLabelEn))}</div>
           </div>
         </td>
-        <td data-label="到期与续费">
+        <td data-label="${esc(tr("到期与续费", "Renewal"))}">
           <div class="billing-expiry-cell">
-            <span class="billing-expiry-date mono">${telemetryIcon("calendar")}<span>${esc(item.expiresAt)}</span></span>
+            <span class="billing-expiry-date mono">${telemetryIcon("calendar")}<span>${esc(pickLocale(item.expiresAt, item.expiresAtEn))}</span></span>
             ${renewalBadgeHtml(item)}
           </div>
         </td>
-        <td data-label="备注">${esc(item.notes)}</td>
+        <td data-label="${esc(tr("备注", "Notes"))}">${esc(pickLocale(item.notes, item.notesEn))}</td>
       </tr>`,
       )
       .join("");
 
   const billingSummaryStrip = `
     <div class="billing-summary-pills">
-      ${renderMetricPill({ icon: "wallet", label: "固定包年/月", value: `¥${tx.fixedMonthlyCny.toFixed(0)}/月`, tone: "neutral" })}
-      ${renderMetricPill({ icon: "cloud", label: "腾讯云按量上限", value: `预算 ¥${tx.monthlyBudgetCny}`, tone: "neutral" })}
-      ${renderMetricPill({ icon: "cpu", label: "GCP 按量", value: `赠金抵扣 · 实付 $${gcp.netOutOfPocketUsd.toFixed(2)}`, tone: gcp.netOutOfPocketUsd > 0 ? "warn" : "ok" })}
-      ${renderMetricPill({ icon: "globe", label: "免费托管套餐", value: `${activeItems.filter((i) => i.statusTag === "free_tier").length} 项 ($0)`, tone: "ok" })}
+      ${renderMetricPill({ icon: "wallet", label: tr("固定包年/月", "Fixed Prepaid"), value: `¥${tx.fixedMonthlyCny.toFixed(0)}/${tr("月", "mo")}`, tone: "neutral" })}
+      ${renderMetricPill({ icon: "cloud", label: tr("腾讯云按量上限", "Tencent PAYG Cap"), value: tr(`预算 ¥${tx.monthlyBudgetCny}`, `Budget ¥${tx.monthlyBudgetCny}`), tone: "neutral" })}
+      ${renderMetricPill({ icon: "cpu", label: tr("GCP 按量", "GCP PAYG"), value: tr(`赠金抵扣 · 实付 $${gcp.netOutOfPocketUsd.toFixed(2)}`, `Grant Covered · Net $${gcp.netOutOfPocketUsd.toFixed(2)}`), tone: gcp.netOutOfPocketUsd > 0 ? "warn" : "ok" })}
+      ${renderMetricPill({ icon: "globe", label: tr("免费托管套餐", "Free Managed"), value: tr(`${activeItems.filter((i) => i.statusTag === "free_tier").length} 项 ($0)`, `${activeItems.filter((i) => i.statusTag === "free_tier").length} items ($0)`), tone: "ok" })}
     </div>
   `;
 
   const productChips =
     tx.productBreakdown.length > 0
       ? `<div class="mini-grid" style="margin-bottom:14px">${tx.productBreakdown
-          .map((p) => `<div class="mini-item"><span>${esc(p.productName)}</span><strong>¥${p.realCostCny.toFixed(2)}</strong></div>`)
+          .map((p) => `<div class="mini-item"><span>${esc(localizeDynamicText(p.productName))}</span><strong>¥${p.realCostCny.toFixed(2)}</strong></div>`)
           .join("")}</div>`
       : "";
 
@@ -1348,18 +1448,22 @@ function renderAdminBillingTable(data: StatusResponse, expandedPanels: Set<strin
       const modeText = dataSourceModeLabel(v.sourceMode);
       const subParts: string[] = [];
       if (modeText) subParts.push(modeText);
-      if (v.updatedAt) subParts.push(`同步于 ${fmtLocalTime(v.updatedAt)}`);
-      if (typeof v.alertsCount === "number" && v.alertsCount > 0) subParts.push(`${v.alertsCount} 项预警`);
-      if (v.lastError) subParts.push(`异常：${v.lastError}`);
+      if (v.updatedAt) subParts.push(`${tr("同步于", "Synced")} ${fmtLocalTime(v.updatedAt)}`);
+      if (typeof v.alertsCount === "number" && v.alertsCount > 0) subParts.push(tr(`${v.alertsCount} 项预警`, `${v.alertsCount} warnings`));
+      if (v.lastError) subParts.push(`${tr("异常：", "Error: ")}${localizeDynamicText(v.lastError)}`);
       const badgeCls = ok ? "badge-ok" : v.configured ? "badge-warn" : "badge-neutral";
-      const badgeText = ok ? "已连通" : v.configured ? "同步异常" : "可选未配";
+      const badgeText = ok
+        ? tr("已连通", "Connected")
+        : v.configured
+          ? tr("同步异常", "Sync Error")
+          : tr("可选未配", "Optional");
       return `
         <div class="mini-item">
           <div style="min-width:0">
             <strong>${esc(dataSourceLabel(k))}</strong>
             ${subParts.length > 0 ? `<div class="resource-id-sub">${esc(subParts.join(" · "))}</div>` : ""}
           </div>
-          <span class="badge ${badgeCls}">${badgeText}</span>
+          <span class="badge ${badgeCls}">${esc(badgeText)}</span>
         </div>`;
     })
     .join("");
@@ -1370,8 +1474,8 @@ function renderAdminBillingTable(data: StatusResponse, expandedPanels: Set<strin
       ? `
       <div class="ops-drawer">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
-          <span style="font-size:0.84rem;color:var(--text-muted)"><strong>已退费待自动回收归档（${recyclingItems.length} 项）</strong> · 已停止计费，回收窗口期满后云端自动清除</span>
-          <button type="button" class="btn btn-sm" data-toggle-panel="billing:recycling">${showRecycling ? "收起归档" : "查看退费归档"}</button>
+          <span style="font-size:0.84rem;color:var(--text-muted)"><strong>${esc(tr(`已退费待自动回收归档（${recyclingItems.length} 项）`, `Refunded Resources Pending Reclamation (${recyclingItems.length})`))}</strong> · ${esc(tr("已停止计费，回收窗口期满后云端自动清除", "Billing stopped; automatically purged after reclamation window"))}</span>
+          <button type="button" class="btn btn-sm" data-toggle-panel="billing:recycling">${esc(showRecycling ? tr("收起归档", "Hide Archive") : tr("查看退费归档", "Show Archive"))}</button>
         </div>
         ${
           showRecycling
@@ -1381,25 +1485,38 @@ function renderAdminBillingTable(data: StatusResponse, expandedPanels: Set<strin
       </div>`
       : "";
 
+  const captionNote =
+    tx.snapshotNote === INSTANCE_CONFIG.billing.tencentStaticBaseline.note
+      ? pickLocale(
+          INSTANCE_CONFIG.billing.tencentStaticBaseline.note,
+          INSTANCE_CONFIG.billing.tencentStaticBaseline.noteEn,
+        )
+      : localizeDynamicText(tx.snapshotNote);
+
   return `
     <section class="section-card">
       <div class="subpack-header" style="padding:0;border:0;background:transparent;margin-bottom:12px">
-        <h2 style="margin:0">跨云资源、成本与续费台账</h2>
-        <span class="mono" style="font-size:0.75rem;color:var(--text-muted)">${activeItems.length} 项在役资源${recyclingItems.length > 0 ? ` · ${recyclingItems.length} 项退费待回收` : ""}</span>
+        <h2 style="margin:0">${esc(tr("跨云资源、成本与续费台账", "Cross-Cloud Resource, Cost & Renewal Ledger"))}</h2>
+        <span class="mono" style="font-size:0.75rem;color:var(--text-muted)">${esc(
+          tr(
+            `${activeItems.length} 项在役资源${recyclingItems.length > 0 ? ` · ${recyclingItems.length} 项退费待回收` : ""}`,
+            `${activeItems.length} active resources${recyclingItems.length > 0 ? ` · ${recyclingItems.length} refunded recycling` : ""}`,
+          ),
+        )}</span>
       </div>
       ${billingSummaryStrip}
       ${productChips}
       <div class="table-wrapper" tabindex="0" role="region" aria-labelledby="billing-table-caption">
         <table class="billing-table">
-          <caption id="billing-table-caption">${esc(tx.snapshotNote)}</caption>
+          <caption id="billing-table-caption">${esc(captionNote)}</caption>
           <thead>
             <tr>
-              <th>资源实例与标识</th>
-              <th>所属云域</th>
-              <th>规格与配额</th>
-              <th>计费模型</th>
-              <th>到期与续费</th>
-              <th>架构职责与治理备注</th>
+              <th>${esc(tr("资源实例与标识", "Resource & Identifier"))}</th>
+              <th>${esc(tr("所属云域", "Cloud Region"))}</th>
+              <th>${esc(tr("规格与配额", "Spec & Quota"))}</th>
+              <th>${esc(tr("计费模型", "Billing Model"))}</th>
+              <th>${esc(tr("到期与续费", "Expiry & Renewal"))}</th>
+              <th>${esc(tr("架构职责与治理备注", "Architecture Role & Governance Notes"))}</th>
             </tr>
           </thead>
           <tbody>${renderRows(activeItems)}</tbody>
@@ -1409,8 +1526,8 @@ function renderAdminBillingTable(data: StatusResponse, expandedPanels: Set<strin
 
       <div class="ops-drawer">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
-          <strong style="font-size:0.88rem">数据源连通状态、跨云服务器环境与手工账单校对</strong>
-          <button type="button" class="btn btn-sm" data-toggle-panel="ops:drawer">${expandedPanels.has("ops:drawer") ? "收起面板" : "展开自检与校对"}</button>
+          <strong style="font-size:0.88rem">${esc(tr("数据源连通状态、跨云服务器环境与手工账单校对", "Data Sources, Cross-Cloud Runtime & Manual Billing Calibration"))}</strong>
+          <button type="button" class="btn btn-sm" data-toggle-panel="ops:drawer">${esc(expandedPanels.has("ops:drawer") ? tr("收起面板", "Hide Panel") : tr("展开自检与校对", "Diagnostics & Calibration"))}</button>
         </div>
         ${
           expandedPanels.has("ops:drawer")
@@ -1418,10 +1535,10 @@ function renderAdminBillingTable(data: StatusResponse, expandedPanels: Set<strin
           <div class="mini-grid" style="margin-top:10px">${sourceChips}</div>
           ${renderRuntimeEnvironmentMatrix(data.runtimeEnv)}
           <form id="manual-billing-form" class="inline-form">
-            <label class="field">可用余额 (¥)<input name="balanceCny" type="number" step="0.01" value="${tx.balanceCny ?? ""}" /></label>
-            <label class="field">本月已耗 (¥)<input name="monthSpendCny" type="number" step="0.01" value="${tx.monthSpendCny ?? ""}" /></label>
-            <label class="field">月度预算 (¥)<input name="monthlyBudgetCny" type="number" step="1" value="${tx.monthlyBudgetCny}" /></label>
-            <button type="submit" class="btn btn-primary">保存手工校对快照</button>
+            <label class="field">${esc(tr("可用余额 (¥)", "Available Balance (¥)"))}<input name="balanceCny" type="number" step="0.01" value="${tx.balanceCny ?? ""}" /></label>
+            <label class="field">${esc(tr("本月已耗 (¥)", "Month Spend (¥)"))}<input name="monthSpendCny" type="number" step="0.01" value="${tx.monthSpendCny ?? ""}" /></label>
+            <label class="field">${esc(tr("月度预算 (¥)", "Monthly Budget (¥)"))}<input name="monthlyBudgetCny" type="number" step="1" value="${tx.monthlyBudgetCny}" /></label>
+            <button type="submit" class="btn btn-primary">${esc(tr("保存手工校对快照", "Save Manual Snapshot"))}</button>
           </form>
         `
             : ""
@@ -1436,7 +1553,9 @@ export function renderStatusDashboardView(
   data: StatusResponse,
   opts: StatusDashboardOptions,
 ): void {
-  document.title = data.authenticated ? INSTANCE_CONFIG.brand.adminDashboardTitle : INSTANCE_CONFIG.brand.siteTitle;
+  document.title = data.authenticated
+    ? pickLocale(INSTANCE_CONFIG.brand.adminDashboardTitle, INSTANCE_CONFIG.brand.adminDashboardTitleEn)
+    : pickLocale(INSTANCE_CONFIG.brand.siteTitle, INSTANCE_CONFIG.brand.siteTitleEn);
 
   const prevCloudCanvas = appRoot.querySelector<HTMLElement>("#cloud-topo-canvas-scroll");
   const prevCloudScroll = prevCloudCanvas
@@ -1450,7 +1569,7 @@ export function renderStatusDashboardView(
   const openIncidents = data.incidents.filter((i) => i.status === "open");
 
   const bannerHtml = `
-    <section class="banner banner-${data.overallState}" aria-label="系统总体运行状态">
+    <section class="banner banner-${data.overallState}" aria-label="${esc(tr("系统总体运行状态", "Overall System Status"))}">
       <div class="banner-left">
         <span class="status-dot-wrap status-dot-wrap-${data.overallState}">
           <span class="status-dot status-${data.overallState}"></span>
@@ -1473,18 +1592,22 @@ export function renderStatusDashboardView(
     .map((reg) => {
       const body = renderRegionBody(reg, data, opts.expandedPanels);
       if (!body) return "";
+      const regName = pickLocale(reg.name, reg.nameEn);
+      const regTier = pickLocale(reg.tierLabel, reg.tierLabelEn);
+      const regSub = pickLocale(reg.subtitle, reg.subtitleEn);
+      const regCost = pickLocale(reg.costSummary, reg.costSummaryEn);
       return `
         <section class="region-card" data-region-id="${esc(reg.id)}">
           <div class="region-header">
             <div class="region-title-wrap">
               <div class="region-title-row">
-                <h2>${esc(reg.name)}</h2>
-                <span class="badge ${(reg.badgeTone ?? INSTANCE_CONFIG.regions.find((r) => r.id === reg.id)?.badgeTone) === "ok" ? "badge-ok" : "badge-neutral"}">${esc(reg.tierLabel)}</span>
+                <h2>${esc(regName)}</h2>
+                <span class="badge ${(reg.badgeTone ?? INSTANCE_CONFIG.regions.find((r) => r.id === reg.id)?.badgeTone) === "ok" ? "badge-ok" : "badge-neutral"}">${esc(regTier)}</span>
               </div>
-              <p class="region-subtitle">${esc(reg.subtitle)}</p>
+              <p class="region-subtitle">${esc(regSub)}</p>
             </div>
             <div class="region-meta">
-              ${reg.costSummary ? `<span class="badge badge-neutral">${esc(reg.costSummary)}</span>` : ""}
+              ${regCost ? `<span class="badge badge-neutral">${esc(regCost)}</span>` : ""}
             </div>
           </div>
           ${body}
@@ -1495,11 +1618,11 @@ export function renderStatusDashboardView(
 
   const degradedNoticeHtml =
     data.authenticated && data.degradedMode?.message
-      ? `<aside class="notice-bar notice-bar-warn" role="status"><strong>降级运行提示：</strong>${esc(data.degradedMode.message)}</aside>`
+      ? `<aside class="notice-bar notice-bar-warn" role="status"><strong>${esc(tr("降级运行提示：", "Degraded Mode: "))}</strong>${esc(localizeDynamicText(data.degradedMode.message))}</aside>`
       : "";
   const dashboardNoticeHtml =
     data.authenticated && opts.dashboardNotice
-      ? `<aside class="notice-bar notice-bar-warn" role="status">${esc(opts.dashboardNotice)}</aside>`
+      ? `<aside class="notice-bar notice-bar-warn" role="status">${esc(localizeDynamicText(opts.dashboardNotice))}</aside>`
       : "";
 
   const activeIncidentsHtml = renderActiveIncidentsSpotlight(openIncidents);
@@ -1563,7 +1686,7 @@ export function renderStatusDashboardView(
     });
     if (!resp.ok) {
       const errBody = (await resp.json().catch(() => null)) as { message?: string } | null;
-      opts.onNoticeChange(errBody?.message || `保存快照失败 (${resp.status})`);
+      opts.onNoticeChange(errBody?.message || `${tr("保存快照失败", "Failed to save snapshot")} (${resp.status})`);
       opts.onRerender();
       return;
     }

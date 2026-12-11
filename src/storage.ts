@@ -18,6 +18,7 @@ import type {
 export interface ServiceViewItem {
   id: string;
   name: string;
+  nameEn?: string;
   region: RegionId;
   tier: ServiceTier;
   group: ServiceGroupId;
@@ -26,6 +27,7 @@ export interface ServiceViewItem {
   kind: string;
   endpoint?: string;
   description: string;
+  descriptionEn?: string;
   state: HealthState;
   ok: boolean;
   statusCode: number;
@@ -650,6 +652,7 @@ export async function queryServiceViews(
     return {
       id: svc.id,
       name: includePrivate ? svc.name : (svc.publicName ?? svc.name),
+      nameEn: includePrivate ? svc.nameEn : (svc.publicNameEn ?? (!svc.publicName ? svc.nameEn : undefined)),
       region: svc.region,
       tier: svc.tier,
       group: svc.group,
@@ -658,6 +661,9 @@ export async function queryServiceViews(
       kind: svc.kind,
       endpoint: svc.endpoint,
       description: includePrivate ? svc.description : (svc.publicDescription ?? svc.description),
+      descriptionEn: includePrivate
+        ? svc.descriptionEn
+        : (svc.publicDescriptionEn ?? (!svc.publicDescription ? svc.descriptionEn : undefined)),
       state: latest ? latest.state : "unknown",
       ok: latest ? latest.ok === 1 : false,
       statusCode: latest ? latest.status_code : 0,
@@ -672,10 +678,14 @@ export async function queryServiceViews(
   const incidents: IncidentItem[] = (incRows.results ?? []).map((row) => {
     const svc = SERVICE_MAP.get(row.service_id);
     const displayName = includePrivate ? (svc?.name ?? row.service_id) : (svc?.publicName ?? svc?.name ?? row.service_id);
+    const displayNameEn = includePrivate
+      ? svc?.nameEn
+      : (svc?.publicNameEn ?? (!svc?.publicName ? svc?.nameEn : undefined));
     return {
       id: row.id,
       serviceId: row.service_id,
       serviceName: displayName,
+      serviceNameEn: displayNameEn,
       visibility: row.visibility,
       severity: row.severity,
       status: row.status,

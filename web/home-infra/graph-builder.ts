@@ -7,6 +7,7 @@ import type {
   PrivateTopologyOverride,
 } from "../../src/types.ts";
 import { fmtLocalTime } from "../shared/format.ts";
+import { tr } from "../shared/i18n.ts";
 import {
   aggregateDeviceGroupState,
   buildDeviceNodeMetrics,
@@ -35,6 +36,9 @@ import {
   resolveEffectiveTopology,
 } from "./topology-config.ts";
 
+const METRIC_TEMP_KEY_CN = "\u6e29\u5ea6";
+const EDGE_DISCONNECTED_CHAR_CN = "\u65ad";
+
 export interface BuildHomeTopologyOptions {
   expandAllAps?: boolean;
   expandedGroups?: ReadonlySet<string>;
@@ -52,38 +56,48 @@ function statusBadgeText(opts: {
   status?: string;
   managedFriend?: boolean;
 }): string | undefined {
-  if (opts.managedFriend) return opts.status?.toLowerCase() === "offline" ? "离线" : "观测";
+  if (opts.managedFriend) {
+    return opts.status?.toLowerCase() === "offline"
+      ? tr("离线", "Offline")
+      : tr("观测", "Observed");
+  }
   if (typeof opts.latencyMs === "number" && opts.latencyMs > 0) {
     return `${Math.round(opts.latencyMs)}ms`;
   }
-  if (opts.state === "outage" || opts.status?.toLowerCase() === "offline") return "离线";
-  if (opts.state === "degraded") return "波动";
-  if (opts.state === "operational" || opts.status?.toLowerCase() === "online") return "在线";
+  if (opts.state === "outage" || opts.status?.toLowerCase() === "offline") return tr("离线", "Offline");
+  if (opts.state === "degraded") return tr("波动", "Degraded");
+  if (opts.state === "operational" || opts.status?.toLowerCase() === "online") return tr("在线", "Online");
   return undefined;
 }
 
-const HOME_COLUMNS_HORIZ: TopoColumn[] = [
-  { col: 0, code: "01", label: "广域网接入" },
-  { col: 1, code: "02", label: "虚拟化宿主 #1" },
-  { col: 2, code: "03", label: "核心网关中枢", focal: true },
-  { col: 3, code: "04", label: "交换 · 存储 · 算力" },
-  { col: 4, code: "05", label: "无线 · 备电 · 服务" },
-  { col: 5, code: "06", label: "无线 Mesh" },
-];
+function getHomeColumnsHoriz(): TopoColumn[] {
+  return [
+    { col: 0, code: "01", label: tr("广域网接入", "WAN Boundary") },
+    { col: 1, code: "02", label: tr("虚拟化宿主 #1", "Edge Hypervisor #1") },
+    { col: 2, code: "03", label: tr("核心网关中枢", "Core Security Gateway"), focal: true },
+    { col: 3, code: "04", label: tr("交换 · 存储 · 算力", "Switch · Storage · Compute") },
+    { col: 4, code: "05", label: tr("无线 · 备电 · 服务", "Wi-Fi · Power · Services") },
+    { col: 5, code: "06", label: tr("无线 Mesh", "Wireless Mesh") },
+  ];
+}
 
-const MULTI_SITE_COLUMNS: TopoColumn[] = [
-  { col: 0, code: "01", label: "多站点控制平面", focal: true },
-  { col: 1, code: "02", label: "站点核心网关" },
-  { col: 2, code: "03", label: "交换与节点集群" },
-  { col: 3, code: "04", label: "无线 Mesh" },
-];
+function getMultiSiteColumns(): TopoColumn[] {
+  return [
+    { col: 0, code: "01", label: tr("多站点控制平面", "Multi-Site Control Plane"), focal: true },
+    { col: 1, code: "02", label: tr("站点核心网关", "Site Core Gateways") },
+    { col: 2, code: "03", label: tr("交换与节点集群", "Switches & Node Clusters") },
+    { col: 3, code: "04", label: tr("无线 Mesh", "Wireless Mesh") },
+  ];
+}
 
-const SINGLE_SITE_COLUMNS: TopoColumn[] = [
-  { col: 0, code: "01", label: "广域网接入" },
-  { col: 1, code: "02", label: "站点核心网关", focal: true },
-  { col: 2, code: "03", label: "下游接入设备" },
-  { col: 3, code: "04", label: "无线 Mesh" },
-];
+function getSingleSiteColumns(): TopoColumn[] {
+  return [
+    { col: 0, code: "01", label: tr("广域网接入", "WAN Boundary") },
+    { col: 1, code: "02", label: tr("站点核心网关", "Site Core Gateway"), focal: true },
+    { col: 2, code: "03", label: tr("下游接入设备", "Downstream Devices") },
+    { col: 3, code: "04", label: tr("无线 Mesh", "Wireless Mesh") },
+  ];
+}
 
 interface HomeDeviceBuckets {
   homeSite?: HomeInfraSiteSummary;
@@ -204,14 +218,17 @@ function buildApGroupOrExpandedNodes(
         assetId: groupCfg.assetId,
         label: groupCfg.label,
         sublabel: groupCfg.modelHint,
-        detailLine: `${onlineCount}/${aps.length} 在线`,
+        detailLine: tr(`${onlineCount}/${aps.length} 在线`, `${onlineCount}/${aps.length} Online`),
         kind: "ap-group",
         state: aggregateDeviceGroupState(aps),
         uplinkLabel: groupCfg.uplinkLabel,
         roleBadge: groupCfg.roleBadge,
         badgeText: `${onlineCount}/${aps.length}`,
         summary: groupCfg.summary,
-        metrics: [{ label: "在线占比", value: `${onlineCount}/${aps.length}` }, groupCfg.extraMetric],
+        metrics: [
+          { label: tr("在线占比", "Online Ratio"), value: `${onlineCount}/${aps.length}` },
+          groupCfg.extraMetric,
+        ],
         children: aps.map((d) => {
           const reg = resolved.resolveHomeApRegistry(d);
           return { ...d, name: reg.displayName };
@@ -245,7 +262,7 @@ function buildDynamicGenericHomeGraph(
     primarySite ? !isGatewayDevice(primarySite, d) : true,
   );
 
-  const siteLabel = primarySite ? resolved.resolveSiteDisplayName(primarySite.name) : "私有主站点";
+  const siteLabel = primarySite ? resolved.resolveSiteDisplayName(primarySite.name) : tr("私有主站点", "Primary Private Site");
   const gwId = gwLocal?.id ?? (primarySite ? `site:${primarySite.id}` : "home-gateway");
   const gwState: HealthState =
     gwLocal?.state ?? (primarySite ? (primarySite.connected ? primarySite.state : "outage") : "operational");
@@ -254,11 +271,11 @@ function buildDynamicGenericHomeGraph(
   const wanNode: NodeWithoutBox = {
     id: "home-wan",
     assetId: "wan-01",
-    label: snap.wan?.ispName ? `${snap.wan.ispName} WAN` : "广域网出口 (WAN)",
+    label: snap.wan?.ispName ? `${snap.wan.ispName} WAN` : tr("广域网出口 (WAN)", "WAN Uplink"),
     sublabel: snap.wan?.source || "Primary Uplink",
     detailLine: [
       wanLatText,
-      typeof snap.wan?.clients === "number" ? `${snap.wan.clients} 终端` : null,
+      typeof snap.wan?.clients === "number" ? tr(`${snap.wan.clients} 终端`, `${snap.wan.clients} clients`) : null,
     ]
       .filter(Boolean)
       .join(" · ") || undefined,
@@ -266,13 +283,13 @@ function buildDynamicGenericHomeGraph(
     state: gwState,
     roleBadge: "ACCESS · WAN",
     badgeText: wanLatText ?? statusBadgeText({ state: gwState }),
-    summary: "主站点广域网边界与实时链路探针。",
+    summary: tr("主站点广域网边界与实时链路探针。", "Primary site WAN boundary and live uplink probe."),
   };
 
   const gwNode: NodeWithoutBox = {
     id: gwId,
     assetId: gwLocal?.id ?? "gw-01",
-    label: gwLocal?.name ?? primarySite?.name ?? "核心安全网关",
+    label: gwLocal?.name ?? primarySite?.name ?? tr("核心安全网关", "Core Security Gateway"),
     sublabel: primarySite?.model ?? "Core Gateway",
     detailLine: gwLocal?.ip || primarySite?.wanSummary || undefined,
     kind: "gateway",
@@ -283,7 +300,7 @@ function buildDynamicGenericHomeGraph(
     version: primarySite?.version,
     roleBadge: "CORE · GATEWAY",
     badgeText: primarySite ? `${primarySite.deviceOnline}/${primarySite.deviceTotal}` : statusBadgeText({ state: gwState }),
-    summary: gwLocal?.summary || primarySite?.wanSummary || `${siteLabel} 核心网关。`,
+    summary: gwLocal?.summary || primarySite?.wanSummary || tr(`${siteLabel} 核心网关。`, `${siteLabel} core gateway.`),
     metrics: gwLocal?.metrics ? nodeMetricsFromRecord(gwLocal.metrics) : [],
   };
 
@@ -327,7 +344,7 @@ function buildDynamicGenericHomeGraph(
         version: dev.version,
         roleBadge: "ACCESS · DEVICE",
         badgeText: statusBadgeText({ state: st, status: dev.status }),
-        summary: `${dev.model} 接入设备`,
+        summary: tr(`${dev.model} 接入设备`, `${dev.model} access device`),
         metrics: buildDeviceNodeMetrics(dev),
       },
     });
@@ -344,8 +361,8 @@ function buildDynamicGenericHomeGraph(
         kind: "service",
         state: "operational",
         roleBadge: "OPS · COLLECTOR",
-        badgeText: "在线",
-        summary: "私有空间遥测上报节点。",
+        badgeText: tr("在线", "Online"),
+        summary: tr("私有空间遥测上报节点。", "Private space telemetry collector node."),
       },
     });
   }
@@ -354,9 +371,12 @@ function buildDynamicGenericHomeGraph(
     return layoutVerticalBlueprint({
       viewId: "home",
       frameTitle: `SYSTEM TOPOLOGY · ${siteLabel}`,
-      title: `${siteLabel} 实时拓扑（纵向）`,
-      subtitle: `采集节点 ${snap.collectorHost} · 本地节点 ${snap.localNodes.length} 台`,
-      caption: `${siteLabel} · 自动发现拓扑视图`,
+      title: tr(`${siteLabel} 实时拓扑（纵向）`, `${siteLabel} Live Topology (Vertical)`),
+      subtitle: tr(
+        `采集节点 ${snap.collectorHost} · 本地节点 ${snap.localNodes.length} 台`,
+        `Collector ${snap.collectorHost} · ${snap.localNodes.length} local node(s)`,
+      ),
+      caption: tr(`${siteLabel} · 自动发现拓扑视图`, `${siteLabel} · Auto-Discovered Topology`),
       defaultSelectedId: gwId,
       wanNode,
       tier2Nodes: routerLocal
@@ -384,10 +404,10 @@ function buildDynamicGenericHomeGraph(
       tier2ToGatewayEdge: { label: "WAN", style: "solid", state: gwState },
       gatewayNode: gwNode,
       tierLabels: {
-        t1: "广域网接入边界 (WAN)",
-        t2: routerLocal ? "边界路由层" : undefined,
-        t3: "核心安全网关",
-        t4: "内网算力 · 存储 · 接入设备",
+        t1: tr("广域网接入边界 (WAN)", "WAN Boundary"),
+        t2: routerLocal ? tr("边界路由层", "Border Routing Layer") : undefined,
+        t3: tr("核心安全网关", "Core Security Gateway"),
+        t4: tr("内网算力 · 存储 · 接入设备", "LAN Compute · Storage · Access Devices"),
       },
       columns,
     });
@@ -417,16 +437,19 @@ function buildDynamicGenericHomeGraph(
 
   return layoutTreeGraph(
     "home",
-    `${siteLabel} 实时拓扑（横向）`,
-    `采集节点 ${snap.collectorHost} · 本地节点 ${snap.localNodes.length} 台`,
+    tr(`${siteLabel} 实时拓扑（横向）`, `${siteLabel} Live Topology (Horizontal)`),
+    tr(
+      `采集节点 ${snap.collectorHost} · 本地节点 ${snap.localNodes.length} 台`,
+      `Collector ${snap.collectorHost} · ${snap.localNodes.length} local node(s)`,
+    ),
     [rootTree],
     [],
     84,
     gwId,
     {
       frameTitle: `SYSTEM TOPOLOGY · ${siteLabel}`,
-      caption: `${siteLabel} · 自动发现拓扑视图`,
-      columns: SINGLE_SITE_COLUMNS,
+      caption: tr(`${siteLabel} · 自动发现拓扑视图`, `${siteLabel} · Auto-Discovered Topology`),
+      columns: getSingleSiteColumns(),
     },
   );
 }
@@ -491,7 +514,10 @@ export function buildHomeTopologyGraph(
   const rpsNode = localMap.get(cfg.rps.id);
 
   const wanLatText = typeof snap.wan?.latencyMs === "number" ? `${snap.wan.latencyMs.toFixed(1)}ms` : null;
-  const wanClientsText = typeof snap.wan?.clients === "number" ? `${snap.wan.clients} 终端` : null;
+  const wanClientsText =
+    typeof snap.wan?.clients === "number"
+      ? tr(`${snap.wan.clients} 终端`, `${snap.wan.clients} clients`)
+      : null;
   const wanDown = typeof snap.wan?.downloadMbps === "number" && snap.wan.downloadMbps > 0 ? snap.wan.downloadMbps : null;
   const wanUp = typeof snap.wan?.uploadMbps === "number" && snap.wan.uploadMbps > 0 ? snap.wan.uploadMbps : null;
   const wanSubParts = [
@@ -503,27 +529,27 @@ export function buildHomeTopologyGraph(
     gwNode?.state ?? (homeSite ? (homeSite.connected ? "operational" : "outage") : "unknown");
 
   const wanMetrics: TopoMetric[] = [];
-  if (wanLatText) wanMetrics.push({ label: "外网延迟", value: wanLatText });
-  if (wanClientsText) wanMetrics.push({ label: "活跃终端", value: wanClientsText });
-  if (wanDown !== null) wanMetrics.push({ label: "实时下行", value: `${wanDown.toFixed(1)} Mbps` });
-  if (wanUp !== null) wanMetrics.push({ label: "实时上行", value: `${wanUp.toFixed(1)} Mbps` });
-  if (snap.wan?.ispName) wanMetrics.push({ label: "宽带运营商", value: snap.wan.ispName });
+  if (wanLatText) wanMetrics.push({ label: tr("外网延迟", "WAN Latency"), value: wanLatText });
+  if (wanClientsText) wanMetrics.push({ label: tr("活跃终端", "Active Clients"), value: wanClientsText });
+  if (wanDown !== null) wanMetrics.push({ label: tr("实时下行", "Live Download"), value: `${wanDown.toFixed(1)} Mbps` });
+  if (wanUp !== null) wanMetrics.push({ label: tr("实时上行", "Live Upload"), value: `${wanUp.toFixed(1)} Mbps` });
+  if (snap.wan?.ispName) wanMetrics.push({ label: tr("宽带运营商", "ISP"), value: snap.wan.ispName });
   if (typeof snap.wan?.uptimePct === "number") {
-    wanMetrics.push({ label: "WAN 在线率", value: `${snap.wan.uptimePct.toFixed(2)}%` });
+    wanMetrics.push({ label: tr("WAN 在线率", "WAN Uptime"), value: `${snap.wan.uptimePct.toFixed(2)}%` });
   }
   if (typeof snap.wan?.packetLossPct === "number") {
-    wanMetrics.push({ label: "WAN 丢包率", value: `${snap.wan.packetLossPct.toFixed(2)}%` });
+    wanMetrics.push({ label: tr("WAN 丢包率", "Packet Loss"), value: `${snap.wan.packetLossPct.toFixed(2)}%` });
   }
   if (typeof snap.wan?.speedtestDownMbps === "number" && typeof snap.wan?.speedtestUpMbps === "number") {
     wanMetrics.push({
-      label: "UniFi 测速峰值",
+      label: tr("UniFi 测速峰值", "UniFi Speedtest"),
       value: `↓${snap.wan.speedtestDownMbps.toFixed(0)} / ↑${snap.wan.speedtestUpMbps.toFixed(0)} Mbps`,
     });
     if (snap.wan.speedtestAt) {
-      wanMetrics.push({ label: "最近测速时间", value: fmtLocalTime(snap.wan.speedtestAt) });
+      wanMetrics.push({ label: tr("最近测速时间", "Last Speedtest"), value: fmtLocalTime(snap.wan.speedtestAt) });
     }
   }
-  if (snap.wan?.source) wanMetrics.push({ label: "采样源", value: snap.wan.source });
+  if (snap.wan?.source) wanMetrics.push({ label: tr("采样源", "Source"), value: snap.wan.source });
 
   const gwState: HealthState = gwNode?.state ?? (homeSite?.connected ? "operational" : "outage");
 
@@ -581,7 +607,14 @@ export function buildHomeTopologyGraph(
     metrics:
       routerNode?.metrics
         ? nodeMetricsFromRecord(routerNode.metrics)
-        : [{ label: "宿主机宿主态", value: r76s1Node?.ok ? `依赖 ${cfg.r76s1.defaultName} 正常` : "未知" }],
+        : [
+            {
+              label: tr("宿主机宿主态", "Host Dependency"),
+              value: r76s1Node?.ok
+                ? tr(`依赖 ${cfg.r76s1.defaultName} 正常`, `Hosted on ${cfg.r76s1.defaultName} (Healthy)`)
+                : tr("未知", "Unknown"),
+            },
+          ],
   };
 
   const gwTopoNode: NodeWithoutBox = {
@@ -601,9 +634,9 @@ export function buildHomeTopologyGraph(
     badgeText: homeSite ? `${homeSite.deviceOnline}/${homeSite.deviceTotal}` : undefined,
     summary: cfg.gateway.defaultSummary,
     metrics: [
-      ...(homeSite ? [{ label: "UniFi 站点名", value: homeSite.name }] : []),
+      ...(homeSite ? [{ label: tr("UniFi 站点名", "UniFi Site"), value: homeSite.name }] : []),
       ...nodeMetricsFromRecord(gwNode?.metrics),
-      ...(homeSite ? [{ label: "UniFi 在线", value: `${homeSite.deviceOnline}/${homeSite.deviceTotal}` }] : []),
+      ...(homeSite ? [{ label: tr("UniFi 在线", "UniFi Online"), value: `${homeSite.deviceOnline}/${homeSite.deviceTotal}` }] : []),
     ],
   };
 
@@ -722,12 +755,13 @@ export function buildHomeTopologyGraph(
     metrics: nodeMetricsFromRecord(rs422Node?.metrics),
   };
 
+  const r76s2TempVal = r76s2Node?.metrics?.[METRIC_TEMP_KEY_CN] ?? r76s2Node?.metrics?.["Temp"];
   const r76s2TopoNode: NodeWithoutBox = {
     id: cfg.r76s2.id,
     assetId: cfg.r76s2.assetId,
     label: cfg.r76s2.defaultName,
     sublabel: cfg.r76s2.defaultModel,
-    detailLine: `${r76s2Node?.ip ?? cfg.r76s2.defaultIp}${r76s2Node?.metrics?.["温度"] ? ` · ${r76s2Node.metrics["温度"]}` : ""}`,
+    detailLine: `${r76s2Node?.ip ?? cfg.r76s2.defaultIp}${r76s2TempVal ? ` · ${r76s2TempVal}` : ""}`,
     kind: "pve",
     state: r76s2Node?.state ?? "unknown",
     ip: r76s2Node?.ip ?? cfg.r76s2.defaultIp,
@@ -849,14 +883,14 @@ export function buildHomeTopologyGraph(
     extraOtherNode = {
       id: "home-other-devs",
       assetId: "home-dev-other",
-      label: "其他 UniFi 接入设备",
-      sublabel: `${remOnline}/${remainingDevs.length} 在线`,
+      label: tr("其他 UniFi 接入设备", "Other UniFi Access Devices"),
+      sublabel: tr(`${remOnline}/${remainingDevs.length} 在线`, `${remOnline}/${remainingDevs.length} Online`),
       kind: "ap-group",
       state: aggregateDeviceGroupState(remainingDevs),
       uplinkLabel: `${homeDisplayName} LAN`,
       roleBadge: "ACCESS · DISCOVERED",
       badgeText: `${remOnline}/${remainingDevs.length}`,
-      summary: "UniFi 控制器新发现或暂未单独归类的接入设备清单。",
+      summary: tr("UniFi 控制器新发现或暂未单独归类的接入设备清单。", "Newly discovered or uncategorized UniFi access devices."),
       children: remainingDevs,
     };
   }
@@ -917,7 +951,7 @@ export function buildHomeTopologyGraph(
         primaryEdgeLabel: cfg.unas.edgeLabel,
         primaryEdgeStyle: "solid",
         children: extraOtherNode
-          ? [{ node: extraOtherNode, edgeLabel: "LAN 发现", edgeStyle: "solid" }]
+          ? [{ node: extraOtherNode, edgeLabel: tr("LAN 发现", "LAN Discovered"), edgeStyle: "solid" }]
           : [],
       },
       {
@@ -939,10 +973,13 @@ export function buildHomeTopologyGraph(
 
     const vSpec: VerticalBlueprintSpec = {
       viewId: "home",
-      frameTitle: `SYSTEM TOPOLOGY · ${homeDisplayName}核心架构`,
-      title: `${homeDisplayName}核心拓扑（纵向）`,
-      subtitle: `${cfg.wan.label} · ${cfg.r76s1.defaultName} / ${cfg.router.defaultName} · ${cfg.gateway.defaultModel} · 万兆交换与存储算力`,
-      caption: "纵向分层视图 · UniFi / PVE / NAS 实时状态",
+      frameTitle: tr(`SYSTEM TOPOLOGY · ${homeDisplayName}核心架构`, `SYSTEM TOPOLOGY · ${homeDisplayName} Core`),
+      title: tr(`${homeDisplayName}核心拓扑（纵向）`, `${homeDisplayName} Core Topology (Vertical)`),
+      subtitle: tr(
+        `${cfg.wan.label} · ${cfg.r76s1.defaultName} / ${cfg.router.defaultName} · ${cfg.gateway.defaultModel} · 万兆交换与存储算力`,
+        `${cfg.wan.label} · ${cfg.r76s1.defaultName} / ${cfg.router.defaultName} · ${cfg.gateway.defaultModel} · 10G Switching & Storage`,
+      ),
+      caption: tr("纵向分层视图 · UniFi / PVE / NAS 实时状态", "Vertical Layered Blueprint · Live UniFi / PVE / NAS Status"),
       defaultSelectedId: cfg.gateway.id,
       wanNode: wanTopoNode,
       tier2Nodes: [
@@ -953,11 +990,14 @@ export function buildHomeTopologyGraph(
       gatewayNode: gwTopoNode,
       bypassEdge: { label: cfg.wan.wan2EdgeLabel, style: "dashed", state: wanState },
       tierLabels: {
-        t1: "广域网接入边界 (WAN / ONT)",
-        t2: `边界虚拟化与分流路由 (${cfg.r76s1.defaultName} + ${cfg.router.defaultName})`,
-        t3: `核心安全网关 (${cfg.gateway.defaultModel})`,
-        t4: "核心汇聚交换 · 万兆存储 · 服务宿主机",
-        t5: "无线 AP · 备电 · 虚拟化负载",
+        t1: tr("广域网接入边界 (WAN / ONT)", "WAN Access Boundary (WAN / ONT)"),
+        t2: tr(
+          `边界虚拟化与分流路由 (${cfg.r76s1.defaultName} + ${cfg.router.defaultName})`,
+          `Edge Virtualization & Policy Routing (${cfg.r76s1.defaultName} + ${cfg.router.defaultName})`,
+        ),
+        t3: tr(`核心安全网关 (${cfg.gateway.defaultModel})`, `Core Security Gateway (${cfg.gateway.defaultModel})`),
+        t4: tr("核心汇聚交换 · 万兆存储 · 服务宿主机", "Core Aggregation Switches · 10G Storage · Service Hosts"),
+        t5: tr("无线 AP · 备电 · 虚拟化负载", "Wireless APs · Power Protection · Virtualized Guests"),
       },
       columns,
     };
@@ -1073,7 +1113,7 @@ export function buildHomeTopologyGraph(
     gatewayChildren.push({
       id: extraOtherNode.id,
       col: 3,
-      edgeLabel: "LAN 接入",
+      edgeLabel: tr("LAN 接入", "LAN Access"),
       edgeStyle: "solid",
       node: extraOtherNode,
     });
@@ -1117,16 +1157,19 @@ export function buildHomeTopologyGraph(
 
   return layoutTreeGraph(
     "home",
-    `${homeDisplayName}核心拓扑（横向）`,
-    `${cfg.wan.label} · ${cfg.r76s1.defaultName} / ${cfg.router.defaultName} · ${cfg.gateway.defaultModel} · 万兆交换与存储算力`,
+    tr(`${homeDisplayName}核心拓扑（横向）`, `${homeDisplayName} Core Topology (Horizontal)`),
+    tr(
+      `${cfg.wan.label} · ${cfg.r76s1.defaultName} / ${cfg.router.defaultName} · ${cfg.gateway.defaultModel} · 万兆交换与存储算力`,
+      `${cfg.wan.label} · ${cfg.r76s1.defaultName} / ${cfg.router.defaultName} · ${cfg.gateway.defaultModel} · 10G Switching & Storage`,
+    ),
     [rootTree],
     [wan2Edge],
     expand2703 || expand2603 ? 76 : 82,
     cfg.gateway.id,
     {
-      frameTitle: `SYSTEM TOPOLOGY · ${homeDisplayName}核心架构`,
-      caption: "横向分层视图 · UniFi / PVE / NAS 实时状态",
-      columns: HOME_COLUMNS_HORIZ,
+      frameTitle: tr(`SYSTEM TOPOLOGY · ${homeDisplayName}核心架构`, `SYSTEM TOPOLOGY · ${homeDisplayName} Core`),
+      caption: tr("横向分层视图 · UniFi / PVE / NAS 实时状态", "Horizontal Tree Blueprint · Live UniFi / PVE / NAS Status"),
+      columns: getHomeColumnsHoriz(),
     },
   );
 }
@@ -1179,13 +1222,16 @@ export function buildMultiSiteTopologyGraph(snap: HomeInfraStoredSnapshot): Topo
           node: {
             id: `ms:${site.id}:core`,
             assetId: "home-dist-core",
-            label: "核心交换与备电",
-            sublabel: `${swOk}/${switches.length} 在线 · PoE/UPS/RPS`,
+            label: tr("核心交换与备电", "Core Switches & Power"),
+            sublabel: tr(`${swOk}/${switches.length} 在线 · PoE/UPS/RPS`, `${swOk}/${switches.length} Online · PoE/UPS/RPS`),
             kind: "switch",
             state: aggregateDeviceGroupState(switches),
-            roleBadge: "核心分发",
+            roleBadge: tr("核心分发", "DIST · CORE"),
             badgeText: `${swOk}/${switches.length}`,
-            summary: `${resolved.home.swPoe.defaultName}、${resolved.home.swLiyixue.defaultName} 与机柜电源保护。`,
+            summary: tr(
+              `${resolved.home.swPoe.defaultName}、${resolved.home.swLiyixue.defaultName} 与机柜电源保护。`,
+              `${resolved.home.swPoe.defaultName}, ${resolved.home.swLiyixue.defaultName}, and rack power units.`,
+            ),
             children: switches,
             targetSiteTab: "home",
           },
@@ -1196,18 +1242,18 @@ export function buildMultiSiteTopologyGraph(snap: HomeInfraStoredSnapshot): Topo
         children.push({
           id: `ms:${site.id}:wireless`,
           col: 2,
-          edgeLabel: `${wireless.length} 无线与安防`,
+          edgeLabel: tr(`${wireless.length} 无线与安防`, `${wireless.length} Wi-Fi & Security`),
           edgeStyle: "solid",
           node: {
             id: `ms:${site.id}:wireless`,
             assetId: "home-wireless-mesh",
-            label: "全站 Wi-Fi 与安防",
-            sublabel: `${wOk}/${wireless.length} 在线`,
+            label: tr("全站 Wi-Fi 与安防", "Site Wi-Fi & Protect"),
+            sublabel: tr(`${wOk}/${wireless.length} 在线`, `${wOk}/${wireless.length} Online`),
             kind: "ap-group",
             state: aggregateDeviceGroupState(wireless),
-            roleBadge: "无线覆盖",
+            roleBadge: tr("无线覆盖", "ACCESS · WI-FI"),
             badgeText: `${wOk}/${wireless.length}`,
-            summary: `无线 AP 集群与安防节点（共 ${wireless.length} 台）。`,
+            summary: tr(`无线 AP 集群与安防节点（共 ${wireless.length} 台）。`, `Wireless AP cluster and Protect nodes (${wireless.length} total).`),
             children: wireless,
             targetSiteTab: "home",
           },
@@ -1217,18 +1263,18 @@ export function buildMultiSiteTopologyGraph(snap: HomeInfraStoredSnapshot): Topo
         children.push({
           id: `ms:${site.id}:local`,
           col: 2,
-          edgeLabel: "内网算力与存储",
+          edgeLabel: tr("内网算力与存储", "LAN Compute & NAS"),
           edgeStyle: "solid",
           node: {
             id: `ms:${site.id}:local`,
             assetId: "home-compute-storage",
-            label: "本地算力与 NAS 集群",
-            sublabel: `${nodesOk}/${snap.localNodes.length} 健康`,
+            label: tr("本地算力与 NAS 集群", "Local Compute & NAS Cluster"),
+            sublabel: tr(`${nodesOk}/${snap.localNodes.length} 健康`, `${nodesOk}/${snap.localNodes.length} Healthy`),
             kind: "nas",
             state: combineWorstState(snap.localNodes.map((n) => n.state)),
-            roleBadge: "本地节点",
+            roleBadge: tr("本地节点", "LOCAL · NODES"),
             badgeText: `${nodesOk}/${snap.localNodes.length}`,
-            summary: snap.localNodes.map((n) => n.name).slice(0, 6).join("、"),
+            summary: snap.localNodes.map((n) => n.name).slice(0, 6).join(tr("、", ", ")),
             targetSiteTab: "home",
           },
         });
@@ -1290,7 +1336,7 @@ export function buildMultiSiteTopologyGraph(snap: HomeInfraStoredSnapshot): Topo
           children.push({
             id: `ms:${site.id}:${dev.name}`,
             col: 2,
-            edgeLabel: friend ? "有线 AP" : "LAN",
+            edgeLabel: friend ? tr("有线 AP", "Wired AP") : "LAN",
             edgeStyle: friend ? "dashed" : "solid",
             node: {
               id: `ms:${site.id}:${dev.name}`,
@@ -1305,7 +1351,7 @@ export function buildMultiSiteTopologyGraph(snap: HomeInfraStoredSnapshot): Topo
               managedFriend: friend,
               roleBadge: meta.roleBadge,
               badgeText: statusBadgeText({ status: dev.status, managedFriend: friend }),
-              summary: meta.summary ?? `${site.name} 站点下联设备 ${dev.model}`,
+              summary: meta.summary ?? tr(`${site.name} 站点下联设备 ${dev.model}`, `${site.name} downstream device ${dev.model}`),
               metrics: buildDeviceNodeMetrics(dev),
               targetSiteTab: tabKey,
             },
@@ -1315,20 +1361,20 @@ export function buildMultiSiteTopologyGraph(snap: HomeInfraStoredSnapshot): Topo
         children.push({
           id: `ms:${site.id}:integrated`,
           col: 2,
-          edgeLabel: "一体路由",
+          edgeLabel: tr("一体路由", "Integrated"),
           edgeStyle: "solid",
           node: {
             id: `ms:${site.id}:integrated`,
             assetId: isHospital ? resolved.hospital.wifi.assetId : `${siteAssetId}-wifi`,
-            label: isHospital ? resolved.hospital.wifi.displayName : "内置 Wi-Fi 6 + LAN",
-            sublabel: site.wanSummary || `${site.deviceOnline}/${site.deviceTotal} 在线`,
+            label: isHospital ? resolved.hospital.wifi.displayName : tr("内置 Wi-Fi 6 + LAN", "Integrated Wi-Fi 6 + LAN"),
+            sublabel: site.wanSummary || tr(`${site.deviceOnline}/${site.deviceTotal} 在线`, `${site.deviceOnline}/${site.deviceTotal} Online`),
             kind: "ap",
             state: siteState,
             model: site.model,
             version: site.version,
-            roleBadge: isHospital ? resolved.hospital.wifi.roleBadge : "一体化终端",
+            roleBadge: isHospital ? resolved.hospital.wifi.roleBadge : tr("一体化终端", "ACCESS · INTEGRATED"),
             badgeText: `${site.deviceOnline}/${site.deviceTotal}`,
-            summary: `${siteDisplayName} 采用一体化网关与内置无线接入。`,
+            summary: tr(`${siteDisplayName} 采用一体化网关与内置无线接入。`, `${siteDisplayName} uses an all-in-one gateway with integrated Wi-Fi.`),
             children: site.devices,
             targetSiteTab: tabKey,
           },
@@ -1339,7 +1385,11 @@ export function buildMultiSiteTopologyGraph(snap: HomeInfraStoredSnapshot): Topo
     return {
       id: `site:${site.id}`,
       col: 1,
-      edgeLabel: friend ? "外部观测" : site.connected ? "Cloud 在线" : "站点离线",
+      edgeLabel: friend
+        ? tr("外部观测", "External")
+        : site.connected
+          ? tr("Cloud 在线", "Cloud Online")
+          : tr("站点离线", "Site Offline"),
       edgeStyle: friend ? "dashed" : "solid",
       edgeState: friend ? "unknown" : site.connected ? "operational" : "outage",
       node: {
@@ -1353,38 +1403,38 @@ export function buildMultiSiteTopologyGraph(snap: HomeInfraStoredSnapshot): Topo
         version: site.version,
         managedFriend: friend,
         uplinkLabel: site.wanSummary,
-        roleBadge: friend ? "EXT · 外部观测" : "SITE · UNIFI",
-        badgeText: friend ? "观测" : `${site.deviceOnline}/${site.deviceTotal}`,
-        summary: site.wanSummary || `${site.model} 站点网关`,
+        roleBadge: friend ? tr("EXT · 外部观测", "EXT · OBSERVED") : "SITE · UNIFI",
+        badgeText: friend ? tr("观测", "Observed") : `${site.deviceOnline}/${site.deviceTotal}`,
+        summary: site.wanSummary || tr(`${site.model} 站点网关`, `${site.model} site gateway`),
         metrics: [
-          { label: "UniFi 站点名", value: site.name },
-          { label: "设备在线", value: `${site.deviceOnline}/${site.deviceTotal}` },
+          { label: tr("UniFi 站点名", "UniFi Site"), value: site.name },
+          { label: tr("设备在线", "Devices Online"), value: `${site.deviceOnline}/${site.deviceTotal}` },
           ...(site.version ? [{ label: "UniFi OS", value: `v${site.version}` }] : []),
           ...(site.wanMetrics?.ispName ? [{ label: "ISP", value: site.wanMetrics.ispName }] : []),
           ...(typeof site.wanMetrics?.uptimePct === "number"
-            ? [{ label: "WAN 在线率", value: `${site.wanMetrics.uptimePct.toFixed(2)}%` }]
+            ? [{ label: tr("WAN 在线率", "WAN Uptime"), value: `${site.wanMetrics.uptimePct.toFixed(2)}%` }]
             : []),
           ...(typeof site.wanMetrics?.avgLatencyMs === "number"
             ? [
                 {
-                  label: "WAN 延迟",
-                  value: `${site.wanMetrics.avgLatencyMs}ms${typeof site.wanMetrics.maxLatencyMs === "number" ? ` (峰值 ${site.wanMetrics.maxLatencyMs}ms)` : ""}`,
+                  label: tr("WAN 延迟", "WAN Latency"),
+                  value: `${site.wanMetrics.avgLatencyMs}ms${typeof site.wanMetrics.maxLatencyMs === "number" ? tr(` (峰值 ${site.wanMetrics.maxLatencyMs}ms)`, ` (peak ${site.wanMetrics.maxLatencyMs}ms)`) : ""}`,
                 },
               ]
             : []),
           ...(typeof site.wanMetrics?.packetLossPct === "number"
-            ? [{ label: "WAN 丢包", value: `${site.wanMetrics.packetLossPct.toFixed(2)}%` }]
+            ? [{ label: tr("WAN 丢包", "Packet Loss"), value: `${site.wanMetrics.packetLossPct.toFixed(2)}%` }]
             : []),
           ...(typeof site.wanMetrics?.speedtestDownMbps === "number" &&
           typeof site.wanMetrics?.speedtestUpMbps === "number"
             ? [
                 {
-                  label: "UniFi 测速",
+                  label: tr("UniFi 测速", "UniFi Speedtest"),
                   value: `↓${site.wanMetrics.speedtestDownMbps.toFixed(0)} / ↑${site.wanMetrics.speedtestUpMbps.toFixed(0)} Mbps`,
                 },
               ]
             : []),
-          ...(site.wanSummary ? [{ label: "WAN 上联", value: site.wanSummary }] : []),
+          ...(site.wanSummary ? [{ label: tr("WAN 上联", "WAN Uplink"), value: site.wanSummary }] : []),
         ],
         children: site.devices,
         targetSiteTab: tabKey,
@@ -1393,7 +1443,9 @@ export function buildMultiSiteTopologyGraph(snap: HomeInfraStoredSnapshot): Topo
     };
   });
 
-  const captionNames = orderedSites.map((s) => resolved.resolveSiteDisplayName(s.name)).join(" · ") || "多站点全景";
+  const captionNames =
+    orderedSites.map((s) => resolved.resolveSiteDisplayName(s.name)).join(" · ") ||
+    tr("多站点全景", "Multi-Site Overview");
 
   const hubRoot: TreeNodeSpec = {
     id: "cloud-hub",
@@ -1401,17 +1453,20 @@ export function buildMultiSiteTopologyGraph(snap: HomeInfraStoredSnapshot): Topo
     node: {
       id: "cloud-hub",
       assetId: "opl-netfleet-ctrl",
-      label: "UniFi · Tailnet 控制面",
-      sublabel: `${ownedOnlineSites}/${ownedSites.length} 站点 · ${ownedOnlineDevs}/${ownedTotalDevs} 设备`,
+      label: tr("UniFi · Tailnet 控制面", "UniFi · Tailnet Control Plane"),
+      sublabel: tr(
+        `${ownedOnlineSites}/${ownedSites.length} 站点 · ${ownedOnlineDevs}/${ownedTotalDevs} 设备`,
+        `${ownedOnlineSites}/${ownedSites.length} sites · ${ownedOnlineDevs}/${ownedTotalDevs} devices`,
+      ),
       kind: "internet",
       state: hubState,
       focal: true,
       roleBadge: "CONTROL · MULTI-SITE",
       badgeText: `${ownedOnlineSites}/${ownedSites.length}`,
-      summary: "UniFi Site Manager 站点状态与跨站路由",
+      summary: tr("UniFi Site Manager 站点状态与跨站路由", "UniFi Site Manager health and cross-site mesh routing"),
       metrics: [
-        { label: "在线站点", value: `${ownedOnlineSites}/${ownedSites.length}` },
-        { label: "在线设备", value: `${ownedOnlineDevs}/${ownedTotalDevs}` },
+        { label: tr("在线站点", "Sites Online"), value: `${ownedOnlineSites}/${ownedSites.length}` },
+        { label: tr("在线设备", "Devices Online"), value: `${ownedOnlineDevs}/${ownedTotalDevs}` },
       ],
     },
     children: siteSpecs,
@@ -1419,16 +1474,16 @@ export function buildMultiSiteTopologyGraph(snap: HomeInfraStoredSnapshot): Topo
 
   return layoutTreeGraph(
     "multi-site",
-    "多站点全景拓扑",
-    "UniFi 多站点与跨站组网实时状态",
+    tr("多站点全景拓扑", "Multi-Site Overview Topology"),
+    tr("UniFi 多站点与跨站组网实时状态", "Live multi-site UniFi & mesh network status"),
     [hubRoot],
     [],
     84,
     orderedSites[0] ? `site:${orderedSites[0].id}` : "cloud-hub",
     {
-      frameTitle: "SYSTEM TOPOLOGY · 多站点全景",
+      frameTitle: tr("SYSTEM TOPOLOGY · 多站点全景", "SYSTEM TOPOLOGY · Multi-Site Overview"),
       caption: captionNames,
-      columns: MULTI_SITE_COLUMNS,
+      columns: getMultiSiteColumns(),
     },
   );
 }
@@ -1447,19 +1502,19 @@ export function buildSingleSiteTopologyGraph(
   const isHospital = !friend && (lowerName.includes("hospital") || lowerName.includes("branch"));
 
   const wanInspectMetrics: TopoMetric[] = [];
-  if (site.wanMetrics?.ispName) wanInspectMetrics.push({ label: "运营商", value: site.wanMetrics.ispName });
-  if (site.wanMetrics?.externalIp) wanInspectMetrics.push({ label: "出口 IP", value: site.wanMetrics.externalIp });
+  if (site.wanMetrics?.ispName) wanInspectMetrics.push({ label: tr("运营商", "ISP"), value: site.wanMetrics.ispName });
+  if (site.wanMetrics?.externalIp) wanInspectMetrics.push({ label: tr("出口 IP", "External IP"), value: site.wanMetrics.externalIp });
   if (typeof site.wanMetrics?.uptimePct === "number") {
-    wanInspectMetrics.push({ label: "24h 在线率", value: `${site.wanMetrics.uptimePct.toFixed(2)}%` });
+    wanInspectMetrics.push({ label: tr("24h 在线率", "24h Uptime"), value: `${site.wanMetrics.uptimePct.toFixed(2)}%` });
   }
   if (typeof site.wanMetrics?.avgLatencyMs === "number") {
     wanInspectMetrics.push({
-      label: "平均 / 峰值延迟",
+      label: tr("平均 / 峰值延迟", "Avg / Peak Latency"),
       value: `${site.wanMetrics.avgLatencyMs} / ${site.wanMetrics.maxLatencyMs ?? "--"} ms`,
     });
   }
   if (typeof site.wanMetrics?.packetLossPct === "number") {
-    wanInspectMetrics.push({ label: "24h 丢包率", value: `${site.wanMetrics.packetLossPct.toFixed(2)}%` });
+    wanInspectMetrics.push({ label: tr("24h 丢包率", "24h Packet Loss"), value: `${site.wanMetrics.packetLossPct.toFixed(2)}%` });
   }
   if (typeof site.wanMetrics?.speedtestDownMbps === "number" && typeof site.wanMetrics?.speedtestUpMbps === "number") {
     wanInspectMetrics.push({
@@ -1468,10 +1523,11 @@ export function buildSingleSiteTopologyGraph(
     });
   }
 
+  const defaultWanSub = tr("广域网双线 / 主线", "Primary / Dual WAN");
   const wanSub =
     site.wanMetrics?.ispName && typeof site.wanMetrics?.avgLatencyMs === "number"
       ? `${site.wanMetrics.ispName} · ${site.wanMetrics.avgLatencyMs}ms`
-      : site.wanSummary || "广域网双线 / 主线";
+      : site.wanSummary || defaultWanSub;
   const wanBadge =
     typeof site.wanMetrics?.avgLatencyMs === "number"
       ? `${site.wanMetrics.avgLatencyMs}ms`
@@ -1503,19 +1559,22 @@ export function buildSingleSiteTopologyGraph(
     managedFriend: friend,
     uplinkLabel: site.wanSummary,
     roleBadge: friend ? resolved.partner.gateway.roleBadge : "CORE · GATEWAY",
-    badgeText: friend ? "观测" : `${site.deviceOnline}/${site.deviceTotal}`,
+    badgeText: friend ? tr("观测", "Observed") : `${site.deviceOnline}/${site.deviceTotal}`,
     summary: isLab
       ? resolved.lab.gateway.summary
       : isHospital
         ? resolved.hospital.gateway.summary
         : friend
           ? resolved.partner.gateway.summary
-          : `${site.name} (${site.model})，当前在线设备 ${site.deviceOnline}/${site.deviceTotal}。`,
+          : tr(
+              `${site.name} (${site.model})，当前在线设备 ${site.deviceOnline}/${site.deviceTotal}。`,
+              `${site.name} (${site.model}), ${site.deviceOnline}/${site.deviceTotal} devices online.`,
+            ),
     metrics: [
-      { label: "UniFi 站点名", value: site.name },
-      { label: "在线设备", value: `${site.deviceOnline}/${site.deviceTotal}` },
+      { label: tr("UniFi 站点名", "UniFi Site"), value: site.name },
+      { label: tr("在线设备", "Devices Online"), value: `${site.deviceOnline}/${site.deviceTotal}` },
       ...(site.version ? [{ label: "UniFi OS", value: `v${site.version}` }] : []),
-      ...(site.wanSummary ? [{ label: "WAN 状态", value: site.wanSummary }] : []),
+      ...(site.wanSummary ? [{ label: tr("WAN 状态", "WAN Status"), value: site.wanSummary }] : []),
     ],
     children: site.devices,
   };
@@ -1627,6 +1686,9 @@ export function buildSingleSiteTopologyGraph(
             : [],
         });
       }
+      const nasDisconnected =
+        cfg.nas.edgeLabel.includes(EDGE_DISCONNECTED_CHAR_CN) ||
+        cfg.nas.edgeLabel.toLowerCase().includes("down");
       columns.push({
         primaryEdgeLabel: cfg.nas.edgeLabel,
         primaryEdgeStyle: "dashed",
@@ -1643,7 +1705,7 @@ export function buildSingleSiteTopologyGraph(
           model: cfg.nas.model,
           uplinkLabel: cfg.nas.uplinkLabel,
           roleBadge: cfg.nas.roleBadge,
-          badgeText: cfg.nas.edgeLabel.includes("断") ? "链路断开" : "存储",
+          badgeText: nasDisconnected ? tr("链路断开", "Link Down") : tr("存储", "Storage"),
           summary: cfg.nas.summary,
         },
       });
@@ -1653,7 +1715,7 @@ export function buildSingleSiteTopologyGraph(
         id: `${site.id}:wan`,
         assetId: cfg.router.assetId,
         label: cfg.router.displayName,
-        sublabel: wanMetricsLabel(wanSub, cfg.router.ip),
+        sublabel: wanMetricsLabel(wanSub, cfg.router.ip, defaultWanSub),
         kind: "router",
         state: siteState,
         ip: cfg.router.ip,
@@ -1708,21 +1770,21 @@ export function buildSingleSiteTopologyGraph(
       wanNode = {
         id: `${site.id}:wan`,
         assetId: friend ? "partner-wan-01" : `${site.id}-wan`,
-        label: `${site.name} WAN 上联`,
+        label: tr(`${site.name} WAN 上联`, `${site.name} WAN Uplink`),
         sublabel: wanSub,
         kind: "internet",
         state: siteState,
         managedFriend: friend,
-        roleBadge: friend ? "EXT · 双 WAN 上联" : "ACCESS · WAN",
+        roleBadge: friend ? tr("EXT · 双 WAN 上联", "EXT · DUAL WAN") : "ACCESS · WAN",
         badgeText: wanBadge,
-        summary: site.wanSummary || "站点上游广域网接入",
+        summary: site.wanSummary || tr("站点上游广域网接入", "Site upstream WAN access"),
         ...(wanInspectMetrics.length > 0 ? { metrics: wanInspectMetrics } : {}),
       };
       if (downstream.length > 0) {
         for (const dev of downstream) {
           const meta = resolved.resolveSiteDeviceCanonicalMeta(site.name, dev, false);
           columns.push({
-            primaryEdgeLabel: friend ? "有线 AP" : "LAN",
+            primaryEdgeLabel: friend ? tr("有线 AP", "Wired AP") : "LAN",
             primaryEdgeStyle: friend ? "dashed" : "solid",
             primary: {
               id: `${site.id}:${dev.name}`,
@@ -1737,27 +1799,27 @@ export function buildSingleSiteTopologyGraph(
               managedFriend: friend,
               roleBadge: meta.roleBadge,
               badgeText: statusBadgeText({ status: dev.status, managedFriend: friend }),
-              summary: meta.summary ?? `${site.name} 站点下联接入点 ${dev.model}`,
+              summary: meta.summary ?? tr(`${site.name} 站点下联接入点 ${dev.model}`, `${site.name} downstream AP ${dev.model}`),
               metrics: buildDeviceNodeMetrics(dev),
             },
           });
         }
       } else {
         columns.push({
-          primaryEdgeLabel: "内置 Wi-Fi",
+          primaryEdgeLabel: tr("内置 Wi-Fi", "Integrated Wi-Fi"),
           primaryEdgeStyle: "solid",
           primary: {
             id: `${site.id}:builtin-ap`,
             assetId: `${gwAssetId}-wifi`,
             label: `${site.name} Wi-Fi / LAN`,
-            sublabel: "一体化集成接入点",
+            sublabel: tr("一体化集成接入点", "Integrated Access Point"),
             kind: "ap",
             state: siteState,
             model: site.model,
             version: site.version,
             roleBadge: "ACCESS · INTEGRATED",
             badgeText: `${site.deviceOnline}/${site.deviceTotal}`,
-            summary: `${site.name} 采用 ${site.model} 一体机承载无线与有线客户端接入。`,
+            summary: tr(`${site.name} 采用 ${site.model} 一体机承载无线与有线客户端接入。`, `${site.name} uses ${site.model} all-in-one wireless and LAN access.`),
             children: site.devices,
           },
         });
@@ -1768,8 +1830,8 @@ export function buildSingleSiteTopologyGraph(
     return layoutVerticalBlueprint({
       viewId: `site:${site.id}`,
       frameTitle: `SYSTEM TOPOLOGY · ${siteTitle} (${site.name.toUpperCase()})`,
-      title: `${siteTitle} 拓扑（纵向）`,
-      subtitle: `${site.model}${site.version ? ` · v${site.version}` : ""} · 在线 ${site.deviceOnline}/${site.deviceTotal}`,
+      title: tr(`${siteTitle} 拓扑（纵向）`, `${siteTitle} Topology (Vertical)`),
+      subtitle: `${site.model}${site.version ? ` · v${site.version}` : ""} · ${tr(`在线 ${site.deviceOnline}/${site.deviceTotal}`, `Online ${site.deviceOnline}/${site.deviceTotal}`)}`,
       caption: `${siteTitle} · ${site.wanSummary || site.model}`,
       defaultSelectedId: `site:${site.id}`,
       wanNode,
@@ -1778,11 +1840,15 @@ export function buildSingleSiteTopologyGraph(
       gatewayNode,
       bypassEdge,
       tierLabels: {
-        t1: isHospital ? `边界分流路由 (${resolved.hospital.router.model})` : "广域网接入边界 (WAN / CPE)",
-        t2: isLab ? `边界分流路由 (${resolved.lab.router.model})` : undefined,
-        t3: "站点核心安全网关",
-        t4: "下游接入 · 无线覆盖 · 存储终端",
-        t5: isLab ? "无线 Mesh 扩展" : undefined,
+        t1: isHospital
+          ? tr(`边界分流路由 (${resolved.hospital.router.model})`, `Border Policy Router (${resolved.hospital.router.model})`)
+          : tr("广域网接入边界 (WAN / CPE)", "WAN Access Boundary (WAN / CPE)"),
+        t2: isLab
+          ? tr(`边界分流路由 (${resolved.lab.router.model})`, `Border Policy Router (${resolved.lab.router.model})`)
+          : undefined,
+        t3: tr("站点核心安全网关", "Site Core Security Gateway"),
+        t4: tr("下游接入 · 无线覆盖 · 存储终端", "Downstream Access · Wi-Fi Coverage · Storage"),
+        t5: isLab ? tr("无线 Mesh 扩展", "Wireless Mesh Extension") : undefined,
       },
       columns,
     });
@@ -1843,6 +1909,9 @@ export function buildSingleSiteTopologyGraph(
           : [],
       });
     }
+    const nasDisconnected =
+      cfg.nas.edgeLabel.includes(EDGE_DISCONNECTED_CHAR_CN) ||
+      cfg.nas.edgeLabel.toLowerCase().includes("down");
     childSpecs.push({
       id: `${site.id}:nas`,
       col: 2,
@@ -1860,7 +1929,7 @@ export function buildSingleSiteTopologyGraph(
         model: cfg.nas.model,
         uplinkLabel: cfg.nas.uplinkLabel,
         roleBadge: cfg.nas.roleBadge,
-        badgeText: cfg.nas.edgeLabel.includes("断") ? "链路断开" : "存储",
+        badgeText: nasDisconnected ? tr("链路断开", "Link Down") : tr("存储", "Storage"),
         summary: cfg.nas.summary,
       },
     });
@@ -1913,7 +1982,7 @@ export function buildSingleSiteTopologyGraph(
       childSpecs.push({
         id: `${site.id}:${dev.name}`,
         col: 2,
-        edgeLabel: friend ? "有线 AP" : "LAN",
+        edgeLabel: friend ? tr("有线 AP", "Wired AP") : "LAN",
         edgeStyle: friend ? "dashed" : "solid",
         node: {
           id: `${site.id}:${dev.name}`,
@@ -1928,7 +1997,7 @@ export function buildSingleSiteTopologyGraph(
           managedFriend: friend,
           roleBadge: meta.roleBadge,
           badgeText: statusBadgeText({ status: dev.status, managedFriend: friend }),
-          summary: meta.summary ?? `${site.name} 站点下联接入点 ${dev.model}`,
+          summary: meta.summary ?? tr(`${site.name} 站点下联接入点 ${dev.model}`, `${site.name} downstream AP ${dev.model}`),
           metrics: buildDeviceNodeMetrics(dev),
         },
       });
@@ -1941,14 +2010,18 @@ export function buildSingleSiteTopologyGraph(
     node: {
       id: `${site.id}:wan`,
       assetId: isLab ? resolved.lab.cpe.assetId : isHospital ? resolved.hospital.router.assetId : `${site.id}-wan`,
-      label: isLab ? resolved.lab.cpe.displayName : isHospital ? resolved.hospital.router.displayName : `${site.name} WAN 上联`,
+      label: isLab
+        ? resolved.lab.cpe.displayName
+        : isHospital
+          ? resolved.hospital.router.displayName
+          : tr(`${site.name} WAN 上联`, `${site.name} WAN Uplink`),
       sublabel: wanSub,
       kind: isHospital ? "router" : "internet",
       state: siteState,
       managedFriend: friend,
-      roleBadge: friend ? "外部宽带" : "上游链路",
+      roleBadge: friend ? tr("外部宽带", "EXT · WAN") : tr("上游链路", "ACCESS · WAN"),
       badgeText: wanBadge,
-      summary: site.wanSummary || "站点上游广域网接入",
+      summary: site.wanSummary || tr("站点上游广域网接入", "Site upstream WAN access"),
       ...(wanInspectMetrics.length > 0 ? { metrics: wanInspectMetrics } : {}),
     },
     children: [
@@ -1966,8 +2039,8 @@ export function buildSingleSiteTopologyGraph(
   const siteTitle = resolved.resolveSiteDisplayName(site.name);
   return layoutTreeGraph(
     `site:${site.id}`,
-    `${siteTitle} 拓扑（横向）`,
-    `${site.model}${site.version ? ` · v${site.version}` : ""} · 在线 ${site.deviceOnline}/${site.deviceTotal}`,
+    tr(`${siteTitle} 拓扑（横向）`, `${siteTitle} Topology (Horizontal)`),
+    `${site.model}${site.version ? ` · v${site.version}` : ""} · ${tr(`在线 ${site.deviceOnline}/${site.deviceTotal}`, `Online ${site.deviceOnline}/${site.deviceTotal}`)}`,
     [rootSpec],
     [],
     84,
@@ -1975,11 +2048,11 @@ export function buildSingleSiteTopologyGraph(
     {
       frameTitle: `SYSTEM TOPOLOGY · ${siteTitle} (${site.name.toUpperCase()})`,
       caption: `${siteTitle} · ${site.wanSummary || site.model}`,
-      columns: SINGLE_SITE_COLUMNS,
+      columns: getSingleSiteColumns(),
     },
   );
 }
 
-function wanMetricsLabel(wanSub: string, fallbackIp: string): string {
-  return wanSub && wanSub !== "广域网双线 / 主线" ? wanSub : fallbackIp;
+function wanMetricsLabel(wanSub: string, fallbackIp: string, defaultWanSub: string): string {
+  return wanSub && wanSub !== defaultWanSub ? wanSub : fallbackIp;
 }

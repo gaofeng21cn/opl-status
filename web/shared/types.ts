@@ -55,6 +55,7 @@ export type ActiveView = "status" | "home-infra" | "autocast" | "alerts" | "new-
 export interface ServiceView {
   id: string;
   name: string;
+  nameEn?: string;
   region: RegionId;
   tier: ServiceTier;
   group: ServiceGroupId;
@@ -63,6 +64,7 @@ export interface ServiceView {
   kind: ServiceDefinition["kind"] | string;
   endpoint?: string;
   description: string;
+  descriptionEn?: string;
   state: HealthState;
   ok: boolean;
   statusCode: number;
@@ -77,11 +79,17 @@ export interface RegionView {
   id: RegionId;
   priority: number;
   name: string;
+  nameEn?: string;
   tierLabel: string;
+  tierLabelEn?: string;
   roleBadge?: string;
+  roleBadgeEn?: string;
   subtitle: string;
+  subtitleEn?: string;
   costSummary?: string;
+  costSummaryEn?: string;
   billingCycle?: string;
+  billingCycleEn?: string;
   expiresAt?: string | null;
   badgeTone?: "ok" | "neutral";
   sections?: readonly RegionSectionSpec[];
@@ -91,6 +99,7 @@ export interface IncidentView {
   id: number;
   serviceId: string;
   serviceName: string;
+  serviceNameEn?: string;
   visibility: string;
   severity: "major" | "minor";
   status: "open" | "resolved";

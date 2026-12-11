@@ -1,4 +1,5 @@
 import { esc, infraStateLabel, stateLabel } from "./format.ts";
+import { pickLocale, tr } from "./i18n.ts";
 import type { StatusResponse } from "./types.ts";
 
 function positionTooltip(tooltipEl: HTMLElement, target: HTMLElement): void {
@@ -37,12 +38,15 @@ export function initTooltipController(
       const st = (target.dataset.state ?? "unknown") as Parameters<typeof infraStateLabel>[0];
       const summaryText =
         h && h.totalTicks > 0
-          ? `正常 ${h.okTicks}/${h.totalTicks} · 波动 ${h.degradedTicks} · 失联 ${h.offlineTicks}`
-          : "当日暂无心跳记录";
+          ? tr(
+              `正常 ${h.okTicks}/${h.totalTicks} · 波动 ${h.degradedTicks} · 失联 ${h.offlineTicks}`,
+              `OK ${h.okTicks}/${h.totalTicks} · Degraded ${h.degradedTicks} · Offline ${h.offlineTicks}`,
+            )
+          : tr("当日暂无心跳记录", "No heartbeat ticks recorded");
       tooltipEl.innerHTML = `
-        <div class="tip-title">私有基础设施心跳</div>
-        <div class="tip-row"><span>统计日期</span><span class="mono">${esc(homeDay)} (UTC)</span></div>
-        <div class="tip-row"><span>当日定级</span><strong>${esc(infraStateLabel(st))}</strong></div>
+        <div class="tip-title">${esc(tr("私有基础设施心跳", "Private Infrastructure Heartbeat"))}</div>
+        <div class="tip-row"><span>${esc(tr("统计日期", "Date"))}</span><span class="mono">${esc(homeDay)} (UTC)</span></div>
+        <div class="tip-row"><span>${esc(tr("当日定级", "Daily State"))}</span><strong>${esc(infraStateLabel(st))}</strong></div>
         <div class="tip-foot">${esc(summaryText)}</div>
       `;
       activeTarget = target;
@@ -64,13 +68,13 @@ export function initTooltipController(
     }`;
 
     tooltipEl.innerHTML = `
-      <div class="tip-title">${esc(svc.name)}</div>
-      <div class="tip-row"><span>统计日期</span><span class="mono">${esc(day.dayUtc)} (UTC)</span></div>
-      <div class="tip-row"><span>当日状态</span><strong>${esc(stateText)}</strong></div>
-      <div class="tip-row"><span>成功探测</span><span class="tabular">${day.okChecks} / ${day.totalChecks} 次</span></div>
+      <div class="tip-title">${esc(pickLocale(svc.name, svc.nameEn))}</div>
+      <div class="tip-row"><span>${esc(tr("统计日期", "Date"))}</span><span class="mono">${esc(day.dayUtc)} (UTC)</span></div>
+      <div class="tip-row"><span>${esc(tr("当日状态", "Status"))}</span><strong>${esc(stateText)}</strong></div>
+      <div class="tip-row"><span>${esc(tr("成功探测", "Successful Probes"))}</span><span class="tabular">${day.okChecks} / ${day.totalChecks}${esc(tr(" 次", ""))}</span></div>
       ${
         day.totalChecks > 0 && day.avgLatencyMs > 0
-          ? `<div class="tip-row"><span>响应延迟</span><span class="tabular">均值 ${day.avgLatencyMs} ms · 峰值 ${day.maxLatencyMs} ms</span></div>`
+          ? `<div class="tip-row"><span>${esc(tr("响应延迟", "Latency"))}</span><span class="tabular">${esc(tr(`均值 ${day.avgLatencyMs} ms · 峰值 ${day.maxLatencyMs} ms`, `Avg ${day.avgLatencyMs} ms · Max ${day.maxLatencyMs} ms`))}</span></div>`
           : ""
       }
     `;

@@ -17,6 +17,7 @@ import {
   guestStatusLabel,
   infraStateLabel,
 } from "../shared/format.ts";
+import { localizeDynamicText, tr } from "../shared/i18n.ts";
 import { deviceStatusToHealth, isGatewayDevice, nodeMetricsFromRecord, unifiStatusZh } from "./layout.ts";
 import {
   HOME_DEDUP_LOCAL_SHORTNAMES,
@@ -34,22 +35,28 @@ import type {
   UserResourceSortBy,
 } from "./types.ts";
 
+const DEMO_PREVIEW_MARKER = "\u793a\u4f8b\u9884\u89c8";
+const ROOT_VOLUME_CN = "\u7cfb\u7edf\u6839\u76d8";
+
 export function renderInspectorPanel(
   node: TopoNode | undefined,
   graph: TopoGraph,
   opts: { showCloseBtn?: boolean; drawerMode?: boolean } = {},
 ): string {
   return renderBlueprintInspector(node, graph, {
-    emptyHint: "点击拓扑图中任意网关、交换机、AP、存储或虚拟化节点查看实时参数与下联清单。",
+    emptyHint: tr(
+      "点击拓扑图中任意网关、交换机、AP、存储或虚拟化节点查看实时参数与下联清单。",
+      "Click any gateway, switch, AP, storage, or hypervisor node in the topology to inspect live metrics and downstream links.",
+    ),
     showCloseBtn: opts.showCloseBtn,
     drawerMode: opts.drawerMode,
   });
 }
 
 export function visibilityModeLabelZh(mode: string): string {
-  if (mode === "internal_members") return "全部内部成员只读可见";
-  if (mode === "all_authenticated") return "全部登录用户只读可见";
-  return "仅指定成员名单可见";
+  if (mode === "internal_members") return tr("全部内部成员只读可见", "Read-only for internal members");
+  if (mode === "all_authenticated") return tr("全部登录用户只读可见", "Read-only for all signed-in users");
+  return tr("仅指定成员名单可见", "Visible to listed members only");
 }
 
 export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageState): string {
@@ -64,7 +71,7 @@ export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageS
   const installerHref = [origin, "agents", "install-private-probe.sh"].join("/");
   const savedSiteName = hi.cloudTargets?.siteName ?? (shared ? shared.name : "");
   const savedTargetsLines = (hi.cloudTargets?.targets ?? []).map((t) => `${t.name} = ${t.url}`).join("\n");
-  const safeSiteArg = (savedSiteName || (shared ? shared.name : "我的私人空间")).replace(/["`$\\]/g, "");
+  const safeSiteArg = (savedSiteName || (shared ? shared.name : tr("我的私人空间", "My Private Space"))).replace(/["`$\\]/g, "");
   const oneLineInstallCmd = state.newTokenPlaintext
     ? `curl -fsSL ${installerHref} | bash -s -- --url ${origin} --token ${state.newTokenPlaintext} --site "${safeSiteArg}"`
     : "";
@@ -73,10 +80,20 @@ export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageS
     ? `
       <div class="notice-bar" style="margin-bottom:12px;border-color:var(--ok);background:color-mix(in srgb,var(--ok) 10%,var(--bg-card))">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
-          <span style="font-weight:600">已签发新的${shared ? "共享大屏" : "私人空间"}上报令牌（明文仅展示一次，多台算力机可各自执行下方一键命令自动联邦汇聚）：</span>
+          <span style="font-weight:600">${esc(
+            shared
+              ? tr(
+                  "已签发新的共享大屏上报令牌（明文仅展示一次，多台算力机可各自执行下方一键命令自动联邦汇聚）：",
+                  "Issued new shared space ingest token (shown once in plaintext; run the command below across multiple compute nodes to federate):",
+                )
+              : tr(
+                  "已签发新的私人空间上报令牌（明文仅展示一次，多台算力机可各自执行下方一键命令自动联邦汇聚）：",
+                  "Issued new private space ingest token (shown once in plaintext; run the command below on any node to report telemetry):",
+                ),
+          )}</span>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
-            <button type="button" id="copy-raw-token-btn" class="btn btn-sm" data-copy-text="${esc(state.newTokenPlaintext)}">复制纯 Token</button>
-            <button type="button" id="copy-install-cmd-btn" class="btn btn-sm btn-primary" data-copy-text="${esc(oneLineInstallCmd)}">一键复制安装命令</button>
+            <button type="button" id="copy-raw-token-btn" class="btn btn-sm" data-copy-text="${esc(state.newTokenPlaintext)}">${esc(tr("复制纯 Token", "Copy Raw Token"))}</button>
+            <button type="button" id="copy-install-cmd-btn" class="btn btn-sm btn-primary" data-copy-text="${esc(oneLineInstallCmd)}">${esc(tr("一键复制安装命令", "Copy Install Command"))}</button>
           </div>
         </div>
         <code class="mono" style="display:block;padding:8px 10px;border-radius:8px;background:var(--bg-subtle);user-select:all;word-break:break-all">${esc(oneLineInstallCmd)}</code>
@@ -93,20 +110,31 @@ export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageS
             <div style="min-width:0;flex:1">
               <strong>${esc(tk.label)}</strong>
               <span class="badge badge-neutral mono" style="margin-left:6px">${esc(tk.prefix)}…</span>
-              <div class="resource-id-sub mono">权限域：${esc(tk.scopes.join(", "))} · 创建于 ${esc(fmtLocalTime(tk.createdAt))}${tk.lastUsedAt ? ` · 最近上报 ${esc(fmtLocalTime(tk.lastUsedAt))}` : " · 尚未使用"}</div>
+              <div class="resource-id-sub mono">${esc(
+                tr(
+                  `权限域：${tk.scopes.join(", ")} · 创建于 ${fmtLocalTime(tk.createdAt)}${tk.lastUsedAt ? ` · 最近上报 ${fmtLocalTime(tk.lastUsedAt)}` : " · 尚未使用"}`,
+                  `Scopes: ${tk.scopes.join(", ")} · Created ${fmtLocalTime(tk.createdAt)}${tk.lastUsedAt ? ` · Last push ${fmtLocalTime(tk.lastUsedAt)}` : " · Never used"}`,
+                ),
+              )}</div>
             </div>
-            <button type="button" class="btn btn-sm" data-revoke-tenant-token="${esc(tk.id)}">吊销</button>
+            <button type="button" class="btn btn-sm" data-revoke-tenant-token="${esc(tk.id)}">${esc(tr("吊销", "Revoke"))}</button>
           </div>
         `,
           )
           .join("")
-      : `<div class="mini-item"><span style="color:var(--text-muted)">当前尚未签发上报令牌，点击下方按钮生成直属本空间的 <code>opls_</code> Bearer Token。</span></div>`;
+      : `<div class="mini-item"><span style="color:var(--text-muted)">${tr(
+          "当前尚未签发上报令牌，点击下方按钮生成直属本空间的 <code>opls_</code> Bearer Token。",
+          "No ingest tokens issued yet. Click Generate Token above to issue an <code>opls_</code> Bearer token.",
+        )}</span></div>`;
 
-  const isDemoPreview = Boolean(hi.snapshot?.sites?.[0]?.name?.includes("示例预览"));
+  const isDemoPreview = Boolean(
+    hi.snapshot?.sites?.[0]?.name?.includes(DEMO_PREVIEW_MARKER) ||
+      hi.snapshot?.sites?.[0]?.name?.toLowerCase().includes("sample preview"),
+  );
   const demoBtnHtml = !hi.snapshot
-    ? `<button type="button" id="load-demo-snapshot-btn" class="btn btn-sm" title="免配置在当前加密空间生成一份示例预览效果">${shared ? "一键预览算力集群示例" : "一键预览示例拓扑"}</button>`
+    ? `<button type="button" id="load-demo-snapshot-btn" class="btn btn-sm" title="${esc(tr("免配置在当前加密空间生成一份示例预览效果", "Generate a zero-config sample preview inside this encrypted space"))}">${esc(shared ? tr("一键预览算力集群示例", "Preview Compute Cluster Sample") : tr("一键预览示例拓扑", "Preview Sample Topology"))}</button>`
     : isDemoPreview && shared
-      ? `<button type="button" id="clear-demo-snapshot-btn" class="btn btn-sm" title="清空当前示例预览并恢复为空白待接入状态">清除示例恢复空白</button>`
+      ? `<button type="button" id="clear-demo-snapshot-btn" class="btn btn-sm" title="${esc(tr("清空当前示例预览并恢复为空白待接入状态", "Clear sample preview and restore blank awaiting-ingest state"))}">${esc(tr("清除示例恢复空白", "Clear Sample Preview"))}</button>`
       : "";
 
   const sharedGovernanceHtml = shared
@@ -114,41 +142,41 @@ export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageS
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-bottom:14px">
         <div style="padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column;gap:8px">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-            <strong style="font-size:13px">空间可见范围与查看者脱敏策略</strong>
+            <strong style="font-size:13px">${esc(tr("空间可见范围与查看者脱敏策略", "Visibility Scope & Viewer Privacy Policy"))}</strong>
             <span class="badge badge-neutral mono">/spaces/${esc(shared.slug)}</span>
           </div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-            <input type="text" id="shared-space-name-input" value="${esc(shared.name)}" placeholder="共享大屏名称（如：课题组计算资源）" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px" />
+            <input type="text" id="shared-space-name-input" value="${esc(shared.name)}" placeholder="${esc(tr("共享大屏名称（如：课题组计算资源）", "Shared dashboard name (e.g. Lab Compute Pool)"))}" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px" />
             <select id="shared-space-visibility-select" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px">
-              <option value="internal_members" ${shared.visibilityMode === "internal_members" ? "selected" : ""}>内部成员自动只读可见（推荐）</option>
-              <option value="members_only" ${shared.visibilityMode === "members_only" ? "selected" : ""}>仅右侧名单内成员可见</option>
-              <option value="all_authenticated" ${shared.visibilityMode === "all_authenticated" ? "selected" : ""}>全部登录用户只读可见</option>
+              <option value="internal_members" ${shared.visibilityMode === "internal_members" ? "selected" : ""}>${esc(tr("内部成员自动只读可见（推荐）", "Internal members read-only (Recommended)"))}</option>
+              <option value="members_only" ${shared.visibilityMode === "members_only" ? "selected" : ""}>${esc(tr("仅右侧名单内成员可见", "Listed members only"))}</option>
+              <option value="all_authenticated" ${shared.visibilityMode === "all_authenticated" ? "selected" : ""}>${esc(tr("全部登录用户只读可见", "All signed-in users read-only"))}</option>
             </select>
           </div>
-          <input type="text" id="shared-space-desc-input" value="${esc(shared.description)}" placeholder="大屏副标题说明（如：实验室 GPU 工作站、推理节点与共享数据集 NAS 实时负载）" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px" />
-          <input type="text" id="shared-space-domains-input" value="${esc(shared.viewerDomains.join(", "))}" placeholder="额外自动放行只读查看的邮箱后缀（可选，逗号分隔，如 lab.example.org）" class="mono" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12px" />
+          <input type="text" id="shared-space-desc-input" value="${esc(shared.description)}" placeholder="${esc(tr("大屏副标题说明（如：实验室 GPU 工作站、推理节点与共享数据集 NAS 实时负载）", "Subtitle (e.g. Lab GPU workstations, inference nodes, and shared NAS load)"))}" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px" />
+          <input type="text" id="shared-space-domains-input" value="${esc(shared.viewerDomains.join(", "))}" placeholder="${esc(tr("额外自动放行只读查看的邮箱后缀（可选，逗号分隔，如 lab.example.org）", "Additional allowed viewer email domains (optional, comma-separated)"))}" class="mono" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12px" />
           <label class="check-field" style="font-size:12px;margin:2px 0">
             <input type="checkbox" id="shared-space-hide-ip-checkbox" ${shared.hideIpForViewers ? "checked" : ""} />
-            对普通查看成员隐藏节点内网 IP（若需组内同学查看空闲机器内网 IP 连 SSH 可取消勾选）
+            ${esc(tr("对普通查看成员隐藏节点内网 IP（若需组内同学查看空闲机器内网 IP 连 SSH 可取消勾选）", "Mask LAN IPs for read-only viewers (uncheck so team members can see idle node IPs for SSH)"))}
           </label>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-            <button type="button" id="save-shared-space-settings-btn" class="btn btn-sm btn-primary">保存范围与脱敏设置</button>
-            ${shared.canDelete ? `<button type="button" id="delete-shared-space-btn" class="btn btn-sm" style="color:var(--bad)">删除此共享大屏</button>` : ""}
+            <button type="button" id="save-shared-space-settings-btn" class="btn btn-sm btn-primary">${esc(tr("保存范围与脱敏设置", "Save Visibility & Privacy"))}</button>
+            ${shared.canDelete ? `<button type="button" id="delete-shared-space-btn" class="btn btn-sm" style="color:var(--bad)">${esc(tr("删除此共享大屏", "Delete Shared Space"))}</button>` : ""}
           </div>
         </div>
         <div style="padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column;gap:8px">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-            <strong style="font-size:13px">空间管理员（Admin）与指定查看成员（Viewer）</strong>
-            <span class="badge badge-neutral">${(shared.members ?? []).length} 人在列</span>
+            <strong style="font-size:13px">${esc(tr("空间管理员（Admin）与指定查看成员（Viewer）", "Space Admins & Explicit Viewers"))}</strong>
+            <span class="badge badge-neutral">${esc(tr(`${(shared.members ?? []).length} 人在列`, `${(shared.members ?? []).length} listed`))}</span>
           </div>
-          <p style="margin:0;font-size:12px;color:var(--text-muted)">支持粘贴个人邮箱（逗号或空格分隔）补充不在企业域名内的课题组成员，或单独指定 1–2 位负责维护探针的协管员：</p>
+          <p style="margin:0;font-size:12px;color:var(--text-muted)">${esc(tr("支持粘贴个人邮箱（逗号或空格分隔）补充不在企业域名内的课题组成员，或单独指定 1–2 位负责维护探针的协管员：", "Add external collaborators by email (comma- or space-separated) or grant co-admin access for probe maintenance:"))}</p>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
-            <input type="text" id="shared-space-member-emails-input" placeholder="输入邮箱（支持逗号分隔批量添加）" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);flex:1;min-width:170px;font-size:12.5px" />
+            <input type="text" id="shared-space-member-emails-input" placeholder="${esc(tr("输入邮箱（支持逗号分隔批量添加）", "Enter email(s), comma-separated"))}" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);flex:1;min-width:170px;font-size:12.5px" />
             <select id="shared-space-member-role-select" style="padding:6px 8px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px">
-              <option value="viewer">只读查看</option>
-              <option value="admin">空间管理</option>
+              <option value="viewer">${esc(tr("只读查看", "Viewer"))}</option>
+              <option value="admin">${esc(tr("空间管理", "Admin"))}</option>
             </select>
-            <button type="button" id="add-shared-space-member-btn" class="btn btn-sm btn-primary">授权</button>
+            <button type="button" id="add-shared-space-member-btn" class="btn btn-sm btn-primary">${esc(tr("授权", "Grant"))}</button>
           </div>
           <div class="home-details-stack" style="max-height:155px;overflow-y:auto;margin-top:2px">
             ${
@@ -159,14 +187,14 @@ export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageS
                   <div class="mini-item" style="align-items:center;gap:8px">
                     <div style="min-width:0;flex:1">
                       <strong class="mono" style="font-size:12px">${esc(m.email)}</strong>
-                      <span class="badge ${m.role === "admin" ? "badge-ok" : "badge-neutral"}" style="margin-left:6px">${m.role === "admin" ? "空间管理" : "只读查看"}</span>
+                      <span class="badge ${m.role === "admin" ? "badge-ok" : "badge-neutral"}" style="margin-left:6px">${esc(m.role === "admin" ? tr("空间管理", "Admin") : tr("只读查看", "Viewer"))}</span>
                     </div>
-                    <button type="button" class="btn btn-sm" data-toggle-shared-member="${esc(m.email)}" data-next-role="${m.role === "admin" ? "viewer" : "admin"}">${m.role === "admin" ? "改为只读" : "升为管理"}</button>
-                    <button type="button" class="btn btn-sm" data-remove-shared-member="${esc(m.email)}">移除</button>
+                    <button type="button" class="btn btn-sm" data-toggle-shared-member="${esc(m.email)}" data-next-role="${m.role === "admin" ? "viewer" : "admin"}">${esc(m.role === "admin" ? tr("改为只读", "Make Viewer") : tr("升为管理", "Make Admin"))}</button>
+                    <button type="button" class="btn btn-sm" data-remove-shared-member="${esc(m.email)}">${esc(tr("移除", "Remove"))}</button>
                   </div>`,
                     )
                     .join("")
-                : `<div class="mini-item"><span style="color:var(--text-muted)">暂无显式名单成员</span></div>`
+                : `<div class="mini-item"><span style="color:var(--text-muted)">${esc(tr("暂无显式名单成员", "No explicit member entries yet"))}</span></div>`
             }
           </div>
         </div>
@@ -174,13 +202,26 @@ export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageS
     `
     : "";
 
-  const headingText = shared ? `「${shared.name}」共享大屏管理与采集凭证中心` : "我的私人空间快速接入向导与凭证中心";
+  const headingText = shared
+    ? tr(`「${shared.name}」共享大屏管理与采集凭证中心`, `"${shared.name}" Shared Space Governance & Ingest Tokens`)
+    : tr("我的私人空间快速接入向导与凭证中心", "Private Space Onboarding & Token Center");
   const subheadingHtml = shared
-    ? `采集凭证直属共享空间 <code>space:${esc(shared.slug)}</code>（与个人账号解耦，人员轮换不影响大屏运行）；只读查看成员无法看到下方 Token 与管理项，失联告警仅投递给本空间管理员。`
-    : `基于当前身份 OIDC <code>sub=${esc(space?.tenantSub ?? hi.tenantSub ?? "self")}</code> 与 HKDF + AES-256-GCM 独立密文隔离，仅你本人登录后可见，其他管理员无法跨租户解密。`;
+    ? tr(
+        `采集凭证直属共享空间 <code>space:${esc(shared.slug)}</code>（与个人账号解耦，人员轮换不影响大屏运行）；只读查看成员无法看到下方 Token 与管理项，失联告警仅投递给本空间管理员。`,
+        `Ingest tokens belong directly to <code>space:${esc(shared.slug)}</code> (decoupled from individual accounts); read-only viewers never see tokens or management controls.`,
+      )
+    : tr(
+        `基于当前身份 OIDC <code>sub=${esc(space?.tenantSub ?? hi.tenantSub ?? "self")}</code> 与 HKDF + AES-256-GCM 独立密文隔离，仅你本人登录后可见，其他管理员无法跨租户解密。`,
+        `Encrypted per-tenant via OIDC <code>sub=${esc(space?.tenantSub ?? hi.tenantSub ?? "self")}</code> + HKDF + AES-256-GCM; visible only to your account.`,
+      );
+
+  const placeholderTargets = tr(
+    "实验接口 = https://lab-demo.example.test/healthz\n文档服务 = https://docs.example.test/",
+    "Lab API = https://lab-demo.example.test/healthz\nDocs Portal = https://docs.example.test/",
+  );
 
   return `
-    <section class="section-card" aria-label="空间配置向导与接入凭证" style="margin-bottom:16px">
+    <section class="section-card" aria-label="${esc(tr("空间配置向导与接入凭证", "Space Onboarding & Ingest Credentials"))}" style="margin-bottom:16px">
       <div class="subpack-header" style="padding:0;border:0;background:transparent;margin-bottom:12px">
         <div>
           <h2 style="margin:0">${esc(headingText)}</h2>
@@ -196,31 +237,37 @@ export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageS
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-bottom:14px">
         <div style="padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column;gap:8px">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-            <strong style="font-size:13px">接入方式一（零安装）：网页直配云端定时探活</strong>
-            <span class="badge badge-ok">免服务器</span>
+            <strong style="font-size:13px">${esc(tr("接入方式一（零安装）：网页直配云端定时探活", "Option 1 (Zero-Install): Cloud HTTP Availability Probes"))}</strong>
+            <span class="badge badge-ok">${esc(tr("免服务器", "Agentless"))}</span>
           </div>
-          <p style="margin:0;font-size:12px;color:var(--text-muted)">无需部署脚本或签发 Token。每行填入一个公网可达的 HTTP/HTTPS 地址，由云端每 5 分钟自动加密巡检并绘图：</p>
-          <input type="text" id="cloud-targets-site-name" value="${esc(savedSiteName)}" placeholder="${esc(shared ? "站点组名称（如：课题组公网推理端点）" : "私人空间名称（如：我的实验与个人服务）")}" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px" />
-          <textarea id="cloud-targets-textarea" rows="4" placeholder="实验接口 = https://lab-demo.example.test/healthz&#10;文档服务 = https://docs.example.test/" class="mono" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12px;resize:vertical">${esc(savedTargetsLines)}</textarea>
+          <p style="margin:0;font-size:12px;color:var(--text-muted)">${esc(tr("无需部署脚本或签发 Token。每行填入一个公网可达的 HTTP/HTTPS 地址，由云端每 5 分钟自动加密巡检并绘图：", "No agent or token required. Enter one public HTTP/HTTPS endpoint per line for automated 5-minute encrypted probing:"))}</p>
+          <input type="text" id="cloud-targets-site-name" value="${esc(savedSiteName)}" placeholder="${esc(shared ? tr("站点组名称（如：课题组公网推理端点）", "Group name (e.g. Lab Public Endpoints)") : tr("私人空间名称（如：我的实验与个人服务）", "Space name (e.g. Personal Services)"))}" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px" />
+          <textarea id="cloud-targets-textarea" rows="4" placeholder="${esc(placeholderTargets)}" class="mono" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12px;resize:vertical">${esc(savedTargetsLines)}</textarea>
           <div>
-            <button type="button" id="save-cloud-targets-btn" class="btn btn-sm btn-primary">保存并立即探测</button>
+            <button type="button" id="save-cloud-targets-btn" class="btn btn-sm btn-primary">${esc(tr("保存并立即探测", "Save & Probe Now"))}</button>
           </div>
         </div>
         <div style="padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column;gap:8px">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-            <strong style="font-size:13px">接入方式二（内网 GPU 算力机 / NAS）：单文件零依赖探针</strong>
-            <a class="btn btn-sm" href="${esc(probeDownloadHref)}" download="private-probe.py">下载 private-probe.py</a>
+            <strong style="font-size:13px">${esc(tr("接入方式二（内网 GPU 算力机 / NAS）：单文件零依赖探针", "Option 2 (LAN GPU Nodes / NAS): Zero-Dependency Single-File Probe"))}</strong>
+            <a class="btn btn-sm" href="${esc(probeDownloadHref)}" download="private-probe.py">${esc(tr("下载 private-probe.py", "Download private-probe.py"))}</a>
           </div>
-          <p style="margin:0;font-size:12px;color:var(--text-muted)">适合无公网入站端口的共享 Linux GPU 工作站（普通账号免 <code>sudo</code>）、Mac Studio、PVE 或 NAS：签发下方 <code>opls_</code> 令牌后运行 <code>python3 private-probe.py --install --url ${esc(origin)} --token &lt;TOKEN&gt;</code>（可在 <code>private-probe.env</code> 配置 <code>PROBE_NODES</code> 一并汇总同网段多台算力机）：</p>
+          <p style="margin:0;font-size:12px;color:var(--text-muted)">${tr(
+            `适合无公网入站端口的共享 Linux GPU 工作站（普通账号免 <code>sudo</code>）、Mac Studio、PVE 或 NAS：签发下方 <code>opls_</code> 令牌后运行 <code>python3 private-probe.py --install --url ${esc(origin)} --token &lt;TOKEN&gt;</code>（可在 <code>private-probe.env</code> 配置 <code>PROBE_NODES</code> 一并汇总同网段多台算力机）：`,
+            `Ideal for firewalled Linux GPU workstations (runs unprivileged without <code>sudo</code>), Mac Studio, Proxmox VE, or NAS: issue an <code>opls_</code> token below and run <code>python3 private-probe.py --install --url ${esc(origin)} --token &lt;TOKEN&gt;</code>:`,
+          )}</p>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-            <input type="text" id="new-tenant-token-label" placeholder="${esc(shared ? "算力节点备注（如 gpu-4090-01、lab-nas）" : "节点备注（如 home-mac 或 nas）")}" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);flex:1;min-width:180px;font-size:12.5px" />
-            <button type="button" id="create-tenant-token-btn" class="btn btn-sm btn-primary">生成令牌</button>
+            <input type="text" id="new-tenant-token-label" placeholder="${esc(shared ? tr("算力节点备注（如 gpu-4090-01、lab-nas）", "Node label (e.g. gpu-4090-01, lab-nas)") : tr("节点备注（如 home-mac 或 nas）", "Node label (e.g. home-mac or nas)"))}" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);flex:1;min-width:180px;font-size:12.5px" />
+            <button type="button" id="create-tenant-token-btn" class="btn btn-sm btn-primary">${esc(tr("生成令牌", "Generate Token"))}</button>
           </div>
           <div class="home-details-stack" style="margin-top:2px">${tokenRows}</div>
         </div>
       </div>
       <details style="font-size:12px;color:var(--text-muted)">
-        <summary style="cursor:pointer;font-weight:500">查看采集端推送 API 示例（支持随 payload 动态附带自定义 <code>topologyConfig</code>）</summary>
+        <summary style="cursor:pointer;font-weight:500">${tr(
+          "查看采集端推送 API 示例（支持随 payload 动态附带自定义 <code>topologyConfig</code>）",
+          "View Ingest API cURL Example (supports custom <code>topologyConfig</code> in payload)",
+        )}</summary>
         <pre class="mono" style="margin:8px 0 0;padding:10px 12px;border-radius:8px;background:var(--bg-subtle);border:1px solid var(--border);overflow-x:auto;white-space:pre">curl -fsS -X POST "${esc(origin)}/api/ingest/home-infra" \\
   -H "Authorization: Bearer opls_your_space_token" \\
   -H "Content-Type: application/json" \\
@@ -304,7 +351,7 @@ function resolveLocalNodeCanonical(
         name: cfg.gateway.defaultName,
         model: cfg.gateway.defaultModel,
         domain: "network",
-        domainLabel: "核心网关",
+        domainLabel: tr("核心网关", "Core Gateway"),
         entityKind: "physical",
       };
     case cfg.r76s1.id:
@@ -313,7 +360,7 @@ function resolveLocalNodeCanonical(
         name: cfg.r76s1.defaultName,
         model: cfg.r76s1.defaultModel,
         domain: "compute",
-        domainLabel: "物理宿主机",
+        domainLabel: tr("物理宿主机", "Hypervisor Host"),
         entityKind: "host",
         childCount: 1,
       };
@@ -324,7 +371,7 @@ function resolveLocalNodeCanonical(
         model: cfg.router.defaultModel,
         domain: "network",
         domains: ["network", "compute"],
-        domainLabel: "分流边界路由",
+        domainLabel: tr("分流边界路由", "Border Router"),
         entityKind: "vm",
         parentAssetId: cfg.r76s1.assetId,
         guestTag: "VM 100",
@@ -335,7 +382,7 @@ function resolveLocalNodeCanonical(
         name: cfg.r76s2.defaultName,
         model: cfg.r76s2.defaultModel,
         domain: "compute",
-        domainLabel: "物理宿主机",
+        domainLabel: tr("物理宿主机", "Hypervisor Host"),
         entityKind: "host",
         childCount: 2,
       };
@@ -345,7 +392,7 @@ function resolveLocalNodeCanonical(
         name: cfg.unas.defaultName,
         model: cfg.unas.defaultModel,
         domain: "storage",
-        domainLabel: "存储与 NAS",
+        domainLabel: tr("存储与 NAS", "Storage & NAS"),
         entityKind: "physical",
       };
     case cfg.rs422.id:
@@ -354,7 +401,7 @@ function resolveLocalNodeCanonical(
         name: cfg.rs422.defaultName,
         model: cfg.rs422.defaultModel,
         domain: "storage",
-        domainLabel: "全闪热存储",
+        domainLabel: tr("全闪热存储", "All-Flash NAS"),
         entityKind: "physical",
       };
     case cfg.haos.id:
@@ -363,7 +410,7 @@ function resolveLocalNodeCanonical(
         name: cfg.haos.defaultName,
         model: cfg.haos.defaultModel,
         domain: "compute",
-        domainLabel: "自动化中枢",
+        domainLabel: tr("自动化中枢", "Automation Hub"),
         entityKind: "vm",
         parentAssetId: cfg.r76s2.assetId,
         guestTag: "VM 101",
@@ -374,7 +421,7 @@ function resolveLocalNodeCanonical(
         name: cfg.scrypted.defaultName,
         model: cfg.scrypted.defaultModel,
         domain: "compute",
-        domainLabel: "视频桥接容器",
+        domainLabel: tr("视频桥接容器", "Video Bridge"),
         entityKind: "lxc",
         parentAssetId: cfg.r76s2.assetId,
         guestTag: "LXC 102",
@@ -385,7 +432,7 @@ function resolveLocalNodeCanonical(
         name: cfg.ups.defaultName,
         model: cfg.ups.defaultModel,
         domain: "power",
-        domainLabel: "电源保护",
+        domainLabel: tr("电源保护", "Power Protection"),
         entityKind: "physical",
       };
     case cfg.rps.id:
@@ -394,7 +441,7 @@ function resolveLocalNodeCanonical(
         name: cfg.rps.defaultName,
         model: cfg.rps.defaultModel,
         domain: "power",
-        domainLabel: "电源保护",
+        domainLabel: tr("电源保护", "Power Protection"),
         entityKind: "physical",
       };
     default:
@@ -410,7 +457,12 @@ function resolveLocalNodeCanonical(
               : category === "gateway" || category === "router"
                 ? "network"
                 : "compute",
-        domainLabel: category === "nas" ? "存储与 NAS" : category === "power" ? "电源保护" : "算力与服务",
+        domainLabel:
+          category === "nas"
+            ? tr("存储与 NAS", "Storage & NAS")
+            : category === "power"
+              ? tr("电源保护", "Power Protection")
+              : tr("算力与服务", "Compute & Services"),
         entityKind: "physical",
       };
   }
@@ -424,13 +476,14 @@ function inventorySiteRank(row: InventoryRow, primaryHomeLabel: string): number 
 
 function inventoryTierRank(row: InventoryRow): number {
   const id = row.assetId ?? "";
+  const dl = row.domainLabel.toLowerCase();
   if (id.includes("-ont-") || id.includes("-cpe-") || (!row.parentAssetId && id.includes("-br-"))) return 10;
-  if (id.includes("-gw-") || row.domainLabel.includes("网关")) return 20;
-  if (id.includes("-sw-") || row.domainLabel === "核心交换") return 30;
+  if (id.includes("-gw-") || dl.includes("gateway") || row.domainLabel === tr("核心网关", "Core Gateway") || row.domainLabel === tr("站点网关", "Site Gateway")) return 20;
+  if (id.includes("-sw-") || dl.includes("switch") || row.domainLabel === tr("核心交换", "Core Switch")) return 30;
   if (row.entityKind === "host" || id.includes("-hv-") || row.domain === "compute") return 40;
   if (row.domain === "storage" || id.includes("-nas-")) return 50;
-  if (id.includes("-ap-") || id.includes("-wifi-") || row.domainLabel === "无线 AP") return 66;
-  if (id.includes("-cam-") || id.includes("-kvm-") || row.domainLabel === "Protect 安防") return 70;
+  if (id.includes("-ap-") || id.includes("-wifi-") || dl.includes("wireless") || row.domainLabel === tr("无线 AP", "Wireless AP")) return 66;
+  if (id.includes("-cam-") || id.includes("-kvm-") || dl.includes("protect")) return 70;
   if (id.includes("-pwr-ups")) return 80;
   if (id.includes("-pwr-rps")) return 81;
   if (row.domain === "power" || id.includes("-pwr-")) return 82;
@@ -483,7 +536,11 @@ export function buildInventoryRows(
       siteLabel: primaryHomeLabel,
       ip: n.ip,
       state: n.state,
-      statusText: n.ok ? (typeof n.latencyMs === "number" ? `在线 · ${n.latencyMs}ms` : "在线") : "异常",
+      statusText: n.ok
+        ? typeof n.latencyMs === "number"
+          ? tr(`在线 · ${n.latencyMs}ms`, `Online · ${n.latencyMs}ms`)
+          : tr("在线", "Online")
+        : tr("异常", "Fault"),
       summary: metricText || n.summary,
       targetTab: "home",
       targetNodeId: n.id,
@@ -519,14 +576,14 @@ export function buildInventoryRows(
         modelOrRole: dev.model,
         domain: isPower ? "power" : "network",
         domainLabel: isPower
-          ? "电源保护"
+          ? tr("电源保护", "Power Protection")
           : isSwitch
-            ? "核心交换"
+            ? tr("核心交换", "Core Switch")
             : isGw
-              ? "站点网关"
+              ? tr("站点网关", "Site Gateway")
               : isCamera
-                ? "Protect 安防"
-                : "无线 AP",
+                ? tr("Protect 安防", "Protect Security")
+                : tr("无线 AP", "Wireless AP"),
         entityKind: "physical",
         siteLabel: siteZh,
         ip: dev.ip || "--",
@@ -603,17 +660,18 @@ export function renderInventorySection(snap: HomeInfraStoredSnapshot, state: Hom
     filteredInventory.filter((r) => r.entityKind === "host" && r.assetId).map((r) => r.assetId!),
   );
 
+  const visibleTotalCount = allInventory.filter((r) => state.showFriendDevices || !r.managedFriend).length;
   const filterPills: Array<{ id: InventoryDomainFilter; label: string }> = [
-    { id: "all", label: `全部 (${allInventory.filter((r) => state.showFriendDevices || !r.managedFriend).length})` },
-    { id: "network", label: "网络与站点" },
-    { id: "compute", label: "算力与虚拟化" },
-    { id: "storage", label: "存储与 NAS" },
-    { id: "power", label: "电源保护" },
+    { id: "all", label: tr(`全部 (${visibleTotalCount})`, `All (${visibleTotalCount})`) },
+    { id: "network", label: tr("网络与站点", "Network & Sites") },
+    { id: "compute", label: tr("算力与虚拟化", "Compute & Virtualization") },
+    { id: "storage", label: tr("存储与 NAS", "Storage & NAS") },
+    { id: "power", label: tr("电源保护", "Power Protection") },
   ];
 
   const renderEntityBadge = (r: InventoryRow): string => {
     if (r.entityKind === "host") {
-      return `<span class="inv-kind-pill inv-kind-host">物理宿主机${r.childCount ? ` · ${r.childCount} 负载` : ""}</span>`;
+      return `<span class="inv-kind-pill inv-kind-host">${esc(r.childCount ? tr(`物理宿主机 · ${r.childCount} 负载`, `Hypervisor · ${r.childCount} guests`) : tr("物理宿主机", "Hypervisor"))}</span>`;
     }
     if (r.entityKind === "vm") {
       return `<span class="inv-kind-pill inv-kind-vm">${esc(r.guestTag ?? "VM")}</span>`;
@@ -621,7 +679,7 @@ export function renderInventorySection(snap: HomeInfraStoredSnapshot, state: Hom
     if (r.entityKind === "lxc") {
       return `<span class="inv-kind-pill inv-kind-lxc">${esc(r.guestTag ?? "LXC")}</span>`;
     }
-    return `<span class="inv-kind-pill inv-kind-physical">物理设备</span>`;
+    return `<span class="inv-kind-pill inv-kind-physical">${esc(tr("物理设备", "Physical"))}</span>`;
   };
 
   const inventoryRowsHtml =
@@ -637,7 +695,7 @@ export function renderInventorySection(snap: HomeInfraStoredSnapshot, state: Hom
               .filter(Boolean)
               .join(" ");
             return `
-          <tr class="${rowCls}" data-jump-tab="${esc(r.targetTab)}" data-jump-node="${esc(r.targetNodeId)}" tabindex="0" title="点击在上方拓扑图中定位此节点">
+          <tr class="${rowCls}" data-jump-tab="${esc(r.targetTab)}" data-jump-node="${esc(r.targetNodeId)}" tabindex="0" title="${esc(tr("点击在上方拓扑图中定位此节点", "Click to highlight this node in the topology above"))}">
             <th scope="row">
               <div class="inv-name-cell">
                 ${isNestedGuest ? `<span class="inv-tree-branch" aria-hidden="true">└</span>` : ""}
@@ -647,28 +705,28 @@ export function renderInventorySection(snap: HomeInfraStoredSnapshot, state: Hom
                     <span>${esc(r.name)}</span>
                     ${renderEntityBadge(r)}
                   </div>
-                  <div class="resource-id-sub mono">${r.assetId ? `<span class="inv-asset-id">${esc(r.assetId)}</span> · ` : ""}${esc(r.modelOrRole)}${!isNestedGuest && r.parentAssetId ? ` · 宿主 ${esc(r.parentAssetId)}` : ""}</div>
+                  <div class="resource-id-sub mono">${r.assetId ? `<span class="inv-asset-id">${esc(r.assetId)}</span> · ` : ""}${esc(r.modelOrRole)}${!isNestedGuest && r.parentAssetId ? esc(tr(` · 宿主 ${r.parentAssetId}`, ` · Host ${r.parentAssetId}`)) : ""}</div>
                 </div>
               </div>
             </th>
-            <td data-label="站点 / 分域">${esc(r.siteLabel)} · ${esc(r.domainLabel)}</td>
-            <td data-label="内网 IP" class="mono">${esc(r.ip)}</td>
-            <td data-label="状态"><span class="badge ${r.managedFriend ? "badge-neutral" : badgeClassForState(r.state)}">${esc(r.statusText)}</span></td>
-            <td data-label="摘要">${esc(r.summary)}</td>
+            <td data-label="${esc(tr("站点 / 分域", "Site / Domain"))}">${esc(r.siteLabel)} · ${esc(r.domainLabel)}</td>
+            <td data-label="${esc(tr("内网 IP", "LAN IP"))}" class="mono">${esc(localizeDynamicText(r.ip))}</td>
+            <td data-label="${esc(tr("状态", "Status"))}"><span class="badge ${r.managedFriend ? "badge-neutral" : badgeClassForState(r.state)}">${esc(r.statusText)}</span></td>
+            <td data-label="${esc(tr("摘要", "Summary"))}">${esc(r.summary)}</td>
           </tr>`;
           })
           .join("")
-      : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted)">当前筛选条件下无设备条目</td></tr>`;
+      : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted)">${esc(tr("当前筛选条件下无设备条目", "No devices match the active filter"))}</td></tr>`;
 
   return `
-    <section class="section-card" aria-label="分类设备与资产台账">
+    <section class="section-card" aria-label="${esc(tr("分类设备与资产台账", "Device & Asset Inventory"))}">
       <div class="inv-header">
         <div>
-          <h2>分类设备台账</h2>
-          <p class="region-subtitle">物理设备、虚拟化宿主机与虚机 / LXC 容器层级台账（点击任意行可在上方拓扑图高亮定位）</p>
+          <h2>${esc(tr("分类设备台账", "Categorized Device Inventory"))}</h2>
+          <p class="region-subtitle">${esc(tr("物理设备、虚拟化宿主机与虚机 / LXC 容器层级台账（点击任意行可在上方拓扑图高亮定位）", "Hierarchical ledger of physical devices, hypervisor hosts, and VM / LXC guests (click any row to locate in topology)"))}</p>
         </div>
         <div class="inv-controls">
-          <div class="inv-filters" role="group" aria-label="设备分域筛选">
+          <div class="inv-filters" role="group" aria-label="${esc(tr("设备分域筛选", "Domain filters"))}">
             ${filterPills
               .map(
                 (p) =>
@@ -677,7 +735,7 @@ export function renderInventorySection(snap: HomeInfraStoredSnapshot, state: Hom
               .join("")}
           </div>
           <label class="check-field" style="font-size:0.8rem">
-            <input type="checkbox" id="toggle-friend-devices" ${state.showFriendDevices ? "checked" : ""} /> 显示外部站点
+            <input type="checkbox" id="toggle-friend-devices" ${state.showFriendDevices ? "checked" : ""} /> ${esc(tr("显示外部站点", "Show External Sites"))}
           </label>
         </div>
       </div>
@@ -685,11 +743,11 @@ export function renderInventorySection(snap: HomeInfraStoredSnapshot, state: Hom
         <table class="billing-table home-inventory-table">
           <thead>
             <tr>
-              <th>资产名称与编码</th>
-              <th>站点与分域</th>
-              <th>内网地址</th>
-              <th>实时状态</th>
-              <th>核心参数</th>
+              <th>${esc(tr("资产名称与编码", "Asset Name & ID"))}</th>
+              <th>${esc(tr("站点与分域", "Site & Domain"))}</th>
+              <th>${esc(tr("内网地址", "LAN Address"))}</th>
+              <th>${esc(tr("实时状态", "Live Status"))}</th>
+              <th>${esc(tr("核心参数", "Key Metrics"))}</th>
             </tr>
           </thead>
           <tbody>${inventoryRowsHtml}</tbody>
@@ -703,7 +761,7 @@ function fmtUptime(seconds: number | null | undefined): string {
   if (typeof seconds !== "number" || seconds <= 0) return "";
   const days = Math.floor(seconds / 86400);
   const hrs = Math.floor((seconds % 86400) / 3600);
-  return days > 0 ? `${days}天 ${hrs}小时` : `${hrs}小时`;
+  return days > 0 ? tr(`${days}天 ${hrs}小时`, `${days}d ${hrs}h`) : tr(`${hrs}小时`, `${hrs}h`);
 }
 
 function resolvePveHostCanonical(
@@ -820,50 +878,65 @@ export function renderClusterCoordinationSection(
       .slice(0, 3);
 
     let tierRank = 4;
-    let statusBadgeHtml = `<span class="badge badge-neutral">满载运行中</span>`;
+    let statusBadgeHtml = `<span class="badge badge-neutral">${esc(tr("满载运行中", "At Capacity"))}</span>`;
     if (!h.ok) {
       tierRank = 5;
-      statusBadgeHtml = `<span class="badge badge-bad">节点离线</span>`;
+      statusBadgeHtml = `<span class="badge badge-bad">${esc(tr("节点离线", "Node Offline"))}</span>`;
     } else if (discrete.length > 0 && freeCards > 0) {
       tierRank = 1;
-      statusBadgeHtml = `<span class="badge badge-ok">有空闲卡 · 可直接投递 (${freeCards}/${discrete.length})</span>`;
+      statusBadgeHtml = `<span class="badge badge-ok">${esc(tr(`有空闲卡 · 可直接投递 (${freeCards}/${discrete.length})`, `Ready · ${freeCards}/${discrete.length} GPUs Free`))}</span>`;
     } else if (discrete.length > 0 && idleHoldCards > 0) {
       tierRank = 2;
-      statusBadgeHtml = `<span class="badge badge-warn">卡满 · ${idleHoldCards} 卡低算力占显存可协调</span>`;
+      statusBadgeHtml = `<span class="badge badge-warn">${esc(tr(`卡满 · ${idleHoldCards} 卡低算力占显存可协调`, `Full · ${idleHoldCards} Idle VRAM Hold (Coordinatable)`))}</span>`;
     } else if (discrete.length === 0 && (freeCores >= 8 || (totalCores > 0 && freeCores / totalCores >= 0.25))) {
       tierRank = 3;
-      statusBadgeHtml = `<span class="badge badge-ok">${appleGpu ? "统一内存可用" : "CPU 算力充裕"}</span>`;
+      statusBadgeHtml = `<span class="badge badge-ok">${esc(appleGpu ? tr("统一内存可用", "Unified Memory Ready") : tr("CPU 算力充裕", "CPU Headroom Ready"))}</span>`;
     }
 
     const occupantChips: string[] = [];
     for (const [uname, info] of holdByOwner.entries()) {
       occupantChips.push(
-        `<span class="badge badge-warn mono" style="margin:1px 4px 1px 0" title="显存已占用但算力利用率 ≤5%，可联系该成员确认是否释放">${esc(uname)} · 占${info.cards}卡 ${info.gib.toFixed(1)}G (算力${info.util.toFixed(0)}%·可协调)</span>`,
+        `<span class="badge badge-warn mono" style="margin:1px 4px 1px 0" title="${esc(tr("显存已占用但算力利用率 ≤5%，可联系该成员确认是否释放", "VRAM allocated with <=5% compute utilization; contact owner to coordinate release"))}">${esc(
+          tr(
+            `${uname} · 占${info.cards}卡 ${info.gib.toFixed(1)}G (算力${info.util.toFixed(0)}%·可协调)`,
+            `${uname} · ${info.cards} GPU ${info.gib.toFixed(1)}G (util ${info.util.toFixed(0)}% · idle hold)`,
+          ),
+        )}</span>`,
       );
     }
     for (const [uname, info] of activeByOwner.entries()) {
       occupantChips.push(
-        `<span class="badge badge-neutral mono" style="margin:1px 4px 1px 0">${esc(uname)} · ${info.cards}卡 ${info.gib.toFixed(1)}G (算力${info.maxUtil.toFixed(0)}%)</span>`,
+        `<span class="badge badge-neutral mono" style="margin:1px 4px 1px 0">${esc(
+          tr(
+            `${uname} · ${info.cards}卡 ${info.gib.toFixed(1)}G (算力${info.maxUtil.toFixed(0)}%)`,
+            `${uname} · ${info.cards} GPU ${info.gib.toFixed(1)}G (util ${info.maxUtil.toFixed(0)}%)`,
+          ),
+        )}</span>`,
       );
     }
     for (const u of cpuHeavyUsers) {
       occupantChips.push(
-        `<span class="badge badge-neutral mono" style="margin:1px 4px 1px 0">${esc(u.user)} · ${u.cpuCoresUsed.toFixed(1)}核/${u.memUsedGib.toFixed(0)}G${u.topCommand ? ` (${esc(u.topCommand)})` : ""}</span>`,
+        `<span class="badge badge-neutral mono" style="margin:1px 4px 1px 0">${esc(
+          tr(
+            `${u.user} · ${u.cpuCoresUsed.toFixed(1)}核/${u.memUsedGib.toFixed(0)}G${u.topCommand ? ` (${u.topCommand})` : ""}`,
+            `${u.user} · ${u.cpuCoresUsed.toFixed(1)}c/${u.memUsedGib.toFixed(0)}G${u.topCommand ? ` (${u.topCommand})` : ""}`,
+          ),
+        )}</span>`,
       );
     }
 
     const aiFreeCell =
       discrete.length > 0
-        ? `<strong>空闲 ${freeCards} / ${discrete.length} 卡</strong><div class="resource-id-sub mono">余 ${(freeVramMib / 1024).toFixed(1)} / ${(totalVramMib / 1024).toFixed(0)} GiB 显存</div>`
+        ? `<strong>${esc(tr(`空闲 ${freeCards} / ${discrete.length} 卡`, `${freeCards} / ${discrete.length} Free`))}</strong><div class="resource-id-sub mono">${esc(tr(`余 ${(freeVramMib / 1024).toFixed(1)} / ${(totalVramMib / 1024).toFixed(0)} GiB 显存`, `${(freeVramMib / 1024).toFixed(1)} / ${(totalVramMib / 1024).toFixed(0)} GiB VRAM free`))}</div>`
         : appleGpu && typeof appleGpu.vramTotalMib === "number" && typeof appleGpu.vramUsedMib === "number"
-          ? `<span>统一内存余 ${Math.max(0, (appleGpu.vramTotalMib - appleGpu.vramUsedMib) / 1024).toFixed(0)} GiB</span>`
-          : `<span style="color:var(--text-muted)">纯 CPU 节点</span>`;
+          ? `<span>${esc(tr(`统一内存余 ${Math.max(0, (appleGpu.vramTotalMib - appleGpu.vramUsedMib) / 1024).toFixed(0)} GiB`, `${Math.max(0, (appleGpu.vramTotalMib - appleGpu.vramUsedMib) / 1024).toFixed(0)} GiB Unified Free`))}</span>`
+          : `<span style="color:var(--text-muted)">${esc(tr("纯 CPU 节点", "CPU Only"))}</span>`;
 
     const cpuFreeCell =
       totalCores > 0
-        ? `<strong>余 ~${freeCores} / ${totalCores} 核</strong><div class="resource-id-sub mono">余 ${freeMemGib.toFixed(0)} / ${totalMemGib.toFixed(0)} GiB 内存</div>`
+        ? `<strong>${esc(tr(`余 ~${freeCores} / ${totalCores} 核`, `~${freeCores} / ${totalCores} Cores Free`))}</strong><div class="resource-id-sub mono">${esc(tr(`余 ${freeMemGib.toFixed(0)} / ${totalMemGib.toFixed(0)} GiB 内存`, `${freeMemGib.toFixed(0)} / ${totalMemGib.toFixed(0)} GiB RAM free`))}</div>`
         : totalMemGib > 0
-          ? `<span>余 ${freeMemGib.toFixed(0)} / ${totalMemGib.toFixed(0)} GiB 内存</span>`
+          ? `<span>${esc(tr(`余 ${freeMemGib.toFixed(0)} / ${totalMemGib.toFixed(0)} GiB 内存`, `${freeMemGib.toFixed(0)} / ${totalMemGib.toFixed(0)} GiB RAM free`))}</span>`
           : `--`;
 
     return {
@@ -880,8 +953,8 @@ export function renderClusterCoordinationSection(
         occupantChips.length > 0
           ? occupantChips.join("")
           : h.ok
-            ? `<span style="color:var(--text-muted)">当前无重度占用进程</span>`
-            : `<span style="color:var(--text-muted)">心跳超时</span>`,
+            ? `<span style="color:var(--text-muted)">${esc(tr("当前无重度占用进程", "No heavy processes running"))}</span>`
+            : `<span style="color:var(--text-muted)">${esc(tr("心跳超时", "Heartbeat stale"))}</span>`,
     };
   });
 
@@ -899,7 +972,7 @@ export function renderClusterCoordinationSection(
   const rowsHtml = analyzed
     .map(
       (row) => `
-      <tr class="inventory-row" data-jump-tab="home" data-jump-node="${esc(row.host.nodeId)}" tabindex="0" title="点击定位至该节点详情">
+      <tr class="inventory-row" data-jump-tab="home" data-jump-node="${esc(row.host.nodeId)}" tabindex="0" title="${esc(tr("点击定位至该节点详情", "Click to locate node details"))}">
         <th scope="row">
           <div class="inv-name-cell">
             <span class="status-dot status-${esc(row.host.state)}"></span>
@@ -908,39 +981,39 @@ export function renderClusterCoordinationSection(
                 <strong>${esc(row.host.displayName)}</strong>
                 ${row.host.roleLabel ? `<span class="inv-kind-pill inv-kind-host">${esc(row.host.roleLabel)}</span>` : ""}
               </div>
-              <div class="resource-id-sub mono">${esc(row.host.hostName)} · ${esc(row.host.ip)}</div>
+              <div class="resource-id-sub mono">${esc(row.host.hostName)} · ${esc(localizeDynamicText(row.host.ip))}</div>
             </div>
           </div>
         </th>
-        <td data-label="可投递状态">${row.statusBadgeHtml}</td>
-        <td data-label="空闲加速卡" class="mono">${row.aiFreeCell}</td>
-        <td data-label="空闲 CPU / 内存" class="mono">${row.cpuFreeCell}</td>
-        <td data-label="当前占用人与协调线索">${row.occupantsHtml}</td>
+        <td data-label="${esc(tr("可投递状态", "Availability"))}">${row.statusBadgeHtml}</td>
+        <td data-label="${esc(tr("空闲加速卡", "Free GPUs"))}" class="mono">${row.aiFreeCell}</td>
+        <td data-label="${esc(tr("空闲 CPU / 内存", "Free CPU / RAM"))}" class="mono">${row.cpuFreeCell}</td>
+        <td data-label="${esc(tr("当前占用人与协调线索", "Active Owners & Coordination"))}">${row.occupantsHtml}</td>
       </tr>`,
     )
     .join("");
 
   return `
-    <section class="section-card" aria-label="算力空闲速查与成员协调看板">
+    <section class="section-card" aria-label="${esc(tr("算力空闲速查与成员协调看板", "Compute Availability & Member Coordination Board"))}">
       <div class="inv-header">
         <div>
-          <h2>算力空闲速查与成员协调看板</h2>
-          <p class="region-subtitle">按可用空闲资源优先排序，直接展示哪台机器现在能上任务、以及被占卡位是谁在跑或低算力挂机占显存</p>
+          <h2>${esc(tr("算力空闲速查与成员协调看板", "Compute Availability & Member Coordination Board"))}</h2>
+          <p class="region-subtitle">${esc(tr("按可用空闲资源优先排序，直接展示哪台机器现在能上任务、以及被占卡位是谁在跑或低算力挂机占显存", "Ranked by available free capacity to show which hosts can accept jobs right now and who holds active or idle VRAM"))}</p>
         </div>
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-          <span class="badge ${totalFreeCards > 0 ? "badge-ok" : "badge-neutral"}">立即可用 ${totalFreeCards} 卡</span>
-          ${totalHoldCards > 0 ? `<span class="badge badge-warn">低算力占显存 ${totalHoldCards} 卡（可协调）</span>` : ""}
+          <span class="badge ${totalFreeCards > 0 ? "badge-ok" : "badge-neutral"}">${esc(tr(`立即可用 ${totalFreeCards} 卡`, `${totalFreeCards} GPUs Immediately Free`))}</span>
+          ${totalHoldCards > 0 ? `<span class="badge badge-warn">${esc(tr(`低算力占显存 ${totalHoldCards} 卡（可协调）`, `${totalHoldCards} Idle VRAM Hold (Coordinatable)`))}</span>` : ""}
         </div>
       </div>
       <div class="table-wrapper" tabindex="0">
         <table class="billing-table home-inventory-table">
           <thead>
             <tr>
-              <th>算力节点与直连地址</th>
-              <th>当前可投递状态</th>
-              <th>空闲 AI 卡与显存</th>
-              <th>空闲 CPU 与内存</th>
-              <th>被占资源归属与协调线索（谁在用）</th>
+              <th>${esc(tr("算力节点与直连地址", "Compute Node & Address"))}</th>
+              <th>${esc(tr("当前可投递状态", "Scheduling Status"))}</th>
+              <th>${esc(tr("空闲 AI 卡与显存", "Free GPUs & VRAM"))}</th>
+              <th>${esc(tr("空闲 CPU 与内存", "Free CPU & RAM"))}</th>
+              <th>${esc(tr("被占资源归属与协调线索（谁在用）", "Resource Owners & Coordination Hints"))}</th>
             </tr>
           </thead>
           <tbody>${rowsHtml}</tbody>
@@ -959,15 +1032,18 @@ export function renderUserResourcesSection(
   if (users.length === 0) {
     if (!opts.isSharedCompute) return "";
     return `
-      <section class="section-card" aria-label="用户级算力与存储占用台账">
+      <section class="section-card" aria-label="${esc(tr("用户级算力与存储占用台账", "Per-User Compute & Storage Ledger"))}">
         <div class="subpack-header" style="padding:0;border:0;background:transparent;margin-bottom:8px">
           <div>
-            <h2 style="margin:0">用户级算力与存储占用台账</h2>
-            <p class="region-subtitle" style="margin:3px 0 0">按用户账号跨节点汇总 AI 加速卡/显存、CPU 核数/内存与各存储卷目录占用（共享 NFS 目录自动去重）</p>
+            <h2 style="margin:0">${esc(tr("用户级算力与存储占用台账", "Per-User Compute & Storage Ledger"))}</h2>
+            <p class="region-subtitle" style="margin:3px 0 0">${esc(tr("按用户账号跨节点汇总 AI 加速卡/显存、CPU 核数/内存与各存储卷目录占用（共享 NFS 目录自动去重）", "Aggregates AI accelerators/VRAM, CPU cores/RAM, and volume usage per user across nodes (shared NFS deduplicated)"))}</p>
           </div>
-          <span class="badge badge-neutral">待探针上报用户明细</span>
+          <span class="badge badge-neutral">${esc(tr("待探针上报用户明细", "Awaiting Per-User Metrics"))}</span>
         </div>
-        <p class="home-empty-hint">在实验室 Linux / macOS 算力服务器部署 <code>private-probe.py</code>（v1.2+）后，系统将自动采集各用户的进程 CPU/内存、AI 卡显存 PID 归属与用户目录存储占用，并在此实时汇总排序。</p>
+        <p class="home-empty-hint">${tr(
+          "在实验室 Linux / macOS 算力服务器部署 <code>private-probe.py</code>（v1.2+）后，系统将自动采集各用户的进程 CPU/内存、AI 卡显存 PID 归属与用户目录存储占用，并在此实时汇总排序。",
+          "Deploy <code>private-probe.py</code> (v1.2+) on Linux or macOS compute servers to automatically attribute process CPU/RAM, GPU VRAM PIDs, and directory storage per user.",
+        )}</p>
       </section>
     `;
   }
@@ -1002,9 +1078,9 @@ export function renderUserResourcesSection(
   const maxStorage = Math.max(1, ...users.map((u) => u.storageUsedGib ?? 0));
 
   const sortPills: Array<{ id: UserResourceSortBy; label: string }> = [
-    { id: "ai", label: "按 AI 显存" },
-    { id: "cpu", label: "按 CPU 核数" },
-    { id: "storage", label: "按存储空间" },
+    { id: "ai", label: tr("按 AI 显存", "By VRAM") },
+    { id: "cpu", label: tr("按 CPU 核数", "By CPU Cores") },
+    { id: "storage", label: tr("按存储空间", "By Storage") },
   ];
 
   const rowsHtml = sorted
@@ -1031,7 +1107,7 @@ export function renderUserResourcesSection(
           ? u.activeHosts
               .map((h) => `<span class="badge badge-ok mono" style="margin:1px 3px 1px 0">${esc(h)}</span>`)
               .join("")
-          : `<span class="badge badge-neutral">算力空闲 · 仅占存储</span>`;
+          : `<span class="badge badge-neutral">${esc(tr("算力空闲 · 仅占存储", "Compute Idle · Storage Only"))}</span>`;
 
       return `
         <tr>
@@ -1043,50 +1119,50 @@ export function renderUserResourcesSection(
                   <strong class="mono">${esc(u.user)}</strong>
                   ${u.topCommand ? `<span class="inv-kind-pill inv-kind-vm mono">${esc(u.topCommand)}</span>` : ""}
                 </div>
-                <div class="resource-id-sub mono">${u.procCount > 0 ? `${u.procCount} 个活跃计算进程` : "当前无活跃计算进程"}</div>
+                <div class="resource-id-sub mono">${esc(u.procCount > 0 ? tr(`${u.procCount} 个活跃计算进程`, `${u.procCount} active compute proc(s)`) : tr("当前无活跃计算进程", "No active compute processes"))}</div>
               </div>
             </div>
           </th>
-          <td data-label="AI 算力与显存" class="mono">
+          <td data-label="${esc(tr("AI 算力与显存", "AI & VRAM"))}" class="mono">
             ${
               hasAi
-                ? `<div><strong>${u.aiCardCount} 卡</strong> · ${u.aiVramUsedGib.toFixed(1)} GiB 显存</div>
+                ? `<div><strong>${esc(tr(`${u.aiCardCount} 卡`, `${u.aiCardCount} GPU`))}</strong> · ${esc(tr(`${u.aiVramUsedGib.toFixed(1)} GiB 显存`, `${u.aiVramUsedGib.toFixed(1)} GiB VRAM`))}</div>
                    <div class="budget-meter" style="margin-top:4px;height:5px"><div class="budget-meter-fill" style="width:${vramBarPct}%"></div></div>`
-                : `<span style="color:var(--text-muted)">0 卡</span>`
+                : `<span style="color:var(--text-muted)">${esc(tr("0 卡", "0 GPU"))}</span>`
             }
           </td>
-          <td data-label="CPU 与内存" class="mono">
+          <td data-label="${esc(tr("CPU 与内存", "CPU & RAM"))}" class="mono">
             ${
               hasCpu
-                ? `<div><strong>${u.cpuCoresUsed.toFixed(1)} 核</strong> · ${u.memUsedGib.toFixed(1)} GiB 内存</div>
+                ? `<div><strong>${esc(tr(`${u.cpuCoresUsed.toFixed(1)} 核`, `${u.cpuCoresUsed.toFixed(1)} Cores`))}</strong> · ${esc(tr(`${u.memUsedGib.toFixed(1)} GiB 内存`, `${u.memUsedGib.toFixed(1)} GiB RAM`))}</div>
                    <div class="budget-meter" style="margin-top:4px;height:5px"><div class="budget-meter-fill" style="width:${cpuBarPct}%"></div></div>`
-                : `<span style="color:var(--text-muted)">空闲</span>`
+                : `<span style="color:var(--text-muted)">${esc(tr("空闲", "Idle"))}</span>`
             }
           </td>
-          <td data-label="存储占用">
+          <td data-label="${esc(tr("存储占用", "Storage"))}">
             ${
               hasStorage
                 ? `<div class="mono"><strong>${esc(fmtStorageGib(u.storageUsedGib!))}</strong></div>
                    ${breakdownStr ? `<div class="resource-id-sub mono">${esc(breakdownStr)}</div>` : ""}
                    <div class="budget-meter" style="margin-top:4px;height:5px"><div class="budget-meter-fill" style="width:${storageBarPct}%"></div></div>`
-                : `<span style="color:var(--text-muted)">待统计</span>`
+                : `<span style="color:var(--text-muted)">${esc(tr("待统计", "Pending"))}</span>`
             }
           </td>
-          <td data-label="在跑节点">${hostsHtml}</td>
+          <td data-label="${esc(tr("在跑节点", "Active Nodes"))}">${hostsHtml}</td>
         </tr>
       `;
     })
     .join("");
 
   return `
-    <section class="section-card" aria-label="用户级算力与存储占用台账">
+    <section class="section-card" aria-label="${esc(tr("用户级算力与存储占用台账", "Per-User Compute & Storage Ledger"))}">
       <div class="inv-header">
         <div>
-          <h2>用户级算力与存储占用台账</h2>
-          <p class="region-subtitle">跨节点实时汇总每位用户的 AI 加速卡与显存、CPU 核数与内存、以及本地/共享存储空间占用（NFS 共享目录自动去重）</p>
+          <h2>${esc(tr("用户级算力与存储占用台账", "Per-User Compute & Storage Ledger"))}</h2>
+          <p class="region-subtitle">${esc(tr("跨节点实时汇总每位用户的 AI 加速卡与显存、CPU 核数与内存、以及本地/共享存储空间占用（NFS 共享目录自动去重）", "Live cross-node summary of each user's GPU & VRAM, CPU cores & RAM, and local/shared volume consumption (NFS deduplicated)"))}</p>
         </div>
         <div class="inv-controls">
-          <div class="inv-filters" role="group" aria-label="用户资源排序维度">
+          <div class="inv-filters" role="group" aria-label="${esc(tr("用户资源排序维度", "Sort user resources by"))}">
             ${sortPills
               .map(
                 (p) =>
@@ -1100,11 +1176,11 @@ export function renderUserResourcesSection(
         <table class="billing-table home-inventory-table">
           <thead>
             <tr>
-              <th>用户账号与主进程</th>
-              <th>AI 算力与显存占用</th>
-              <th>CPU 核数与内存占用</th>
-              <th>存储空间占用（分卷明细）</th>
-              <th>当前在跑节点</th>
+              <th>${esc(tr("用户账号与主进程", "User & Top Command"))}</th>
+              <th>${esc(tr("AI 算力与显存占用", "AI Accelerators & VRAM"))}</th>
+              <th>${esc(tr("CPU 核数与内存占用", "CPU Cores & RAM"))}</th>
+              <th>${esc(tr("存储空间占用（分卷明细）", "Storage Usage (Per Volume)"))}</th>
+              <th>${esc(tr("当前在跑节点", "Active Hosts"))}</th>
             </tr>
           </thead>
           <tbody>${rowsHtml}</tbody>
@@ -1127,12 +1203,16 @@ function renderPveHostCard(
   const uptimeStr = fmtUptime(host.uptimeSec);
 
   const statBits = [
-    typeof host.cpuCoresTotal === "number" && host.cpuCoresTotal > 0 ? `${host.cpuCoresTotal} 核` : null,
+    typeof host.cpuCoresTotal === "number" && host.cpuCoresTotal > 0
+      ? tr(`${host.cpuCoresTotal} 核`, `${host.cpuCoresTotal} Cores`)
+      : null,
     typeof host.cpuPct === "number" ? `CPU ${host.cpuPct.toFixed(1)}%` : null,
     typeof host.tempC === "number" ? `${host.tempC.toFixed(1)}°C` : null,
-    hasMem ? `1m 负载 ${host.load1.toFixed(2)}` : null,
-    uptimeStr ? `已运行 ${uptimeStr}` : null,
-    typeof host.staleMinutes === "number" && !host.ok ? `失联 ${Math.round(host.staleMinutes)}m` : null,
+    hasMem ? tr(`1m 负载 ${host.load1.toFixed(2)}`, `1m Load ${host.load1.toFixed(2)}`) : null,
+    uptimeStr ? tr(`已运行 ${uptimeStr}`, `Up ${uptimeStr}`) : null,
+    typeof host.staleMinutes === "number" && !host.ok
+      ? tr(`失联 ${Math.round(host.staleMinutes)}m`, `Stale ${Math.round(host.staleMinutes)}m`)
+      : null,
   ].filter(Boolean);
 
   const gpus = Array.isArray(host.gpus) ? host.gpus : [];
@@ -1145,7 +1225,7 @@ function renderPveHostCard(
             if (g.vendor === "apple") {
               return `
                 <div class="collector-meter-item">
-                  <div class="collector-meter-label"><span>统一内存 GPU · ${esc(g.name)}</span><span class="mono">${hasVram ? `${(g.vramUsedMib! / 1024).toFixed(1)} / ${(g.vramTotalMib! / 1024).toFixed(1)} GiB (${vramPct}%)` : "已启用"}</span></div>
+                  <div class="collector-meter-label"><span>${esc(tr("统一内存 GPU", "Unified GPU"))} · ${esc(g.name)}</span><span class="mono">${esc(hasVram ? `${(g.vramUsedMib! / 1024).toFixed(1)} / ${(g.vramTotalMib! / 1024).toFixed(1)} GiB (${vramPct}%)` : tr("已启用", "Active"))}</span></div>
                   ${hasVram ? `<div class="budget-meter"><div class="budget-meter-fill ${vramPct >= 88 ? "warn" : ""}" style="width:${vramPct}%"></div></div>` : ""}
                 </div>`;
             }
@@ -1155,13 +1235,13 @@ function renderPveHostCard(
             const isLowUtilHold =
               !isIdle && util <= 5 && (vramPct >= 15 || (typeof g.vramUsedMib === "number" && g.vramUsedMib >= 2048));
             const isBusy = util >= 75 || vramPct >= 85;
-            const stateLabel = isIdle
-              ? "空闲可用"
+            const gpuStateText = isIdle
+              ? tr("空闲可用", "Free")
               : isLowUtilHold
-                ? "占显存低算力（可协调）"
+                ? tr("占显存低算力（可协调）", "Idle VRAM Hold")
                 : isBusy
-                  ? "高负载"
-                  : "运行中";
+                  ? tr("高负载", "High Load")
+                  : tr("运行中", "Active");
             const cardPrefix =
               g.vendor === "ppu"
                 ? `PPU #${g.index}`
@@ -1170,14 +1250,14 @@ function renderPveHostCard(
                   : `GPU #${g.index}`;
             const ownersTag =
               Array.isArray(g.owners) && g.owners.length > 0
-                ? `占用: ${g.owners.join(", ")}`
+                ? tr(`占用: ${g.owners.join(", ")}`, `Owner: ${g.owners.join(", ")}`)
                 : null;
             const rightBits = [
-              typeof g.utilPct === "number" ? `算力 ${g.utilPct.toFixed(0)}%` : null,
-              hasVram ? `显存 ${(g.vramUsedMib! / 1024).toFixed(1)}/${(g.vramTotalMib! / 1024).toFixed(1)} GiB` : null,
+              typeof g.utilPct === "number" ? tr(`算力 ${g.utilPct.toFixed(0)}%`, `Util ${g.utilPct.toFixed(0)}%`) : null,
+              hasVram ? tr(`显存 ${(g.vramUsedMib! / 1024).toFixed(1)}/${(g.vramTotalMib! / 1024).toFixed(1)} GiB`, `VRAM ${(g.vramUsedMib! / 1024).toFixed(1)}/${(g.vramTotalMib! / 1024).toFixed(1)} GiB`) : null,
               typeof g.tempC === "number" ? `${g.tempC.toFixed(0)}°C` : null,
-              ownersTag || (typeof g.activeProcs === "number" && g.activeProcs > 0 ? `${g.activeProcs}进程` : null),
-              stateLabel,
+              ownersTag || (typeof g.activeProcs === "number" && g.activeProcs > 0 ? tr(`${g.activeProcs}进程`, `${g.activeProcs} procs`) : null),
+              gpuStateText,
             ].filter(Boolean);
             return `
               <div class="collector-meter-item">
@@ -1188,12 +1268,12 @@ function renderPveHostCard(
           .join("")
       : "";
 
-  const extraVolumes = (host.storageVolumes ?? []).filter((v) => v.mount !== "/" && v.label !== "系统根盘");
+  const extraVolumes = (host.storageVolumes ?? []).filter((v) => v.mount !== "/" && v.label !== ROOT_VOLUME_CN);
   const extraVolumeMetersHtml = extraVolumes
     .map(
       (v) => `
         <div class="collector-meter-item">
-          <div class="collector-meter-label"><span>存储 · ${esc(v.label)}</span><span class="mono">${esc(fmtStorageGib(v.usedGib))} / ${esc(fmtStorageGib(v.totalGib))} (${v.usedPct.toFixed(1)}%)</span></div>
+          <div class="collector-meter-label"><span>${esc(tr("存储", "Volume"))} · ${esc(v.label)}</span><span class="mono">${esc(fmtStorageGib(v.usedGib))} / ${esc(fmtStorageGib(v.totalGib))} (${v.usedPct.toFixed(1)}%)</span></div>
           <div class="budget-meter"><div class="budget-meter-fill ${v.usedPct >= 88 ? "warn" : ""}" style="width:${Math.min(100, v.usedPct)}%"></div></div>
         </div>`,
     )
@@ -1216,7 +1296,7 @@ function renderPveHostCard(
         ${
           hasMem
             ? `<div class="collector-meter-item">
-                <div class="collector-meter-label"><span>内存占用</span><span class="mono">${(memUsed / 1024).toFixed(1)} / ${(host.memTotalMib / 1024).toFixed(1)} GiB (${memPct}%)</span></div>
+                <div class="collector-meter-label"><span>${esc(tr("内存占用", "RAM Usage"))}</span><span class="mono">${(memUsed / 1024).toFixed(1)} / ${(host.memTotalMib / 1024).toFixed(1)} GiB (${memPct}%)</span></div>
                 <div class="budget-meter"><div class="budget-meter-fill ${memPct >= 88 ? "warn" : ""}" style="width:${memPct}%"></div></div>
               </div>`
             : ""
@@ -1224,18 +1304,18 @@ function renderPveHostCard(
         ${
           hasDisk
             ? `<div class="collector-meter-item">
-                <div class="collector-meter-label"><span>根分区占用</span><span class="mono">${host.diskUsedPct.toFixed(1)}%</span></div>
+                <div class="collector-meter-label"><span>${esc(tr("根分区占用", "Root Disk Usage"))}</span><span class="mono">${host.diskUsedPct.toFixed(1)}%</span></div>
                 <div class="budget-meter"><div class="budget-meter-fill ${host.diskUsedPct >= 85 ? "warn" : ""}" style="width:${Math.min(100, host.diskUsedPct)}%"></div></div>
               </div>`
             : ""
         }
         ${extraVolumeMetersHtml}
       </div>`
-    : `<p class="home-empty-hint">已通过 HTTPS 探活在线；配置只读 API 令牌后将自动展现内存与根磁盘指标。</p>`;
+    : `<p class="home-empty-hint">${esc(tr("已通过 HTTPS 探活在线；配置只读 API 令牌后将自动展现内存与根磁盘指标。", "Online via HTTPS probe; configure a read-only API token to display RAM and root disk vitals."))}</p>`;
 
   const removeCollectorBtn =
     !host.ok && host.collectorHost && opts.canManage
-      ? `<button type="button" class="btn btn-sm" data-remove-collector="${esc(host.collectorHost)}" title="从该共享空间中移除已下线或退役的算力节点">移除离线节点</button>`
+      ? `<button type="button" class="btn btn-sm" data-remove-collector="${esc(host.collectorHost)}" title="${esc(tr("从该共享空间中移除已下线或退役的算力节点", "Remove decommissioned or offline compute node from this shared space"))}">${esc(tr("移除离线节点", "Remove Offline Node"))}</button>`
       : "";
 
   return `
@@ -1245,9 +1325,9 @@ function renderPveHostCard(
           <div class="pve-host-title-row">
             <span class="status-dot status-${esc(host.state)}"></span>
             <strong>${esc(canonHost.name)}</strong>
-            ${host.roleLabel ? `<span class="badge badge-neutral">${esc(host.roleLabel)}</span>` : host.isCollector ? `<span class="badge badge-neutral">主采集节点</span>` : ""}
+            ${host.roleLabel ? `<span class="badge badge-neutral">${esc(host.roleLabel)}</span>` : host.isCollector ? `<span class="badge badge-neutral">${esc(tr("主采集节点", "Primary Collector"))}</span>` : ""}
           </div>
-          <div class="resource-id-sub mono">${esc(host.id)}${canonHost.model ? ` · ${esc(canonHost.model)}` : ""} · ${esc(host.hostName)} · ${esc(host.ip)}</div>
+          <div class="resource-id-sub mono">${esc(host.id)}${canonHost.model ? ` · ${esc(canonHost.model)}` : ""} · ${esc(host.hostName)} · ${esc(localizeDynamicText(host.ip))}</div>
         </div>
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
           ${removeCollectorBtn}
@@ -1275,21 +1355,21 @@ export function renderBackupsSection(snap: HomeInfraStoredSnapshot): string {
               <span class="status-dot status-${b.ok ? "operational" : "degraded"}"></span>
               <strong>${esc(b.name)}</strong>
             </div>
-            <span class="badge ${b.ok ? "badge-ok" : "badge-warn"}">${b.ok ? "正常" : "需关注"}${typeof b.ageHours === "number" ? ` · ${b.ageHours.toFixed(1)}h 前` : ""}</span>
+            <span class="badge ${b.ok ? "badge-ok" : "badge-warn"}">${esc(b.ok ? tr("正常", "Healthy") : tr("需关注", "Attention"))}${typeof b.ageHours === "number" ? esc(tr(` · ${b.ageHours.toFixed(1)}h 前`, ` · ${b.ageHours.toFixed(1)}h ago`)) : ""}</span>
           </div>
           <div class="home-backup-meta">${esc(b.detail)}</div>
           ${b.latestFile || b.sizeBytes ? `<div class="home-backup-file mono">${esc(b.latestFile ?? "")}${b.sizeBytes ? ` (${fmtBytes(b.sizeBytes)})` : ""}</div>` : ""}
         </article>`,
           )
           .join("")
-      : `<p class="home-empty-hint">暂无备份任务记录</p>`;
+      : `<p class="home-empty-hint">${esc(tr("暂无备份任务记录", "No backup job records reported"))}</p>`;
 
   return `
-    <section class="section-card home-backups-section" aria-label="异机备份与快照">
+    <section class="section-card home-backups-section" aria-label="${esc(tr("异机备份与快照", "Offsite Backups & Snapshots"))}">
       <div class="subpack-header" style="padding:0;border:0;background:transparent;margin-bottom:12px">
         <div class="subpack-title">
-          <h2 style="margin:0">异机备份与快照</h2>
-          <span class="badge ${backupsOk === snap.backups.length ? "badge-ok" : "badge-warn"}">${backupsOk}/${snap.backups.length} 正常</span>
+          <h2 style="margin:0">${esc(tr("异机备份与快照", "Offsite Backups & Snapshots"))}</h2>
+          <span class="badge ${backupsOk === snap.backups.length ? "badge-ok" : "badge-warn"}">${backupsOk}/${snap.backups.length} ${esc(tr("正常", "Healthy"))}</span>
         </div>
         <span class="mono" style="font-size:0.75rem;color:var(--text-muted)">${esc(resolved.home.unas.defaultName)} · NFS / Snapshot</span>
       </div>
@@ -1323,21 +1403,24 @@ export function renderOpsSplitSection(
       <div class="collector-vitals" style="margin-top:0;padding-top:0;border-top:0">
         <div class="collector-vitals-head">
           <strong>${esc(snap.collectorHost)}</strong>
-          <span class="mono">${snap.collector.tempC ? `${snap.collector.tempC.toFixed(1)}°C · ` : ""}负载 ${snap.collector.load1.toFixed(2)} / ${snap.collector.load5.toFixed(2)} / ${snap.collector.load15.toFixed(2)}</span>
+          <span class="mono">${snap.collector.tempC ? `${snap.collector.tempC.toFixed(1)}°C · ` : ""}${esc(tr(`负载 ${snap.collector.load1.toFixed(2)} / ${snap.collector.load5.toFixed(2)} / ${snap.collector.load15.toFixed(2)}`, `Load ${snap.collector.load1.toFixed(2)} / ${snap.collector.load5.toFixed(2)} / ${snap.collector.load15.toFixed(2)}`))}</span>
         </div>
         <div class="collector-meters">
           <div class="collector-meter-item">
-            <div class="collector-meter-label"><span>内存占用 (${collectorMemPct}%)</span><span class="mono">${Math.round(snap.collector.memTotalMib - snap.collector.memAvailMib)} / ${Math.round(snap.collector.memTotalMib)} MiB</span></div>
+            <div class="collector-meter-label"><span>${esc(tr(`内存占用 (${collectorMemPct}%)`, `RAM Usage (${collectorMemPct}%)`))}</span><span class="mono">${Math.round(snap.collector.memTotalMib - snap.collector.memAvailMib)} / ${Math.round(snap.collector.memTotalMib)} MiB</span></div>
             <div class="budget-meter"><div class="budget-meter-fill ${collectorMemPct >= 88 ? "warn" : ""}" style="width:${collectorMemPct}%"></div></div>
           </div>
           <div class="collector-meter-item">
-            <div class="collector-meter-label"><span>根分区占用 (${snap.collector.diskUsedPct.toFixed(1)}%)</span><span class="mono">${snap.collector.diskUsedPct.toFixed(1)}%</span></div>
+            <div class="collector-meter-label"><span>${esc(tr(`根分区占用 (${snap.collector.diskUsedPct.toFixed(1)}%)`, `Root Disk (${snap.collector.diskUsedPct.toFixed(1)}%)`))}</span><span class="mono">${snap.collector.diskUsedPct.toFixed(1)}%</span></div>
             <div class="budget-meter"><div class="budget-meter-fill ${snap.collector.diskUsedPct >= 85 ? "warn" : ""}" style="width:${Math.min(100, snap.collector.diskUsedPct)}%"></div></div>
           </div>
         </div>
       </div>`;
   } else {
-    pveHostsHtml = `<p class="home-empty-hint">采集节点 <code>${esc(snap.collectorHost)}</code> 在线，未上报虚拟化宿主机细分指标。</p>`;
+    pveHostsHtml = `<p class="home-empty-hint">${tr(
+      `采集节点 <code>${esc(snap.collectorHost)}</code> 在线，未上报虚拟化宿主机细分指标。`,
+      `Collector <code>${esc(snap.collectorHost)}</code> is online without detailed hypervisor host vitals.`,
+    )}</p>`;
   }
 
   const dates30 = buildDateSeriesFn(30, generatedAt || snap.receivedAt);
@@ -1357,18 +1440,18 @@ export function renderOpsSplitSection(
 
   const deadmanStatusBadge =
     hi.deadman.status === "stale"
-      ? `<span class="badge badge-bad">已触发失联告警</span>`
+      ? `<span class="badge badge-bad">${esc(tr("已触发失联告警", "Stale Alert Active"))}</span>`
       : hi.deadman.status === "ok"
-        ? `<span class="badge badge-ok">在线守护中</span>`
-        : `<span class="badge badge-neutral">初始化中</span>`;
+        ? `<span class="badge badge-ok">${esc(tr("在线守护中", "Watchdog Active"))}</span>`
+        : `<span class="badge badge-neutral">${esc(tr("初始化中", "Initializing"))}</span>`;
 
   const eventRows = hi.deadman.recentEvents
     .map(
       (ev) => `
       <div class="mini-item">
         <div style="min-width:0">
-          <strong>${esc(ev.summary)}</strong>
-          <div class="resource-id-sub">${esc(fmtLocalTime(ev.at))} · ${esc(ev.detail)}</div>
+          <strong>${esc(localizeDynamicText(ev.summary))}</strong>
+          <div class="resource-id-sub">${esc(fmtLocalTime(ev.at))} · ${esc(localizeDynamicText(ev.detail))}</div>
         </div>
         ${deliveryStatusBadge(ev.status)}
       </div>`,
@@ -1378,31 +1461,31 @@ export function renderOpsSplitSection(
   const healthyHosts = snap.pveHosts ? snap.pveHosts.filter((h) => h.ok).length : 0;
   const hostBadge =
     snap.pveHosts && snap.pveHosts.length > 0
-      ? `<span class="badge ${healthyHosts === snap.pveHosts.length ? "badge-ok" : "badge-warn"}">${healthyHosts}/${snap.pveHosts.length} 正常</span>`
+      ? `<span class="badge ${healthyHosts === snap.pveHosts.length ? "badge-ok" : "badge-warn"}">${healthyHosts}/${snap.pveHosts.length} ${esc(tr("正常", "Healthy"))}</span>`
       : "";
 
   return `
     <div class="home-ops-split">
       <section class="section-card">
         <div class="subpack-header" style="padding:0;border:0;background:transparent;margin-bottom:10px">
-          <h2 style="margin:0">${hi.sharedSpace ? "算力与存储宿主机负载" : "虚拟化与采集宿主机健康"}</h2>
+          <h2 style="margin:0">${esc(hi.sharedSpace ? tr("算力与存储宿主机负载", "Compute & Storage Host Vitals") : tr("虚拟化与采集宿主机健康", "Hypervisor & Collector Host Health"))}</h2>
           ${hostBadge}
         </div>
         ${pveHostsHtml}
       </section>
       <section class="section-card">
         <div class="subpack-header" style="padding:0;border:0;background:transparent;margin-bottom:10px">
-          <h2 style="margin:0">失联看门狗与 30 天心跳</h2>
+          <h2 style="margin:0">${esc(tr("失联看门狗与 30 天心跳", "Heartbeat Watchdog & 30-Day History"))}</h2>
           ${deadmanStatusBadge}
         </div>
         <div class="bars-wrap" style="--bar-count:30">${barCells}</div>
         <div class="bars-legend">
-          <span>30 天前</span>
-          <span>连续 ${hi.staleThresholdMinutes} 分钟无心跳自动告警</span>
-          <span>今天 (UTC)</span>
+          <span>${esc(tr("30 天前", "30d ago"))}</span>
+          <span>${esc(tr(`连续 ${hi.staleThresholdMinutes} 分钟无心跳自动告警`, `Alerts automatically after ${hi.staleThresholdMinutes}m without heartbeat`))}</span>
+          <span>${esc(tr("今天 (UTC)", "Today (UTC)"))}</span>
         </div>
         <div class="home-details-stack" style="margin-top:14px">
-          ${eventRows || `<div class="mini-item"><span>近期无失联告警触发记录</span></div>`}
+          ${eventRows || `<div class="mini-item"><span>${esc(tr("近期无失联告警触发记录", "No recent stale heartbeat alerts triggered"))}</span></div>`}
         </div>
       </section>
     </div>

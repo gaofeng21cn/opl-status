@@ -23,8 +23,11 @@ export interface RegionSectionSpec {
   layout: RegionSectionLayout;
   compactRows?: boolean;
   adminBadge?: string;
+  adminBadgeEn?: string;
   adminTitle?: string;
+  adminTitleEn?: string;
   publicTitle?: string;
+  publicTitleEn?: string;
   metaRight?: string;
 }
 
@@ -35,9 +38,12 @@ export interface MonitoredHostSpec {
   tier: ServiceTier;
   dataSourceKey: string;
   dataSourceLabel: string;
+  dataSourceLabelEn?: string;
   title: string;
+  titleEn?: string;
   specTag: string;
   toggleLabel: string;
+  toggleLabelEn?: string;
   lighthouse?: {
     instanceId: string;
     region: string;
@@ -71,12 +77,14 @@ export type RuntimeCapabilityState =
 export interface RuntimeEnvironmentItem {
   id: string;
   label: string;
+  labelEn?: string;
   category: "security" | "auth" | "alerts" | "collectors" | "storage";
   placementRule: "shared_both" | "primary_only" | "primary_or_edge" | "optional";
   state: RuntimeCapabilityState;
   activeHost: "primary" | "edge" | "both" | "none";
   envKeys: readonly string[];
   detail: string;
+  detailEn?: string;
 }
 
 export interface RuntimeEnvironmentReport {
@@ -138,15 +146,25 @@ export interface RegionMeta {
   id: RegionId;
   priority: number;
   name: string;
+  nameEn?: string;
   publicName?: string;
+  publicNameEn?: string;
   tierLabel: string;
+  tierLabelEn?: string;
   publicTierLabel?: string;
+  publicTierLabelEn?: string;
   roleBadge?: string;
+  roleBadgeEn?: string;
   subtitle: string;
+  subtitleEn?: string;
   publicSubtitle?: string;
+  publicSubtitleEn?: string;
   costSummaryPublic?: string;
+  costSummaryPublicEn?: string;
   costSummaryPrivate?: string;
+  costSummaryPrivateEn?: string;
   billingCycle?: string;
+  billingCycleEn?: string;
   expiresAt?: string;
   badgeTone?: "ok" | "neutral";
   sections?: readonly RegionSectionSpec[];
@@ -155,7 +173,9 @@ export interface RegionMeta {
 export interface ServiceDefinition {
   id: string;
   name: string;
+  nameEn?: string;
   publicName?: string;
+  publicNameEn?: string;
   region: RegionId;
   tier: ServiceTier;
   group: ServiceGroupId;
@@ -173,24 +193,33 @@ export interface ServiceDefinition {
   backupPrefix?: string;
   runnerMatch?: string;
   description: string;
+  descriptionEn?: string;
   publicDescription?: string;
+  publicDescriptionEn?: string;
 }
 
 export interface BillingBaselineItem {
   id: string;
   region: RegionId;
   provider: string;
+  providerEn?: string;
   resourceName: string;
+  resourceNameEn?: string;
   resourceId?: string;
   spec: string;
+  specEn?: string;
   billingModel: string;
+  billingModelEn?: string;
   monthlyCnyEstimate: number;
   monthlyUsdEstimate?: number;
   currencyLabel: string;
+  currencyLabelEn?: string;
   expiresAt: string;
+  expiresAtEn?: string;
   autoRenew: boolean;
   statusTag: BillingStatusTag;
   notes: string;
+  notesEn?: string;
 }
 
 export interface ServiceCheckRecord {
@@ -219,6 +248,7 @@ export interface IncidentItem {
   id: number;
   serviceId: string;
   serviceName: string;
+  serviceNameEn?: string;
   visibility: ServiceVisibility;
   severity: "major" | "minor";
   status: "open" | "resolved";

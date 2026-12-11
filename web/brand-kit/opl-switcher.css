@@ -313,7 +313,40 @@ html[data-theme="dark"] .opl-brand-icon--dark {
   flex-shrink: 0;
 }
 
-/* ---------- Shared Sun/Moon Theme Toggle Button ---------- */
+/* ---------- Shared Language & Sun/Moon Theme Toggle Buttons ---------- */
+.opl-lang-btn {
+  height: 32px;
+  min-width: 38px;
+  padding: 0 9px;
+  border: 1px solid var(--opl-border);
+  border-radius: var(--opl-r-sm);
+  background: var(--opl-bg-surface);
+  color: var(--opl-ink-secondary);
+  font-family: var(--opl-font-sans);
+  font-size: 0.75rem;
+  font-weight: 620;
+  letter-spacing: 0.01em;
+  line-height: 1;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms var(--opl-ease), color 140ms var(--opl-ease), border-color 140ms var(--opl-ease);
+}
+
+.opl-lang-btn:hover {
+  background: var(--opl-bg-subtle);
+  color: var(--opl-ink-primary);
+  border-color: var(--opl-border-strong);
+}
+
+.opl-lang-btn:focus-visible {
+  outline: 2px solid var(--opl-accent);
+  outline-offset: 2px;
+}
+
 .opl-theme-btn {
   width: 32px;
   height: 32px;
@@ -374,6 +407,7 @@ html[data-theme="dark"] .opl-theme-icon-moon {
   .opl-switcher__btn,
   .opl-switcher__item,
   .opl-switcher__foot-link,
+  .opl-lang-btn,
   .opl-theme-btn {
     transition: none;
   }

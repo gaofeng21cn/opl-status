@@ -128,20 +128,34 @@ export function initOplThemeToggle(themeToggle: HTMLButtonElement | null): void 
     return media.matches ? "dark" : "light";
   };
 
+  const syncThemeToggleLabel = (effective: OplExplicitTheme) => {
+    if (!themeToggle) return;
+    const isEn = document.documentElement.lang === "en";
+    const label =
+      effective === "dark"
+        ? isEn
+          ? "Dark theme active, switch to light"
+          : "当前深色外观，点击切换为浅色"
+        : isEn
+          ? "Light theme active, switch to dark"
+          : "当前浅色外观，点击切换为深色";
+    themeToggle.setAttribute("aria-label", label);
+    themeToggle.setAttribute("title", label);
+  };
+
   const applyEffectiveTheme = (stored: OplExplicitTheme | null) => {
     if (meta) {
       meta.content = stored ?? "light dark";
     }
     const effective = resolveEffective(stored);
     document.documentElement.dataset.theme = effective;
-    if (themeToggle) {
-      const label = effective === "dark" ? "当前深色外观，点击切换为浅色" : "当前浅色外观，点击切换为深色";
-      themeToggle.setAttribute("aria-label", label);
-      themeToggle.setAttribute("title", label);
-    }
+    syncThemeToggleLabel(effective);
   };
 
   applyEffectiveTheme(readStoredOplTheme());
+  window.addEventListener("opl-lang-change", () => {
+    syncThemeToggleLabel(resolveEffective(readStoredOplTheme()));
+  });
 
   if (themeToggle) {
     themeToggle.addEventListener("click", () => {

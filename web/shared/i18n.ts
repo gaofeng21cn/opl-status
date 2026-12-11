@@ -1,50 +1,294 @@
-export type UiLocale = "zh-CN" | "en";
+import {
+  getOplLang,
+  initOplLangToggle,
+  onOplLangChange,
+  type OplLang,
+  oplTr,
+  resetCachedOplLangForTests,
+  setOplLang,
+  syncOplLangButton,
+  toggleOplLang,
+} from "../brand-kit/opl-lang.ts";
 
-const LOCALE_STORAGE_KEY = "opl-status-locale";
-let activeLocale: UiLocale | null = null;
+export type UiLocale = OplLang;
 
-function detectInitialLocale(): UiLocale {
-  try {
-    if (typeof window !== "undefined" && window.localStorage) {
-      const saved = window.localStorage.getItem(LOCALE_STORAGE_KEY);
-      if (saved === "zh-CN" || saved === "en") return saved;
-    }
-    if (typeof navigator !== "undefined" && typeof navigator.language === "string") {
-      return navigator.language.toLowerCase().startsWith("zh") ? "zh-CN" : "en";
-    }
-  } catch {
-    // Ignore storage access errors in SSR/Vitest environments
-  }
-  return "zh-CN";
-}
+export {
+  initOplLangToggle,
+  onOplLangChange,
+  resetCachedOplLangForTests,
+  syncOplLangButton,
+};
 
 export function getUiLocale(): UiLocale {
-  if (!activeLocale) {
-    activeLocale = detectInitialLocale();
-  }
-  return activeLocale;
+  return getOplLang();
 }
 
 export function setUiLocale(next: UiLocale): void {
-  activeLocale = next;
-  try {
-    if (typeof window !== "undefined" && window.localStorage) {
-      window.localStorage.setItem(LOCALE_STORAGE_KEY, next);
-    }
-    if (typeof document !== "undefined" && document.documentElement) {
-      document.documentElement.lang = next;
-    }
-  } catch {
-    // Ignore storage write errors
-  }
+  setOplLang(next);
 }
 
 export function toggleUiLocale(): UiLocale {
-  const next: UiLocale = getUiLocale() === "zh-CN" ? "en" : "zh-CN";
-  setUiLocale(next);
-  return next;
+  return toggleOplLang();
 }
 
 export function tr(zhText: string, enText: string): string {
-  return getUiLocale() === "en" ? enText : zhText;
+  return oplTr(zhText, enText);
+}
+
+export function pickLocale(zhText: string | undefined, enText?: string | undefined): string {
+  if (getOplLang() === "en" && enText && enText.trim().length > 0) {
+    return enText;
+  }
+  return zhText ?? enText ?? "";
+}
+
+const DYNAMIC_EXACT_MAP: Readonly<Record<string, string>> = {
+  "等待首轮 GCP 采集写入实时预算与资源估耗。":
+    "Awaiting initial GCP collection cycle for live budget and usage estimates.",
+  "D1 读取配额重置中，暂以台账基准展示；次日 00:00 UTC 后自动恢复实时快照。":
+    "D1 daily read quota resetting; displaying ledger baseline until 00:00 UTC.",
+  "D1 读取配额重置中，暂以赠金基线展示；次日 00:00 UTC 后自动恢复实时快照。":
+    "D1 daily read quota resetting; displaying grant baseline until 00:00 UTC.",
+  "连续 2 次探测通过，服务已恢复正常。":
+    "2 consecutive probes succeeded; service has recovered.",
+  "基准来自 2026-12-03 腾讯云控制台回读；绑定 QcloudFinanceBillReadOnlyAccess 只读密钥即可自动同步按产品消耗，余额可用「校对账单」更新。":
+    "Baseline from 2026-12-03 Tencent Cloud readback; bind QcloudFinanceBillReadOnlyAccess for live product breakdown or update balance via Manual Snapshot.",
+  // Alerts channel status & delivery summaries
+  "需配置 ALERT_EMAIL_API_KEY (Resend) 或启用 Cloudflare 边缘发信网关":
+    "Configure ALERT_EMAIL_API_KEY (Resend) or enable Cloudflare Edge Email Gateway",
+  "需绑定 Cloudflare Email Service (send_email) 或配置 ALERT_EMAIL_API_KEY":
+    "Bind Cloudflare Email Service (send_email) or configure ALERT_EMAIL_API_KEY",
+  "未启用邮件通知；勾选启用并填入收件邮箱即可生效":
+    "Email notifications disabled; enable and enter recipient addresses to activate",
+  "已启用邮件通知，请填写至少 1 个收件邮箱":
+    "Email notifications enabled; add at least 1 recipient email address",
+  "Resend HTTPS API 已配置": "Resend HTTPS API configured",
+  "缺少 Worker APNs 密钥（APNS_TEAM_ID / KEY_ID / PRIVATE_KEY / BUNDLE_ID）":
+    "Missing Worker APNs credentials (APNS_TEAM_ID / KEY_ID / PRIVATE_KEY / BUNDLE_ID)",
+  "APNs 凭据已就绪，可绑定 OPL Cloud 账号或用 OPL Link 手机端扫码完成设备配置":
+    "APNs credentials ready; bind an OPL Cloud account or scan QR with OPL Link mobile",
+  "已配置飞书 / 通用 HTTPS Webhook": "Feishu / generic HTTPS Webhook configured",
+  "未填写 Webhook URL（可选）": "Webhook URL not set (optional)",
+  "已通过 Resend 投递": "Delivered via Resend",
+  "已投递": "Delivered",
+  "已通过 Resend 回退投递": "Delivered via Resend fallback",
+  "未设置收件邮箱": "No recipient email configured",
+  "未绑定 Cloudflare Email Service 或 Resend API Key":
+    "Cloudflare Email Service or Resend API Key not configured",
+  "未启用任何 OPL Link iOS 设备": "No active OPL Link iOS devices enabled",
+  "尚未配置 APNs 密钥": "APNs credentials not configured",
+  "HPKE 加密失败": "HPKE encryption failed",
+  "未配置 Webhook URL": "Webhook URL not configured",
+  "(未填)": "(unset)",
+  "邮箱格式无效": "Invalid email format",
+  "所有者邮箱无效": "Invalid owner email",
+  // Collectors & billing products
+  "其他": "Other",
+  "轻量应用服务器": "Lighthouse",
+  "云服务器 CVM": "Cloud Virtual Machine",
+  "容器服务 TKE": "TKE Kubernetes Engine",
+  "弹性容器服务 EKS": "TKE Serverless (EKS)",
+  "云硬盘 CBS": "Cloud Block Storage",
+  "对象存储 COS": "Cloud Object Storage",
+  "私有网络 VPC": "VPC Network",
+  "弹性公网IP": "Elastic Public IP",
+  "等待首次原子快照写入": "Awaiting initial atomic snapshot write",
+  "GCS 状态快照不存在 (404)": "GCS state snapshot not found (404)",
+  "GITHUB_RUNNERS_TOKEN 未配置（可选只读 PAT）":
+    "GITHUB_RUNNERS_TOKEN unconfigured (optional read-only PAT)",
+  // AutoCast dynamic headlines & guardrails
+  "等待双机旁路采集器首次推送产线与台账快照":
+    "Awaiting initial pipeline & ledger snapshots from dual sidecar collectors",
+  "生产工作台与远端发布节点唤醒后将自动上报最新封存、线上台账与流量数据":
+    "Production workbench and remote publish node will report sealed builds, live ledger, and traffic metrics once active",
+  "请立即暂停远端批次并核查创作者后台与 content_ledger.json 单写者记录":
+    "Pause remote batch immediately and verify creator console against single-writer content_ledger.json",
+  "检测到远端屏幕处于锁定状态，可能阻塞封面裁剪或浏览器前台会话":
+    "Remote screen is locked, which may block cover cropping or foreground browser automation",
+  "请检查远端浏览器 CDP 标签页与发布执行日志":
+    "Inspect remote browser CDP tabs and publish runner logs",
+  "本机已封存交付包存在缺件待核查":
+    "Sealed local delivery packages have missing artifacts requiring verification",
+  "请在生产工作台运行目录校验核对成片交付文件完整性":
+    "Run catalog integrity verification on the production workbench",
+  "告警未投递": "Alert not delivered",
+  "恢复通知未投递": "Recovery notice not delivered",
+  "告警通道未启用": "Alert channel disabled",
+  "租户已关闭产线告警": "Pipeline alerts disabled by tenant",
+  "正在刷新 OPL Cloud 同步令牌…": "Refreshing OPL Cloud device sync token…",
+};
+
+function translatePlanningSuffix(raw: string): string {
+  return raw.replace(
+    /\s*·\s*另有\s*(\d+)\s*季（(\d+)\s*集）在研规划中/g,
+    (_, s, e) => ` · ${s} series (${e} eps) in active planning`,
+  );
+}
+
+/**
+ * Translates server-persisted or pattern-formatted Chinese operational strings
+ * (such as SQLite incident titles/summaries, quota notices, alert delivery logs,
+ * AutoCast headlines, and snapshot notes) when the UI is in English mode,
+ * while leaving user-authored content untouched.
+ */
+export function localizeDynamicText(raw: string | null | undefined, serviceNameEn?: string): string {
+  const text = raw ?? "";
+  if (!text || getOplLang() !== "en") return text;
+  if (DYNAMIC_EXACT_MAP[text]) return DYNAMIC_EXACT_MAP[text]!;
+
+  if (text.endsWith(" 可用性异常")) {
+    const prefix = serviceNameEn || text.slice(0, -" 可用性异常".length);
+    return `${prefix} Availability Disruption`;
+  }
+
+  const failMatch = /^连续\s*(\d+)\s*次探活未通过（([^）]+)），(.+)$/.exec(text);
+  if (failMatch) {
+    const count = failMatch[1]!;
+    const codeRaw = failMatch[2]!
+      .replace("连接异常或超时", "connection error or timeout")
+      .replace(/\[已脱敏\]/g, "[redacted]");
+    const tail = failMatch[3]!.includes("持续观测")
+      ? "continuous recovery probing active."
+      : "incident alert triggered.";
+    return `${count} consecutive probes failed (${codeRaw}); ${tail}`;
+  }
+
+  const manualMatch = /^由\s+(.+?)\s+手工校对更新$/.exec(text);
+  if (manualMatch) {
+    return `Manually calibrated by ${manualMatch[1]}`;
+  }
+
+  if (text.includes("Cloudflare D1 免费版今日行读取配额已用尽")) {
+    return "Cloudflare D1 free-tier daily row read quota reached; operations will resume automatically after 00:00 UTC.";
+  }
+
+  // Alerts channel details & delivery messages
+  const cfFallbackMatch = /^Cloudflare Email Service \+ Resend 自动回退已就绪（发件域名\s+(.+?)）$/.exec(text);
+  if (cfFallbackMatch) {
+    return `Cloudflare Email Service + Resend fallback ready (sender domain ${cfFallbackMatch[1]})`;
+  }
+  const cfReadyMatch = /^Cloudflare Email Service 已就绪（发件域名\s+(.+?)）$/.exec(text);
+  if (cfReadyMatch) {
+    return `Cloudflare Email Service ready (sender domain ${cfReadyMatch[1]})`;
+  }
+  const apnsReadyMatch = /^APNs 凭据已就绪\s*·\s*(\d+)\s*台设备已启用端到端加密推送$/.exec(text);
+  if (apnsReadyMatch) {
+    return `APNs credentials ready · ${apnsReadyMatch[1]} device(s) enabled for E2EE push`;
+  }
+  const devCountMatch = /^(\d+)\s*台设备$/.exec(text);
+  if (devCountMatch) {
+    return `${devCountMatch[1]} device(s)`;
+  }
+  const cfSentMatch = /^Cloudflare Email Service 已投递至\s+(.+)$/.exec(text);
+  if (cfSentMatch) {
+    return `Delivered via Cloudflare Email Service to ${cfSentMatch[1]}`;
+  }
+  const resendSentMatch = /^Resend API 已投递至\s+(.+)$/.exec(text);
+  if (resendSentMatch) {
+    return `Delivered via Resend API to ${resendSentMatch[1]}`;
+  }
+  const allDeliveredMatch = /^已全部送达（含 Resend 回退）：(.+)$/.exec(text);
+  if (allDeliveredMatch) {
+    const body = allDeliveredMatch[1]!
+      .replace(/已通过 Resend 回退投递/g, "Resend fallback")
+      .replace(/已投递/g, "Delivered");
+    return `All delivered (with Resend fallback): ${body}`;
+  }
+  const partialMatch = /^部分送达\s*\((.+)\)$/.exec(text);
+  if (partialMatch) {
+    return `Partially delivered (${partialMatch[1]})`;
+  }
+  if (text.startsWith("未完成 Cloudflare 收件验证")) {
+    return "Cloudflare recipient verification pending (confirm verification email or configure ALERT_EMAIL_API_KEY)";
+  }
+  if (text.startsWith("已记录绑定账号；当前会话缺少 OPL Cloud 同步令牌")) {
+    return "Account recorded; sign in again via OPL Cloud to sync devices automatically, or bind via QR code below.";
+  }
+
+  // Tencent / GCP billing & collector dynamic notes
+  const txLiveMatch = /^腾讯云 Billing API 实时同步（(\S+)\s+累计账单.+）$/.exec(text);
+  if (txLiveMatch) {
+    return `Live Tencent Cloud Billing API sync (${txLiveMatch[1]} MTD spend & balance)`;
+  }
+  const txHybridMatch = /^腾讯云 Billing API 实时同步（(\S+)\s+净消耗\s+(¥[\d.]+).+）$/.exec(text);
+  if (txHybridMatch) {
+    return `Live Tencent Cloud Billing API (${txHybridMatch[1]} net spend ${txHybridMatch[2]}; balance using calibrated snapshot)`;
+  }
+  if (text.startsWith("腾讯云余额 API 已同步")) {
+    return "Tencent Cloud balance API synced; monthly spend using cached snapshot";
+  }
+  const gcsTimeoutMatch = /^GCS 快照超时\s*\((.+?) 分钟未同步\)$/.exec(text);
+  if (gcsTimeoutMatch) {
+    return `GCS snapshot stale (${gcsTimeoutMatch[1]}m since last sync)`;
+  }
+  const dnsDriftMatch = /^期望\s+(.+?)，实际解析为\s+(.+)$/.exec(text);
+  if (dnsDriftMatch) {
+    return `Expected ${dnsDriftMatch[1]}, resolved to ${dnsDriftMatch[2]}`;
+  }
+
+  // AutoCast dynamic headlines, subheadlines & recommendations
+  const acOutdatedRec = /^本机有\s*(\d+)\s*集勘误更新待同步替换$/.exec(text);
+  if (acOutdatedRec) {
+    return `${acOutdatedRec[1]} revised episode(s) staged locally for replacement`;
+  }
+  const acSaveRateRec = /^播藏率\s*([\d.]+)%\s*·\s*长尾高需求选题（适合后续延展或精品重做）$/.exec(text);
+  if (acSaveRateRec) {
+    return `${acSaveRateRec[1]}% save-to-view rate · High evergreen demand (strong sequel / remaster candidate)`;
+  }
+
+  const withPlan = translatePlanningSuffix(text);
+  const acDupHl = /^触发单写者对账红线：检测到重复笔记\s*\((\d+)\)\s*或重复剧集\s*\((\d+)\)$/.exec(withPlan);
+  if (acDupHl) {
+    return `Single-writer guardrail triggered: duplicate notes (${acDupHl[1]}) or episodes (${acDupHl[2]}) detected`;
+  }
+  const acStallHl = /^远端发布批次疑似停滞（已超\s*(\d+)\s*分钟无新进度）$/.exec(withPlan);
+  if (acStallHl) {
+    return `Remote publish batch appears stalled (no progress for >${acStallHl[1]}m)`;
+  }
+  const acQuotaHl = /^远端发布守护处于配额保护待续态(?:（(.+)）)?$/.exec(withPlan);
+  if (acQuotaHl) {
+    return `Remote publish daemon in quota-wait protection${acQuotaHl[1] ? ` (${acQuotaHl[1]})` : ""}`;
+  }
+  const acPausedHl = /^远端发布队列处于暂停保护态(?:（(.+)）)?$/.exec(withPlan);
+  if (acPausedHl) {
+    return `Remote publish queue paused${acPausedHl[1] ? ` (${acPausedHl[1]})` : ""}`;
+  }
+  const acPausedSub = /^正式系列已上线\s*(\d+\/\d+)\s*集（(\d+)\s*季）·\s*待续发\s*(\d+)\s*集(.*)$/.exec(withPlan);
+  if (acPausedSub) {
+    return `Live ${acPausedSub[1]} eps (${acPausedSub[2]} series) · ${acPausedSub[3]} eps queued${acPausedSub[4]}`;
+  }
+  const acCdpHl = /^有\s*(\d+)\s*集新成片待首发\s*·\s*远端 CDP 桥待唤醒$/.exec(withPlan);
+  if (acCdpHl) {
+    return `${acCdpHl[1]} new episode(s) queued for premiere · Remote CDP bridge awaiting wakeup`;
+  }
+  const acCdpSub = /^正式系列已封存\s*(\d+)\s*季\s*(\d+)\s*集\s*·\s*线上已核验\s*(\d+)\s*集(.*)$/.exec(withPlan);
+  if (acCdpSub) {
+    return `Sealed ${acCdpSub[1]} series / ${acCdpSub[2]} eps · Live verified ${acCdpSub[3]} eps${acCdpSub[4]}`;
+  }
+  const acRunHl = /^远端发布流水线正在实时推进(?:（当前批次\s*(\d+\/\d+)）)?\s*·\s*正式系列已上线\s*(\d+\/\d+)\s*集$/.exec(withPlan);
+  if (acRunHl) {
+    return `Remote publish pipeline running${acRunHl[1] ? ` (batch ${acRunHl[1]})` : ""} · Live ${acRunHl[2]} eps`;
+  }
+  const acRunSub = /^已封存\s*(\d+)\s*季\s*(\d+)\s*集\s*·\s*待首发\s*(\d+)\s*集(.*)$/.exec(withPlan);
+  if (acRunSub) {
+    return `Sealed ${acRunSub[1]} series / ${acRunSub[2]} eps · ${acRunSub[3]} eps pending premiere${acRunSub[4]}`;
+  }
+  const acAlignedHl = /^双端全量零差额对齐\s*·\s*(\d+)\s*季\s*(\d+)\s*集全部线上核验通过$/.exec(withPlan);
+  if (acAlignedHl) {
+    return `100% Dual-End Parity · All ${acAlignedHl[1]} series / ${acAlignedHl[2]} episodes verified live`;
+  }
+  const acAlignedSub = /^本机封存与线上台账 SHA-256 100% 一致\s*·\s*零重复笔记(.*)$/.exec(withPlan);
+  if (acAlignedSub) {
+    return `Local master & live ledger SHA-256 100% aligned · 0 duplicate notes${acAlignedSub[1]}`;
+  }
+  const acHealthyHl = /^产线健康运行\s*·\s*已封存\s*(\d+)\s*季\s*(\d+)\s*集\s*\/\s*线上已核验\s*(\d+)\s*集$/.exec(withPlan);
+  if (acHealthyHl) {
+    return `Pipeline Healthy · Sealed ${acHealthyHl[1]} series / ${acHealthyHl[2]} eps · Live verified ${acHealthyHl[3]} eps`;
+  }
+  const acHealthySub = /^待发布新集\s*(\d+)\s*集(?:\s*·\s*勘误待替换\s*(\d+)\s*集)?(.*)$/.exec(withPlan);
+  if (acHealthySub) {
+    return `${acHealthySub[1]} new eps pending${acHealthySub[2] ? ` · ${acHealthySub[2]} revisions queued` : ""}${acHealthySub[3]}`;
+  }
+
+  return withPlan.replace(/\[已脱敏\]/g, "[redacted]");
 }

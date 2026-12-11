@@ -4,9 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="light dark" />
-  <meta name="description" content="Dual-cloud service availability, host telemetry, and cost monitoring dashboard." />
+  <meta name="description" content="实时监测全系公开服务的运行状态、延迟与历史可用率。 / Dual-cloud service availability, host telemetry, and cost monitoring dashboard." />
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="Status · Availability &amp; Telemetry" />
+  <meta property="og:title" content="Status · One Person Lab" />
   <meta property="og:description" content="Automated dual-cloud availability probes, uptime history, and zero-leak public status matrix." />
   <meta property="og:url" content="{{APP_ORIGIN}}/" />
   <meta property="og:image" content="{{APP_ORIGIN}}/opl-og-card.png" />
@@ -40,8 +40,8 @@
       <nav id="topbar-nav" class="topbar-nav" aria-label="Views" hidden></nav>
 
       <div class="topbar-controls">
-        <button type="button" id="lang-toggle" class="btn btn-ghost btn-sm" aria-label="Switch language" title="切换中英文 / Switch Language">EN</button>
-        <button type="button" id="theme-toggle" class="opl-theme-btn" aria-label="Toggle theme" title="切换浅色 / 深色外观">
+        <button type="button" id="lang-toggle" class="opl-lang-btn" aria-label="Switch to English" title="Switch to English">EN</button>
+        <button type="button" id="theme-toggle" class="opl-theme-btn" aria-label="Toggle theme" title="Toggle theme">
           <svg class="opl-theme-icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4" />
             <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
@@ -62,8 +62,8 @@
         <div class="banner-left">
           <span class="status-dot-wrap"><span class="status-dot status-unknown"></span></span>
           <div>
-            <h1>Syncing service status…</h1>
-            <p class="banner-sub">Real-time availability probes &amp; uptime history</p>
+            <h1 id="skeleton-title">正在同步服务状态…</h1>
+            <p class="banner-sub" id="skeleton-sub">实时可用性探测与历史运行趋势</p>
           </div>
         </div>
       </section>
@@ -72,10 +72,10 @@
     <footer class="footer">
       <div class="footer-left">
         <span class="footer-pulse-dot" id="footer-pulse-dot" aria-hidden="true"></span>
-        <span id="footer-engine">Automated availability probes every 5 minutes</span>
+        <span id="footer-engine">每 5 分钟自动探测并聚合公开服务可用性</span>
       </div>
       <div class="footer-right">
-        <span id="last-updated-footer">Syncing…</span>
+        <span id="last-updated-footer">正在同步…</span>
         <span id="footer-auth-slot"></span>
       </div>
     </footer>

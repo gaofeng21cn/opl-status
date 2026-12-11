@@ -18,7 +18,7 @@ const upstreamBrandKitDir = path.resolve(rootDir, "..", "opl-brand-kit");
 const siblingPortalAssetsDir = path.resolve(rootDir, "..", "opl-portal", "web", "assets");
 
 if (fs.existsSync(upstreamBrandKitDir)) {
-  for (const file of ["opl-brand-tokens.css", "opl-switcher.css", "opl-switcher.ts", "opl-theme.ts", "theme-boot.js"]) {
+  for (const file of ["opl-brand-tokens.css", "opl-lang.ts", "opl-switcher.css", "opl-switcher.ts", "opl-theme.ts", "theme-boot.js"]) {
     const src = path.join(upstreamBrandKitDir, file);
     if (fs.existsSync(src)) {
       fs.copyFileSync(src, path.join(localBrandKitDir, file));
