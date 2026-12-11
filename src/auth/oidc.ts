@@ -661,7 +661,7 @@ export async function handleOidcCallback(
       console.warn(JSON.stringify({ message: "session_d1_write_quota_degraded", email }));
     }
 
-    if (d1Persisted && tokens.access_token && onLoginSync) {
+    if (isAdmin && d1Persisted && tokens.access_token && onLoginSync) {
       try {
         await onLoginSync(tokens.access_token, email!, nowIso);
       } catch {

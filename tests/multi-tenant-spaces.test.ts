@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { handleHttpRequest } from "../src/api.ts";
-import { sha256Hex, signPayload } from "../src/auth/oidc.ts";
+import { handleOidcCallback, sha256Base64Url, sha256Hex, signPayload } from "../src/auth/oidc.ts";
 import { setKvCache } from "../src/storage.ts";
 import { openTenantJson } from "../src/tenant/vault.ts";
 import type { Env, HomeInfraPayload } from "../src/types.ts";
@@ -680,5 +680,107 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
     expect(invalidProtoResp.status).toBe(400);
     const invalidJson = (await invalidProtoResp.json()) as { error: string };
     expect(invalidJson.error).toBe("unsafe_or_private_url");
+  });
+
+  it("skips global admin push-device onLoginSync when a non-admin OIDC tenant signs in", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      OIDC_CLIENT_SECRET: "test-oidc-client-secret",
+    });
+    const kp = await crypto.subtle.generateKey(
+      {
+        name: "RSASSA-PKCS1-v1_5",
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: "SHA-256",
+      },
+      true,
+      ["sign", "verify"],
+    );
+    const pubJwk = await crypto.subtle.exportKey("jwk", kp.publicKey);
+    const b64u = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString("base64url");
+
+    try {
+      async function completeOidcCallbackForRole(role: string, email: string, sub: string) {
+        const nowSec = Math.floor(Date.now() / 1000);
+        const verifier = "v".repeat(48);
+        const state = `st-${sub}`;
+        const nonce = `nc-${sub}`;
+        const signedTx = await signPayload(
+          env.SESSION_SECRET,
+          JSON.stringify({
+            state,
+            nonce,
+            codeVerifier: verifier,
+            returnTo: "/",
+            exp: nowSec + 300,
+          }),
+        );
+        const header = b64u({ alg: "RS256", kid: "k-oidc" });
+        const payload = b64u({
+          iss: env.OIDC_ISSUER,
+          sub,
+          aud: env.OIDC_CLIENT_ID,
+          iat: nowSec,
+          exp: nowSec + 300,
+          nonce,
+          email,
+          role,
+        });
+        const sig = await crypto.subtle.sign(
+          "RSASSA-PKCS1-v1_5",
+          kp.privateKey,
+          new TextEncoder().encode(`${header}.${payload}`),
+        );
+        const idToken = `${header}.${payload}.${Buffer.from(sig).toString("base64url")}`;
+        expect(await sha256Base64Url(verifier)).toBeTruthy();
+
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(async (input: RequestInfo | URL) => {
+            const url = String(input);
+            if (url.endsWith("/.well-known/openid-configuration")) {
+              return Response.json({
+                issuer: env.OIDC_ISSUER,
+                authorization_endpoint: `${env.OIDC_ISSUER}/oauth2/authorize`,
+                token_endpoint: `${env.OIDC_ISSUER}/oauth2/token`,
+                jwks_uri: `${env.OIDC_ISSUER}/.well-known/jwks.json`,
+              });
+            }
+            if (url.endsWith("/oauth2/token")) {
+              return Response.json({
+                access_token: `at-${sub}`,
+                id_token: idToken,
+              });
+            }
+            if (url.endsWith("/.well-known/jwks.json")) {
+              return Response.json({ keys: [{ ...pubJwk, kid: "k-oidc", alg: "RS256" }] });
+            }
+            return new Response("not found", { status: 404 });
+          }),
+        );
+
+        const syncCalls: string[] = [];
+        const resp = await handleOidcCallback(
+          new Request(`${env.APP_ORIGIN}/auth/callback?code=code-${sub}&state=${state}`, {
+            headers: { Cookie: `opl_status_oidc_tx=${encodeURIComponent(signedTx)}` },
+          }),
+          env,
+          async (_token, syncEmail) => {
+            syncCalls.push(syncEmail);
+          },
+        );
+        expect(resp.status).toBe(302);
+        return syncCalls;
+      }
+
+      const userSyncCalls = await completeOidcCallbackForRole("user", "customer@example.org", "202");
+      expect(userSyncCalls).toEqual([]);
+
+      const adminSyncCalls = await completeOidcCallbackForRole("admin", "operator@example.org", "101");
+      expect(adminSyncCalls).toEqual(["operator@example.org"]);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });
