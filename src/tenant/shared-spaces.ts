@@ -144,6 +144,59 @@ export async function ensureSharedSpacesSchema(db: D1Database): Promise<void> {
         `CREATE INDEX IF NOT EXISTS idx_shared_space_members_email ON shared_space_members (member_email)`,
       ),
     ]);
+
+    const presets = CAPABILITIES_CONFIG.extensions.homeInfra.presetSharedSpaces ?? [];
+    if (presets.length > 0) {
+      const nowIso = new Date().toISOString();
+      for (const preset of presets) {
+        const slug = normalizeSharedSpaceSlug(preset.slug);
+        const name = String(preset.name ?? "").trim().slice(0, 64);
+        if (!slug || !name) continue;
+        const markerKey = `shared_space:seeded:${slug}`;
+        const marker = await db
+          .prepare(`SELECT 1 AS ok FROM kv_cache WHERE cache_key = ?1`)
+          .bind(markerKey)
+          .first<{ ok: number }>()
+          .catch(() => null);
+        if (marker?.ok === 1) continue;
+
+        const ownerEmail = (
+          preset.ownerEmail?.trim() ||
+          INSTANCE_CONFIG.homeInfra.defaultOwnerEmail ||
+          "admin@example.com"
+        ).toLowerCase();
+        const desc = String(preset.description ?? "").trim().slice(0, 160);
+        const vis = normalizeVisibilityMode(preset.visibilityMode ?? "internal_members");
+        const domains = normalizeDomainList(preset.viewerDomains ?? []);
+        const hideIp = preset.hideIpForViewers !== false ? 1 : 0;
+        const adminEmails = new Set<string>([ownerEmail, ...parseEmailBatch(preset.adminEmails ?? [])]);
+
+        const seedBatch: D1PreparedStatement[] = [
+          db
+            .prepare(
+              `INSERT OR IGNORE INTO shared_spaces (slug, name, description, visibility_mode, viewer_domains, hide_ip_for_viewers, created_by_sub, created_by_email, created_at, updated_at)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)`,
+            )
+            .bind(slug, name, desc, vis, domains.join(","), hideIp, `preset:${ownerEmail}`, ownerEmail, nowIso),
+          ...Array.from(adminEmails).map((em) =>
+            db
+              .prepare(
+                `INSERT OR IGNORE INTO shared_space_members (space_slug, member_email, role, added_by_email, created_at, updated_at)
+                 VALUES (?1, ?2, 'admin', ?3, ?4, ?4)`,
+              )
+              .bind(slug, em, ownerEmail, nowIso),
+          ),
+          db
+            .prepare(
+              `INSERT OR REPLACE INTO kv_cache (cache_key, payload_json, updated_at, expires_at)
+               VALUES (?1, 'true', ?2, '2099-01-01T00:00:00Z')`,
+            )
+            .bind(markerKey, nowIso),
+        ];
+        await db.batch(seedBatch);
+      }
+    }
+
     schemaBootstrapped.add(db);
   } catch (err) {
     if (!isD1QuotaError(err)) throw err;

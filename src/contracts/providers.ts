@@ -12,6 +12,17 @@ import type {
  * Decouples optional cloud collectors, billing adapters, alert channels, OIDC claim mapping,
  * and UI extensions from the core status & failover engine.
  */
+export interface PresetSharedSpaceSpec {
+  readonly slug: string;
+  readonly name: string;
+  readonly description?: string;
+  readonly visibilityMode?: "members_only" | "internal_members" | "all_authenticated";
+  readonly viewerDomains?: readonly string[];
+  readonly hideIpForViewers?: boolean;
+  readonly ownerEmail?: string;
+  readonly adminEmails?: readonly string[];
+}
+
 export interface CapabilitiesConfig {
   readonly collectors: {
     readonly httpProbes: boolean;
@@ -62,6 +73,7 @@ export interface CapabilitiesConfig {
   readonly extensions: {
     readonly homeInfra: {
       readonly enabled: boolean;
+      readonly presetSharedSpaces?: readonly PresetSharedSpaceSpec[];
     };
     readonly autoCast?: {
       readonly enabled: boolean;
