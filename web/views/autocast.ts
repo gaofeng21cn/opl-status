@@ -283,7 +283,9 @@ export function renderAutoCastPage(
         : r.state === "stalled"
           ? "STALLED · 疑似卡死"
           : r.state === "paused"
-            ? "PAUSED · 队列暂停"
+            ? r.pid
+              ? "QUOTA WAIT · 配额待续"
+              : "PAUSED · 队列暂停"
             : "IDLE · 空闲待命";
     const runnerBoxCls =
       r.state === "running" ? "is-running" : r.state === "stalled" ? "is-stalled" : "";
@@ -291,6 +293,7 @@ export function renderAutoCastPage(
       typeof r.completedInBatch === "number" && typeof r.totalInBatch === "number" && r.totalInBatch > 0
         ? Math.min(100, Math.round((r.completedInBatch / r.totalInBatch) * 100))
         : null;
+    const lockOwnedByActiveRunner = Boolean(r.pid) || r.state === "running" || r.state === "paused";
 
     const pendingTotalQueue = pub.queues.pendingFirstPublishItems.length + pub.queues.pendingUpdatesItems.length;
 
@@ -304,7 +307,7 @@ export function renderAutoCastPage(
             </h2>
             <p class="ac-lane-sub">唯一写者辖区：content_ledger.json · 发布队列 · 创作者后台双介质回读</p>
           </div>
-          <span class="badge ${r.state === "stalled" ? "badge-bad" : r.state === "running" ? "badge-ok" : "badge-neutral"}">${esc(runnerBadgeLabel)}</span>
+          <span class="badge ${r.state === "stalled" ? "badge-bad" : r.state === "running" ? "badge-ok" : r.state === "paused" ? "badge-warn" : "badge-neutral"}">${esc(runnerBadgeLabel)}</span>
         </div>
 
         <div class="ac-runner-box ${runnerBoxCls}">
@@ -312,7 +315,7 @@ export function renderAutoCastPage(
             <span class="ac-runner-title">${esc(r.batchLabel || r.activeScript || "无活跃发布进程")}</span>
             <span class="mono" style="font-size:12px;color:var(--text-muted)">
               ${r.pid ? `PID ${r.pid}` : "进程空闲"}
-              ${typeof r.completedInBatch === "number" && typeof r.totalInBatch === "number" ? ` · 进度 ${r.completedInBatch}/${r.totalInBatch} (${batchPct}%)` : ""}
+              ${typeof r.completedInBatch === "number" && typeof r.totalInBatch === "number" ? ` · 已入账 ${r.completedInBatch}/${r.totalInBatch} (${batchPct}%)` : ""}
             </span>
           </div>
           ${
@@ -320,7 +323,7 @@ export function renderAutoCastPage(
               ? `<div class="ac-progress-track"><div class="ac-progress-seg ac-seg-staged" style="width:${batchPct}%"></div></div>`
               : ""
           }
-          ${r.currentItem ? `<div class="ac-kpi-sub">当前处理：<strong>${esc(r.currentItem)}</strong></div>` : ""}
+          ${r.currentItem ? `<div class="ac-kpi-sub">${r.state === "paused" ? "待续焦点" : "当前处理"}：<strong>${esc(r.currentItem)}</strong></div>` : ""}
           ${
             r.logTail && r.logTail.length > 0
               ? `<div class="ac-log-tail">${esc(r.logTail.join("\n"))}</div>`
@@ -329,11 +332,11 @@ export function renderAutoCastPage(
         </div>
 
         <div class="ac-gates-grid" aria-label="远端发布前置门禁红绿灯">
-          <div class="ac-gate-pill ${g.screenLocked ? "gate-warn" : "gate-ok"}">
+          <div class="ac-gate-pill ${g.screenLocked && !g.opencliDaemonActive ? "gate-warn" : "gate-ok"}">
             <span class="ac-gate-label">1 · 屏幕锁状态</span>
-            <span class="ac-gate-val">${g.screenLocked ? "已锁屏 (Locked)" : "已解锁 (Unlocked)"}</span>
+            <span class="ac-gate-val">${g.screenLocked ? (g.opencliDaemonActive ? "已锁屏 (免解锁就绪)" : "已锁屏 (Locked)") : "已解锁 (Unlocked)"}</span>
           </div>
-          <div class="ac-gate-pill ${g.caffeinateActive ? "gate-ok" : r.state === "running" ? "gate-warn" : ""}">
+          <div class="ac-gate-pill ${g.caffeinateActive ? "gate-ok" : r.state === "running" || r.state === "paused" ? "gate-warn" : ""}">
             <span class="ac-gate-label">2 · 防休眠保活</span>
             <span class="ac-gate-val">${g.caffeinateActive ? "caffeinate 激活" : "未激活（随系统休眠）"}</span>
           </div>
@@ -341,13 +344,13 @@ export function renderAutoCastPage(
             <span class="ac-gate-label">3 · 浏览器 CDP 桥</span>
             <span class="ac-gate-val">${g.opencliDaemonActive ? "守护进程在线" : "待唤醒"}</span>
           </div>
-          <div class="ac-gate-pill ${g.batchLockHeld && r.state === "idle" ? "gate-bad" : "gate-ok"}">
+          <div class="ac-gate-pill ${g.batchLockHeld && !lockOwnedByActiveRunner ? "gate-bad" : "gate-ok"}">
             <span class="ac-gate-label">4 · 单写者并发锁</span>
-            <span class="ac-gate-val">${g.batchLockHeld ? (r.state === "running" ? "当前批次持有" : "残留锁占用!") : "无锁空闲"}</span>
+            <span class="ac-gate-val">${g.batchLockHeld ? (r.state === "running" ? "当前批次持有" : lockOwnedByActiveRunner ? "守护进程持有 (待续)" : "残留锁占用!") : "无锁空闲"}</span>
           </div>
           <div class="ac-gate-pill ${g.queuePaused ? "gate-warn" : "gate-ok"}">
             <span class="ac-gate-label">5 · 队列暂停闸门</span>
-            <span class="ac-gate-val">${g.queuePaused ? `已暂停${g.pauseReason ? ` (${esc(g.pauseReason)})` : ""}` : "正常放行"}</span>
+            <span class="ac-gate-val">${g.queuePaused ? `保护待续${g.pauseReason ? ` (${esc(g.pauseReason)})` : ""}` : "正常放行"}</span>
           </div>
           <div class="ac-gate-pill ${g.diskFreeGib >= 20 ? "gate-ok" : "gate-warn"}">
             <span class="ac-gate-label">6 · 运维机磁盘</span>

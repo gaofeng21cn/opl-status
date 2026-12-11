@@ -458,19 +458,25 @@ function reconcileAutoCastSnapshots(
       }
     } else if (
       catalogBad ||
+      runnerState === "paused" ||
       (pub?.gates.queuePaused ?? false) ||
       (pub?.ledgerSummary.unresolvedTasks ?? 0) > 0 ||
-      (stagedPendingPublishEpisodes > 0 && runnerState === "idle" && (pub?.gates.screenLocked ?? false))
+      (stagedPendingPublishEpisodes > 0 &&
+        runnerState === "idle" &&
+        (pub?.gates.screenLocked ?? false) &&
+        !(pub?.gates.opencliDaemonActive ?? false))
     ) {
       overallState = "degraded";
       if (catalogBad) {
         headline = "本机已封存交付包存在缺件待核查";
         subheadline = "请在生产工作台运行目录校验核对成片交付文件完整性";
-      } else if (pub?.gates.queuePaused) {
-        headline = `远端发布队列处于暂停保护态${pub.gates.pauseReason ? `（${pub.gates.pauseReason}）` : ""}`;
-        subheadline = `正式系列已上线 ${liveTotalEpisodes}/${sealedEpisodes} 集（${totalSeries} 季）· 待首发 ${stagedPendingPublishEpisodes} 集`;
+      } else if (runnerState === "paused" || pub?.gates.queuePaused) {
+        headline = pub?.runner.pid
+          ? `远端发布守护处于配额保护待续态${pub?.gates.pauseReason ? `（${pub.gates.pauseReason}）` : ""}`
+          : `远端发布队列处于暂停保护态${pub?.gates.pauseReason ? `（${pub.gates.pauseReason}）` : ""}`;
+        subheadline = `正式系列已上线 ${liveTotalEpisodes}/${sealedEpisodes} 集（${totalSeries} 季）· 待续发 ${stagedPendingPublishEpisodes} 集${planningSuffix}`;
       } else {
-        headline = `有 ${stagedPendingPublishEpisodes} 集新成片待首发 · 远端当前处于锁屏待机`;
+        headline = `有 ${stagedPendingPublishEpisodes} 集新成片待首发 · 远端 CDP 桥待唤醒`;
         subheadline = `正式系列已封存 ${totalSeries} 季 ${sealedEpisodes} 集 · 线上已核验 ${liveTotalEpisodes} 集${planningSuffix}`;
       }
     } else {
