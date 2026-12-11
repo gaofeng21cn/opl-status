@@ -1,6 +1,6 @@
 import { CAPABILITIES_CONFIG } from "../config/capabilities.config.ts";
 import { INSTANCE_CONFIG } from "../config/instance.config.ts";
-import type { AutoCastView, HomeInfraView, TenantSpaceView } from "../src/types.ts";
+import type { AutoCastView, HomeInfraView, SharedSpaceSummaryItem, TenantSpaceView } from "../src/types.ts";
 import { initOplAppSwitcher } from "./brand-kit/opl-switcher.ts";
 import { renderHomeInfraPage, type HomeInfraPageState } from "./home-infra.ts";
 import { buildDateSeries, deliveryStatusMeta, esc, fmtRelativeSync } from "./shared/format.ts";
@@ -16,6 +16,9 @@ import { renderStatusDashboardView } from "./views/status-dashboard.ts";
 function parseViewFromLocation(): ActiveView {
   const path = window.location.pathname.replace(/\/+$/, "") || "/";
   const hash = window.location.hash;
+  if (path === "/spaces/new" || hash === "#new-space") return "new-space";
+  const spaceMatch = /^\/spaces\/([a-zA-Z0-9_-]+)$/.exec(path);
+  if (spaceMatch) return `space:${spaceMatch[1]!.toLowerCase()}`;
   if (path === "/home-infra" || hash === "#home-infra") return "home-infra";
   if (path === "/autocast" || hash === "#autocast") return "autocast";
   if (path === "/alerts" || hash === "#alerts") return "alerts";
@@ -23,6 +26,8 @@ function parseViewFromLocation(): ActiveView {
 }
 
 function pathForView(view: ActiveView): string {
+  if (view === "new-space") return "/spaces/new";
+  if (view.startsWith("space:")) return `/spaces/${view.slice(6)}`;
   if (view === "home-infra") return "/home-infra";
   if (view === "autocast") return "/autocast";
   if (view === "alerts") return "/alerts";
@@ -55,22 +60,30 @@ function readSavedTabOrder(): string[] {
   }
 }
 
-const homeInfraState: HomeInfraPageState = {
-  activeTab: "home",
-  tabOrder: readSavedTabOrder(),
-  tabReorderMode: false,
-  selectedNodeId: null,
-  expandedGroups: new Set<string>(),
-  layoutMode: "auto",
-  inspectorOpen: false,
-  fullscreen: false,
-  zoom: "fit",
-  domainFilter: "all",
-  showFriendDevices: false,
-  showTenantAccess: false,
-  newTokenPlaintext: null,
-  notice: "",
-};
+function makeFreshInfraPageState(tabOrder: string[] = []): HomeInfraPageState {
+  return {
+    activeTab: "home",
+    tabOrder,
+    tabReorderMode: false,
+    selectedNodeId: null,
+    expandedGroups: new Set<string>(),
+    layoutMode: "auto",
+    inspectorOpen: false,
+    fullscreen: false,
+    zoom: "fit",
+    domainFilter: "all",
+    showFriendDevices: false,
+    showTenantAccess: false,
+    newTokenPlaintext: null,
+    notice: "",
+  };
+}
+
+const homeInfraState: HomeInfraPageState = makeFreshInfraPageState(readSavedTabOrder());
+const sharedSpaceViews = new Map<string, HomeInfraView>();
+const sharedSpaceStates = new Map<string, HomeInfraPageState>();
+const sharedSpaceErrors = new Map<string, { status: number; message: string }>();
+let newSpaceFormNotice = "";
 
 const autoCastState: AutoCastPageState = {
   filter: "delivered",
@@ -92,6 +105,7 @@ const tooltipEl = document.getElementById("bar-tooltip")!;
 const themeToggle = document.getElementById("theme-toggle") as HTMLButtonElement;
 
 const LOCK_ICON_SVG = `<svg class="nav-lock" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></svg>`;
+const GROUP_ICON_SVG = `<svg class="nav-lock" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M23 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></svg>`;
 
 const alertsController = createAlertsController({
   appRoot,
@@ -101,8 +115,16 @@ const alertsController = createAlertsController({
   navigateToView: (view) => navigateToView(view),
 });
 
+function isSharedSpaceView(view: ActiveView): view is `space:${string}` {
+  return view.startsWith("space:");
+}
+
 function syncChromeForView(): void {
-  const isWide = currentView === "status" || currentView === "home-infra" || currentView === "autocast";
+  const isWide =
+    currentView === "status" ||
+    currentView === "home-infra" ||
+    currentView === "autocast" ||
+    isSharedSpaceView(currentView);
   pageShell?.classList.toggle("page-shell-wide", isWide);
   document.body.classList.toggle("is-wide-view", isWide);
 }
@@ -142,6 +164,13 @@ function navigateToView(view: ActiveView, opts: { replace?: boolean; skipDirtyCh
     }
     return;
   }
+  if (isSharedSpaceView(view) && currentData?.authenticated) {
+    const slug = view.slice(6);
+    if (!sharedSpaceViews.has(slug)) {
+      void loadSharedSpace(slug);
+      return;
+    }
+  }
   if (view === "autocast" && currentData?.authenticated && !currentData.autoCast) {
     void loadStatus();
     return;
@@ -169,9 +198,9 @@ function renderAuthControls(data: StatusResponse): void {
       topbarNav.hidden = true;
       topbarNav.innerHTML = "";
     }
-    authControls.innerHTML = `<a class="btn btn-ghost" href="${esc(loginHref)}" title="${esc(tr("私有空间与运维登录", "Private Space & Ops Sign-In"))}">${LOCK_ICON_SVG}<span>${esc(tr("空间登录", "Sign In"))}</span></a>`;
+    authControls.innerHTML = `<a class="btn btn-ghost" href="${esc(loginHref)}" title="${esc(tr("共享与私人空间登录", "Shared & Private Space Sign-In"))}">${LOCK_ICON_SVG}<span>${esc(tr("空间登录", "Sign In"))}</span></a>`;
     if (footerAuthSlot) {
-      footerAuthSlot.innerHTML = ` · <a class="footer-link" href="${esc(loginHref)}">${esc(tr("私有空间与运维登录", "Private Space & Admin"))}</a>`;
+      footerAuthSlot.innerHTML = ` · <a class="footer-link" href="${esc(loginHref)}">${esc(tr("空间与运维登录", "Spaces & Admin"))}</a>`;
     }
     return;
   }
@@ -183,7 +212,14 @@ function renderAuthControls(data: StatusResponse): void {
   const isAdmin = data.isAdmin !== false;
 
   if (topbarNav) {
-    const navLinks: Array<{ view: ActiveView; href: string; label: string; dotState?: string; isPrivate?: boolean }> = [
+    const navLinks: Array<{
+      view: ActiveView;
+      href: string;
+      label: string;
+      dotState?: string;
+      iconKind?: "lock" | "group" | "plus";
+      title?: string;
+    }> = [
       {
         view: "status",
         href: "/",
@@ -191,6 +227,27 @@ function renderAuthControls(data: StatusResponse): void {
         dotState: data.overallState,
       },
     ];
+
+    for (const sp of data.sharedSpaces ?? []) {
+      navLinks.push({
+        view: `space:${sp.slug}`,
+        href: `/spaces/${sp.slug}`,
+        label: sp.name,
+        dotState: sp.overallState,
+        iconKind: "group",
+        title: sp.canManage ? `${sp.name}（多人共享 · 空间管理）` : `${sp.name}（多人共享 · 只读查看）`,
+      });
+    }
+
+    if (data.homeInfra) {
+      navLinks.push({
+        view: "home-infra",
+        href: "/home-infra",
+        label: tr("我的私人空间", "My Private Space"),
+        dotState: data.homeInfra.overallState,
+        iconKind: "lock",
+      });
+    }
     if (data.autoCast) {
       const acLabel =
         data.autoCast.funnel.liveTotalEpisodes > 0
@@ -201,28 +258,28 @@ function renderAuthControls(data: StatusResponse): void {
         href: "/autocast",
         label: acLabel,
         dotState: data.autoCast.overallState,
-        isPrivate: true,
-      });
-    }
-    if (data.homeInfra) {
-      navLinks.push({
-        view: "home-infra",
-        href: "/home-infra",
-        label: tr("多站点与私有设施", "Private Topology"),
-        dotState: data.homeInfra.overallState,
-        isPrivate: true,
+        iconKind: "lock",
       });
     }
     if (isAdmin) {
       navLinks.push({ view: "alerts", href: "/alerts", label: tr("告警与通知", "Alerts") });
     }
+    if (data.canCreateSharedSpace) {
+      navLinks.push({
+        view: "new-space",
+        href: "/spaces/new",
+        label: tr("+ 共享大屏", "+ Shared Space"),
+        title: tr("上架多人共享状态大屏（如课题组计算资源）", "Create a shared multi-member status dashboard"),
+      });
+    }
 
     topbarNav.hidden = false;
     topbarNav.innerHTML = navLinks
-      .map(
-        (item) =>
-          `<a class="nav-link" href="${esc(item.href)}" data-nav-view="${esc(item.view)}" ${currentView === item.view ? 'aria-current="page"' : ""}>${item.dotState ? `<span class="nav-dot status-${esc(item.dotState)}"></span>` : ""}${item.isPrivate ? LOCK_ICON_SVG : ""}<span>${esc(item.label)}</span></a>`,
-      )
+      .map((item) => {
+        const iconHtml =
+          item.iconKind === "group" ? GROUP_ICON_SVG : item.iconKind === "lock" ? LOCK_ICON_SVG : "";
+        return `<a class="nav-link" href="${esc(item.href)}" data-nav-view="${esc(item.view)}" ${item.title ? `title="${esc(item.title)}"` : ""} ${currentView === item.view ? 'aria-current="page"' : ""}>${item.dotState ? `<span class="nav-dot status-${esc(item.dotState)}"></span>` : ""}${iconHtml}<span>${esc(item.label)}</span></a>`;
+      })
       .join("");
 
     topbarNav.querySelectorAll<HTMLAnchorElement>("[data-nav-view]").forEach((link) => {
@@ -236,7 +293,7 @@ function renderAuthControls(data: StatusResponse): void {
   }
 
   authControls.innerHTML = `
-    <span class="user-pill" title="${esc(isAdmin ? tr("当前已登录管理员账号", "Signed-in administrator") : tr("当前已登录租户私有空间", "Signed-in private space tenant"))}">${esc(data.user.email)}</span>
+    <span class="user-pill" title="${esc(isAdmin ? tr("当前已登录公共大屏管理员账号", "Signed-in public ops administrator") : tr("当前已登录多租户空间账号", "Signed-in tenant account"))}">${esc(data.user.email)}</span>
     ${
       isAdmin
         ? `<button type="button" id="refresh-now-btn" class="btn" title="${esc(tr("立即触发全量服务探活与账单采集", "Trigger immediate probe & billing refresh"))}">${esc(tr("立即探测", "Probe Now"))}</button>`
@@ -268,19 +325,427 @@ function renderAuthControls(data: StatusResponse): void {
   document.getElementById("logout-btn")?.addEventListener("click", async () => {
     if (!confirmLeaveAlertsIfDirty()) return;
     alertsController.reset();
+    sharedSpaceViews.clear();
+    sharedSpaceErrors.clear();
     await fetch("/auth/logout", { method: "POST" });
     navigateToView("status", { replace: true, skipDirtyCheck: true });
     void loadStatus();
   });
 }
 
-function renderHomeInfraDedicatedView(data: StatusResponse): void {
+function parseCloudTargetsText(targetsText: string): Array<{ name?: string; url: string }> {
+  return targetsText
+    .split(/\r?\n/)
+    .map((ln) => ln.trim())
+    .filter((ln) => ln && !ln.startsWith("#"))
+    .map((ln) => {
+      const eqIdx = ln.indexOf("=");
+      if (eqIdx > 0 && !ln.slice(0, eqIdx).includes("://")) {
+        return { name: ln.slice(0, eqIdx).trim(), url: ln.slice(eqIdx + 1).trim() };
+      }
+      return { url: ln };
+    });
+}
+
+function renderNewSharedSpaceView(data: StatusResponse): void {
+  document.title = `上架多人共享大屏 · ${INSTANCE_CONFIG.brand.siteTitle}`;
   if (!data.authenticated) {
-    document.title = `私有网络拓扑 · 登录验证 · ${INSTANCE_CONFIG.brand.siteTitle}`;
     appRoot.innerHTML = `
       <section class="section-card">
-        <h2>多站点与私有基础设施（多租户加密空间）</h2>
-        <p class="banner-sub" style="margin:0 0 14px">该视图按 OIDC 身份 <code>sub</code> 严格加密隔离，每位登录用户拥有自己独立的 AES-256-GCM 私有空间与自助上报令牌。</p>
+        <h2>上架多人共享状态大屏</h2>
+        <p class="banner-sub" style="margin:0 0 14px">请先使用管理员账号登录后创建多人共享大屏。</p>
+        <a class="btn btn-primary" href="${esc(loginHrefForCurrentView(data.auth.loginUrl))}">使用 ${esc(data.auth.providerName)} 登录</a>
+      </section>
+    `;
+    return;
+  }
+  if (!data.canCreateSharedSpace) {
+    appRoot.innerHTML = `
+      <section class="section-card">
+        <h2>无权创建新的多人共享大屏</h2>
+        <p class="banner-sub" style="margin:0 0 14px">当前实例仅允许平台运维管理员上架新的多人共享大屏；上架后可委派任意课题组成员担任空间管理员。</p>
+        <button type="button" id="back-from-new-space-btn" class="btn">返回状态首页</button>
+      </section>
+    `;
+    document.getElementById("back-from-new-space-btn")?.addEventListener("click", () => navigateToView("status"));
+    return;
+  }
+
+  appRoot.innerHTML = `
+    <section class="section-card" style="max-width:760px;margin:0 auto">
+      <h2 style="margin:0 0 6px">上架多人共享状态大屏</h2>
+      <p class="region-subtitle" style="margin:0 0 16px">将「谁能只读查看」与「谁能管理凭证和成员」清晰拆开（例如：所有内部成员可查看课题组算力负载，指定 1–2 位协管员负责维护探针 Token 与告警）。</p>
+      ${newSpaceFormNotice ? `<div class="notice-bar" style="margin-bottom:12px">${esc(newSpaceFormNotice)}</div>` : ""}
+      <form id="create-shared-space-form" style="display:flex;flex-direction:column;gap:12px">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px">
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600">
+            <span>大屏名称 *</span>
+            <input type="text" id="new-space-name" required placeholder="例如：课题组计算资源" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-subtle);color:var(--text-primary);font-weight:400" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600">
+            <span>路径标识 Slug *（英文小写与连字符）</span>
+            <input type="text" id="new-space-slug" required pattern="[a-z0-9][a-z0-9-]{1,36}[a-z0-9]" placeholder="例如：lab-compute（访问路径 /spaces/lab-compute）" class="mono" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-subtle);color:var(--text-primary);font-weight:400" />
+          </label>
+        </div>
+        <label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600">
+          <span>副标题说明（可选）</span>
+          <input type="text" id="new-space-desc" placeholder="例如：实验室 4090 / Mac Studio 算力工作站与共享数据集 NAS 实时状态" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-subtle);color:var(--text-primary);font-weight:400" />
+        </label>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px">
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600">
+            <span>默认只读查看范围（Viewer Scope）</span>
+            <select id="new-space-visibility" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-subtle);color:var(--text-primary);font-weight:400">
+              <option value="internal_members" selected>全部内部成员自动可查看（推荐 · 外部商业客户不可见）</option>
+              <option value="members_only">仅下方显式名单内成员可查看</option>
+              <option value="all_authenticated">全部已登录用户均可只读查看</option>
+            </select>
+          </label>
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600">
+            <span>额外自动放行查看的邮箱域名（可选）</span>
+            <input type="text" id="new-space-domains" placeholder="逗号分隔，如 lab.example.org" class="mono" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-subtle);color:var(--text-primary);font-weight:400" />
+          </label>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px">
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600">
+            <span>指定空间管理员（Admin · 可管理探针与成员，你本人默认在内）</span>
+            <input type="text" id="new-space-admins" placeholder="可选填入 1–2 位协管员邮箱，逗号分隔" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-subtle);color:var(--text-primary);font-weight:400" />
+          </label>
+          <label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600">
+            <span>补充指定查看成员（Viewer · 如用个人邮箱的组内同学）</span>
+            <input type="text" id="new-space-viewers" placeholder="可选粘贴成员个人邮箱，逗号分隔" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-subtle);color:var(--text-primary);font-weight:400" />
+          </label>
+        </div>
+        <label class="check-field" style="font-size:12.5px">
+          <input type="checkbox" id="new-space-hide-ip" checked />
+          对普通只读查看成员隐藏节点内网 IP（若课题组成员需直接看机器内网 IP 连 SSH，可取消勾选）
+        </label>
+        <div style="display:flex;gap:10px;align-items:center;margin-top:4px">
+          <button type="submit" id="submit-new-space-btn" class="btn btn-primary">创建并进入大屏</button>
+          <button type="button" id="cancel-new-space-btn" class="btn">取消</button>
+        </div>
+      </form>
+    </section>
+  `;
+
+  document.getElementById("cancel-new-space-btn")?.addEventListener("click", () => {
+    newSpaceFormNotice = "";
+    navigateToView("home-infra");
+  });
+
+  document.getElementById("create-shared-space-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const submitBtn = document.getElementById("submit-new-space-btn") as HTMLButtonElement;
+    const name = (document.getElementById("new-space-name") as HTMLInputElement).value.trim();
+    const slug = (document.getElementById("new-space-slug") as HTMLInputElement).value.trim().toLowerCase();
+    const description = (document.getElementById("new-space-desc") as HTMLInputElement).value.trim();
+    const visibilityMode =
+      (document.getElementById("new-space-visibility") as unknown as { value: string }).value;
+    const viewerDomains = (document.getElementById("new-space-domains") as HTMLInputElement).value.trim();
+    const adminEmails = (document.getElementById("new-space-admins") as HTMLInputElement).value.trim();
+    const viewerEmails = (document.getElementById("new-space-viewers") as HTMLInputElement).value.trim();
+    const hideIpForViewers = (document.getElementById("new-space-hide-ip") as HTMLInputElement).checked;
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = "创建中…";
+    try {
+      const resp = await fetch("/api/spaces", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          slug,
+          name,
+          description,
+          visibilityMode,
+          viewerDomains,
+          hideIpForViewers,
+          adminEmails,
+          viewerEmails,
+        }),
+      });
+      const res = (await resp.json().catch(() => null)) as {
+        ok?: boolean;
+        message?: string;
+        spaceView?: HomeInfraView;
+        sharedSpaces?: SharedSpaceSummaryItem[];
+      } | null;
+      if (!resp.ok || !res?.spaceView) {
+        newSpaceFormNotice = res?.message || `创建失败 (HTTP ${resp.status})`;
+        renderNewSharedSpaceView(data);
+        return;
+      }
+      newSpaceFormNotice = "";
+      const createdSlug = res.spaceView.sharedSpace?.slug ?? slug;
+      sharedSpaceViews.set(createdSlug, res.spaceView);
+      const st = makeFreshInfraPageState();
+      st.showTenantAccess = true;
+      st.notice = `已创建共享大屏「${name}」。你可以签发课题组算力探针令牌，或点击「一键预览算力集群示例」体验效果。`;
+      sharedSpaceStates.set(createdSlug, st);
+      if (currentData && res.sharedSpaces) {
+        currentData.sharedSpaces = res.sharedSpaces;
+      }
+      navigateToView(`space:${createdSlug}`);
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = "创建并进入大屏";
+    }
+  });
+}
+
+async function loadSharedSpace(slug: string, opts: { preserveWindowScroll?: boolean } = {}): Promise<void> {
+  const resp = await fetch(`/api/spaces/${encodeURIComponent(slug)}`, { cache: "no-store" });
+  if (!resp.ok) {
+    const err = (await resp.json().catch(() => null)) as { message?: string } | null;
+    sharedSpaceViews.delete(slug);
+    sharedSpaceErrors.set(slug, {
+      status: resp.status,
+      message:
+        err?.message ||
+        (resp.status === 404 ? "未找到该多人共享大屏。" : "当前账号无权查看此多人共享大屏。"),
+    });
+  } else {
+    const body = (await resp.json()) as { spaceView: HomeInfraView };
+    sharedSpaceErrors.delete(slug);
+    sharedSpaceViews.set(slug, body.spaceView);
+  }
+  if (currentData) renderDashboard(currentData, opts);
+}
+
+function renderSharedSpaceDedicatedView(data: StatusResponse, slug: string): void {
+  if (!data.authenticated) {
+    document.title = `共享状态大屏 · 登录验证 · ${INSTANCE_CONFIG.brand.siteTitle}`;
+    appRoot.innerHTML = `
+      <section class="section-card">
+        <h2>多人共享状态大屏（受控访问）</h2>
+        <p class="banner-sub" style="margin:0 0 14px">该大屏面向授权内部成员或指定协作者开放，请使用 ${esc(data.auth.providerName)} 验证身份后查看。</p>
+        <div style="display:flex;gap:10px;flex-wrap:wrap">
+          <a class="btn btn-primary" href="${esc(loginHrefForCurrentView(data.auth.loginUrl))}">使用 ${esc(data.auth.providerName)} 登录</a>
+          <button type="button" id="gate-back-status-btn" class="btn">返回公开服务状态</button>
+        </div>
+      </section>
+    `;
+    document.getElementById("gate-back-status-btn")?.addEventListener("click", () => navigateToView("status"));
+    return;
+  }
+
+  const errInfo = sharedSpaceErrors.get(slug);
+  if (errInfo) {
+    document.title = `访问受限 · ${INSTANCE_CONFIG.brand.siteTitle}`;
+    appRoot.innerHTML = `
+      <section class="section-card">
+        <h2>${errInfo.status === 404 ? "共享大屏不存在" : "无权查看此共享大屏"}</h2>
+        <p class="banner-sub" style="margin:0 0 14px">${esc(errInfo.message)}</p>
+        <button type="button" id="gate-back-status-btn" class="btn btn-primary">返回状态首页</button>
+      </section>
+    `;
+    document.getElementById("gate-back-status-btn")?.addEventListener("click", () => navigateToView("status"));
+    return;
+  }
+
+  const spaceView = sharedSpaceViews.get(slug);
+  if (!spaceView) {
+    appRoot.innerHTML = `<section class="section-card"><p class="banner-sub" style="margin:0">正在加载共享大屏 <code>/spaces/${esc(slug)}</code> …</p></section>`;
+    void loadSharedSpace(slug);
+    return;
+  }
+
+  let st = sharedSpaceStates.get(slug);
+  if (!st) {
+    st = makeFreshInfraPageState();
+    sharedSpaceStates.set(slug, st);
+  }
+  const state = st;
+  const baseApi = `/api/spaces/${encodeURIComponent(slug)}`;
+  document.title = `${spaceView.sharedSpace?.name ?? slug} · ${INSTANCE_CONFIG.brand.siteTitle}`;
+
+  const applyUpdatedSpace = (res: { spaceView?: HomeInfraView; sharedSpaces?: SharedSpaceSummaryItem[] }) => {
+    if (res.spaceView) sharedSpaceViews.set(slug, res.spaceView);
+    if (currentData && res.sharedSpaces) {
+      currentData.sharedSpaces = res.sharedSpaces;
+      renderAuthControls(currentData);
+    }
+    if (currentData && currentView === `space:${slug}`) {
+      renderSharedSpaceDedicatedView(currentData, slug);
+    }
+  };
+
+  renderHomeInfraPage(
+    appRoot,
+    { generatedAt: data.generatedAt, homeInfra: spaceView },
+    state,
+    buildDateSeries,
+    {
+      onStateChange: () => {
+        if (currentData && currentView === `space:${slug}`) {
+          const prevY = window.scrollY;
+          renderSharedSpaceDedicatedView(currentData, slug);
+          window.scrollTo({ top: prevY });
+        }
+      },
+      onCreateToken: async (label, scopes) => {
+        const resp = await fetch(`${baseApi}/tokens`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ label, scopes }),
+        });
+        if (resp.ok) {
+          const res = (await resp.json()) as { token?: string; spaceView?: HomeInfraView };
+          state.newTokenPlaintext = res.token ?? null;
+          state.showTenantAccess = true;
+          state.notice = "已签发直属该共享大屏的上报令牌，请妥善复制保存。";
+          applyUpdatedSpace(res);
+        } else {
+          state.notice = `签发令牌失败 (HTTP ${resp.status})`;
+          applyUpdatedSpace({});
+        }
+      },
+      onRevokeToken: async (tokenId) => {
+        const resp = await fetch(`${baseApi}/tokens?id=${encodeURIComponent(tokenId)}`, { method: "DELETE" });
+        if (resp.ok) {
+          const res = (await resp.json()) as { spaceView?: HomeInfraView };
+          state.newTokenPlaintext = null;
+          state.notice = "已吊销该共享大屏上报令牌。";
+          applyUpdatedSpace(res);
+        } else {
+          state.notice = `吊销令牌失败 (HTTP ${resp.status})`;
+          applyUpdatedSpace({});
+        }
+      },
+      onLoadDemoSnapshot: async () => {
+        const resp = await fetch(`${baseApi}/demo-snapshot`, { method: "POST" });
+        if (resp.ok) {
+          const res = (await resp.json()) as {
+            spaceView?: HomeInfraView;
+            sharedSpaces?: SharedSpaceSummaryItem[];
+          };
+          state.showTenantAccess = true;
+          state.notice = "已生成算力集群示例拓扑预览；接入真实算力探针或云端探活地址后会自动覆盖。";
+          applyUpdatedSpace(res);
+        } else {
+          state.notice = `生成示例失败 (HTTP ${resp.status})`;
+          applyUpdatedSpace({});
+        }
+      },
+      onSaveCloudTargets: async (siteName, targetsText) => {
+        const targets = parseCloudTargetsText(targetsText);
+        const resp = await fetch(`${baseApi}/cloud-targets`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ siteName, targets }),
+        });
+        if (resp.ok) {
+          const res = (await resp.json()) as {
+            spaceView?: HomeInfraView;
+            sharedSpaces?: SharedSpaceSummaryItem[];
+          };
+          state.notice =
+            targets.length > 0
+              ? `已保存 ${targets.length} 项共享监控地址并完成首轮探活，云端每 5 分钟自动巡检。`
+              : "已清空云端零探针监控列表。";
+          applyUpdatedSpace(res);
+        } else {
+          const err = (await resp.json().catch(() => null)) as { message?: string } | null;
+          state.notice = err?.message || `保存失败 (HTTP ${resp.status})`;
+          applyUpdatedSpace({});
+        }
+      },
+      onSaveSharedSpaceSettings: async (patch) => {
+        const resp = await fetch(baseApi, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(patch),
+        });
+        if (resp.ok) {
+          const res = (await resp.json()) as {
+            spaceView?: HomeInfraView;
+            sharedSpaces?: SharedSpaceSummaryItem[];
+          };
+          state.notice = "已保存共享大屏可见范围与查看者脱敏策略。";
+          applyUpdatedSpace(res);
+        } else {
+          const err = (await resp.json().catch(() => null)) as { message?: string } | null;
+          state.notice = err?.message || `保存设置失败 (HTTP ${resp.status})`;
+          applyUpdatedSpace({});
+        }
+      },
+      onAddSharedSpaceMembers: async (emailsText, role) => {
+        const resp = await fetch(`${baseApi}/members`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ emails: emailsText, role }),
+        });
+        if (resp.ok) {
+          const res = (await resp.json()) as { addedCount?: number; spaceView?: HomeInfraView };
+          state.notice = `已更新 ${res.addedCount ?? 1} 位成员权限（${role === "admin" ? "空间管理" : "只读查看"}）。`;
+          applyUpdatedSpace(res);
+        } else {
+          const err = (await resp.json().catch(() => null)) as { message?: string } | null;
+          state.notice = err?.message || `更新成员失败 (HTTP ${resp.status})`;
+          applyUpdatedSpace({});
+        }
+      },
+      onRemoveSharedSpaceMember: async (email) => {
+        const resp = await fetch(`${baseApi}/members?email=${encodeURIComponent(email)}`, {
+          method: "DELETE",
+        });
+        if (resp.ok) {
+          const res = (await resp.json()) as { spaceView?: HomeInfraView };
+          state.notice = `已移除成员 ${email}。`;
+          applyUpdatedSpace(res);
+        } else {
+          const err = (await resp.json().catch(() => null)) as { message?: string } | null;
+          state.notice = err?.message || `移除成员失败 (HTTP ${resp.status})`;
+          applyUpdatedSpace({});
+        }
+      },
+      onDeleteSharedSpace: async () => {
+        const resp = await fetch(baseApi, { method: "DELETE" });
+        if (resp.ok) {
+          const res = (await resp.json()) as { sharedSpaces?: SharedSpaceSummaryItem[] };
+          sharedSpaceViews.delete(slug);
+          sharedSpaceStates.delete(slug);
+          if (currentData && res.sharedSpaces) {
+            currentData.sharedSpaces = res.sharedSpaces;
+          }
+          navigateToView("status", { replace: true });
+        } else {
+          const err = (await resp.json().catch(() => null)) as { message?: string } | null;
+          state.notice = err?.message || `删除共享大屏失败 (HTTP ${resp.status})`;
+          applyUpdatedSpace({});
+        }
+      },
+      onTestAlert: async (btn) => {
+        btn.disabled = true;
+        btn.textContent = "发送中…";
+        try {
+          const resp = await fetch(`${baseApi}/test-alert`, { method: "POST" });
+          if (resp.ok) {
+            const res = (await resp.json()) as {
+              result?: { status?: string; detail?: string };
+              recipients?: string[];
+              deadman?: HomeInfraView["deadman"];
+            };
+            const cur = sharedSpaceViews.get(slug);
+            if (cur && res.deadman) cur.deadman = res.deadman;
+            const meta = deliveryStatusMeta(res.result?.status ?? "sent");
+            state.notice = `共享大屏测试告警（收件管理员 ${(res.recipients ?? []).join(", ") || "空间管理员"}）· ${meta.label}`;
+          } else {
+            state.notice = `测试告警失败 (HTTP ${resp.status})`;
+          }
+        } finally {
+          applyUpdatedSpace({});
+        }
+      },
+    },
+  );
+}
+
+function renderHomeInfraDedicatedView(data: StatusResponse): void {
+  if (!data.authenticated) {
+    document.title = `我的私人监控空间 · 登录验证 · ${INSTANCE_CONFIG.brand.siteTitle}`;
+    appRoot.innerHTML = `
+      <section class="section-card">
+        <h2>我的私人监控空间（多租户加密隔离）</h2>
+        <p class="banner-sub" style="margin:0 0 14px">该视图按 OIDC 身份 <code>sub</code> 严格加密隔离，每位登录用户拥有自己独立的 AES-256-GCM 私人空间与自助上报令牌（查看与管理合一）。</p>
         <div style="display:flex;gap:10px;flex-wrap:wrap">
           <a class="btn btn-primary" href="${esc(loginHrefForCurrentView(data.auth.loginUrl))}">使用 ${esc(data.auth.providerName)} 登录</a>
           <button type="button" id="gate-back-status-btn" class="btn">返回公开服务状态</button>
@@ -292,10 +757,10 @@ function renderHomeInfraDedicatedView(data: StatusResponse): void {
   }
 
   if (!data.homeInfra) {
-    document.title = `私有基础设施未启用 · ${INSTANCE_CONFIG.brand.siteTitle}`;
+    document.title = `私人空间未启用 · ${INSTANCE_CONFIG.brand.siteTitle}`;
     appRoot.innerHTML = `
       <section class="section-card">
-        <h2>私有基础设施空间未启用</h2>
+        <h2>私人监控空间未启用</h2>
         <p class="banner-sub" style="margin:0 0 14px">当前实例未启用多租户私有拓扑扩展。</p>
         <button type="button" id="gate-back-status-btn" class="btn btn-primary">返回服务状态</button>
       </section>
@@ -318,6 +783,7 @@ function renderHomeInfraDedicatedView(data: StatusResponse): void {
           window.scrollTo({ top: prevY });
         }
       },
+      onOpenCreateSharedSpace: data.canCreateSharedSpace ? () => navigateToView("new-space") : undefined,
       onCreateToken: async (label, scopes) => {
         const resp = await fetch("/api/tenant/tokens", {
           method: "POST",
@@ -335,7 +801,7 @@ function renderHomeInfraDedicatedView(data: StatusResponse): void {
           }
           homeInfraState.newTokenPlaintext = res.token ?? null;
           homeInfraState.showTenantAccess = true;
-          homeInfraState.notice = "已成功签发私有空间上报令牌，请妥善复制保存。";
+          homeInfraState.notice = "已成功签发私人空间上报令牌，请妥善复制保存。";
         } else {
           homeInfraState.notice = `签发令牌失败 (HTTP ${resp.status})`;
         }
@@ -378,17 +844,7 @@ function renderHomeInfraDedicatedView(data: StatusResponse): void {
         }
       },
       onSaveCloudTargets: async (siteName, targetsText) => {
-        const targets = targetsText
-          .split(/\r?\n/)
-          .map((ln) => ln.trim())
-          .filter((ln) => ln && !ln.startsWith("#"))
-          .map((ln) => {
-            const eqIdx = ln.indexOf("=");
-            if (eqIdx > 0 && !ln.slice(0, eqIdx).includes("://")) {
-              return { name: ln.slice(0, eqIdx).trim(), url: ln.slice(eqIdx + 1).trim() };
-            }
-            return { url: ln };
-          });
+        const targets = parseCloudTargetsText(targetsText);
         const resp = await fetch("/api/tenant/cloud-targets", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
@@ -461,8 +917,8 @@ function renderAutoCastDedicatedView(data: StatusResponse): void {
     appRoot.innerHTML = `
       <section class="section-card">
         <h2>当前空间暂无产线快照</h2>
-        <p class="banner-sub" style="margin:0 0 14px">你可以在「多站点与私有设施」页面签发带 <code>autocast</code> 权限域的令牌以启用产线总控。</p>
-        <button type="button" id="gate-back-status-btn" class="btn btn-primary">前往私有设施与凭证</button>
+        <p class="banner-sub" style="margin:0 0 14px">你可以在「我的私人空间」页面签发带 <code>autocast</code> 权限域的令牌以启用产线总控。</p>
+        <button type="button" id="gate-back-status-btn" class="btn btn-primary">前往我的私人空间</button>
       </section>
     `;
     document.getElementById("gate-back-status-btn")?.addEventListener("click", () => navigateToView("home-infra"));
@@ -524,6 +980,16 @@ function renderDashboard(data: StatusResponse, opts: { preserveWindowScroll?: bo
   }
   updateFooterSyncDisplay();
 
+  if (currentView === "new-space") {
+    renderNewSharedSpaceView(data);
+    if (prevScrollY !== null) window.scrollTo({ top: prevScrollY });
+    return;
+  }
+  if (isSharedSpaceView(currentView)) {
+    renderSharedSpaceDedicatedView(data, currentView.slice(6));
+    if (prevScrollY !== null) window.scrollTo({ top: prevScrollY });
+    return;
+  }
   if (currentView === "home-infra") {
     renderHomeInfraDedicatedView(data);
     if (prevScrollY !== null) window.scrollTo({ top: prevScrollY });
@@ -540,7 +1006,7 @@ function renderDashboard(data: StatusResponse, opts: { preserveWindowScroll?: bo
       appRoot.innerHTML = `
         <section class="section-card">
           <h2>公共云服务告警与通知中心</h2>
-          <p class="banner-sub" style="margin:0 0 14px">${data.authenticated ? "当前账号为普通租户身份，仅团队运维管理员可修改公共云服务告警策略。私有空间死信告警可在「多站点与私有设施」独立测试与接收。" : "请先使用运维管理员账号登录后配置通知通道与投递策略。"}</p>
+          <p class="banner-sub" style="margin:0 0 14px">${data.authenticated ? "当前账号为普通空间成员身份，仅团队公共大屏管理员可修改公共云服务告警策略。共享大屏与私人空间的死信告警在各自空间页面独立管理。" : "请先使用运维管理员账号登录后配置通知通道与投递策略。"}</p>
           <div style="display:flex;gap:10px;flex-wrap:wrap">
             ${!data.authenticated ? `<a class="btn btn-primary" href="${esc(loginHrefForCurrentView(data.auth.loginUrl))}">使用 ${esc(data.auth.providerName)} 登录</a>` : ""}
             <button type="button" id="gate-back-status-btn" class="btn">返回服务状态</button>
@@ -558,8 +1024,6 @@ function renderDashboard(data: StatusResponse, opts: { preserveWindowScroll?: bo
     return;
   }
 
-  // Note: for non-admin authenticated tenants viewing `/`, `renderStatusDashboardView` checks `data.authenticated && data.hosts` / `data.billing`.
-  // Passing `authenticated: Boolean(data.authenticated && data.isAdmin !== false)` to the public/admin status dashboard renderer ensures non-admin tenants see the clean public status view on `/` while keeping their topbar signed in!
   const dashboardViewData: StatusResponse =
     data.authenticated && data.isAdmin === false
       ? { ...data, authenticated: false }
@@ -625,6 +1089,10 @@ async function loadStatus(opts: { preserveWindowScroll?: boolean } = {}): Promis
   }
   lastStatusFetchAt = Date.now();
   const data = hydrateServiceBars((await resp.json()) as StatusResponse);
+  if (data.authenticated && isSharedSpaceView(currentView)) {
+    const slug = currentView.slice(6);
+    await loadSharedSpace(slug, opts);
+  }
   renderDashboard(data, opts);
 }
 
@@ -704,7 +1172,13 @@ setInterval(() => {
   }
 }, 30_000);
 setInterval(() => {
-  if ((currentView === "status" || currentView === "home-infra" || currentView === "autocast") && !document.hidden) {
+  if (
+    (currentView === "status" ||
+      currentView === "home-infra" ||
+      currentView === "autocast" ||
+      isSharedSpaceView(currentView)) &&
+    !document.hidden
+  ) {
     void loadStatus({ preserveWindowScroll: true });
   }
 }, 180_000);
@@ -712,7 +1186,10 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) {
     updateFooterSyncDisplay();
     if (
-      (currentView === "status" || currentView === "home-infra" || currentView === "autocast") &&
+      (currentView === "status" ||
+        currentView === "home-infra" ||
+        currentView === "autocast" ||
+        isSharedSpaceView(currentView)) &&
       Date.now() - lastStatusFetchAt >= 60_000
     ) {
       void loadStatus({ preserveWindowScroll: true });

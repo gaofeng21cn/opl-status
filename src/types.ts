@@ -437,7 +437,9 @@ export interface UserSession {
   email: string;
   name: string;
   role: string;
+  segment?: string;
   isAdmin?: boolean;
+  isInternal?: boolean;
   notificationEmail?: string | null;
   notificationEmailVerified?: boolean;
   expiresAt: string;
@@ -760,6 +762,44 @@ export interface TenantCloudTargetsConfig {
   updatedAt: string;
 }
 
+export type SharedSpaceVisibilityMode = "members_only" | "internal_members" | "all_authenticated";
+export type SharedSpaceRole = "viewer" | "admin";
+
+export interface SharedSpaceMemberItem {
+  email: string;
+  role: SharedSpaceRole;
+  addedByEmail: string;
+  updatedAt: string;
+}
+
+export interface SharedSpaceSummaryItem {
+  slug: string;
+  name: string;
+  description: string;
+  visibilityMode: SharedSpaceVisibilityMode;
+  viewerDomains: string[];
+  hideIpForViewers: boolean;
+  myRole: SharedSpaceRole;
+  canManage: boolean;
+  overallState: HealthState;
+  staleMinutes: number | null;
+  isStale: boolean;
+}
+
+export interface SharedSpaceMeta {
+  slug: string;
+  name: string;
+  description: string;
+  visibilityMode: SharedSpaceVisibilityMode;
+  viewerDomains: string[];
+  hideIpForViewers: boolean;
+  myRole: SharedSpaceRole;
+  canManage: boolean;
+  canDelete: boolean;
+  createdByEmail: string;
+  members?: SharedSpaceMemberItem[];
+}
+
 export interface HomeInfraView {
   tenantSub?: string;
   ownerEmail: string;
@@ -772,6 +812,7 @@ export interface HomeInfraView {
   deadman: HomeInfraDeadmanState;
   tenantSpace?: TenantSpaceView;
   cloudTargets?: TenantCloudTargetsConfig | null;
+  sharedSpace?: SharedSpaceMeta;
 }
 
 export type AutoCastStyleId = "papercut_theatre" | "paper_collage" | (string & {});

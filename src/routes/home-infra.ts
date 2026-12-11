@@ -3,6 +3,10 @@ import { getHomeInfraOwnerEmail } from "../auth/oidc.ts";
 import { INSTANCE_CONFIG } from "../catalog.ts";
 import { invalidateStatusCache } from "../storage.ts";
 import {
+  listSharedSpaceAdminEmails,
+  slugFromSharedSpaceVaultSub,
+} from "../tenant/shared-spaces.ts";
+import {
   authenticateTenantIngestRequest,
   buildTenantSpaceView,
   ensureTenantSpace,
@@ -118,23 +122,91 @@ async function resolveFallbackSingleTenant(
   return { tenantSub, tenantEmail: ownerEmail, space };
 }
 
-export async function buildHomeInfraView(
+export async function dispatchSpaceHomeInfraAlert(
+  env: Env,
+  tenantSub: string,
+  fallbackEmail: string,
+  opts: Parameters<typeof sendOwnerOnlyHomeInfraAlert>[2],
+): Promise<{ status: "sent" | "partial" | "failed" | "skipped"; detail: string }> {
+  const sharedSlug = slugFromSharedSpaceVaultSub(tenantSub);
+  if (!sharedSlug) {
+    return sendOwnerOnlyHomeInfraAlert(env, fallbackEmail, opts);
+  }
+  const adminEmails = await listSharedSpaceAdminEmails(env.DB, sharedSlug);
+  if (adminEmails.length === 0) {
+    return { status: "skipped", detail: "该共享空间暂无有效管理员收件邮箱" };
+  }
+  const perAdmin = await Promise.all(
+    adminEmails.map((em) => sendOwnerOnlyHomeInfraAlert(env, em, opts)),
+  );
+  const sentCount = perAdmin.filter((r) => r.status === "sent").length;
+  const status =
+    sentCount === perAdmin.length
+      ? "sent"
+      : sentCount > 0
+        ? "partial"
+        : perAdmin.every((r) => r.status === "skipped")
+          ? "skipped"
+          : "failed";
+  return {
+    status,
+    detail: perAdmin.map((r, i) => `${adminEmails[i]}: ${r.detail}`).join("; ").slice(0, 300),
+  };
+}
+
+export async function recordSpaceTestAlertEvent(
+  env: Env,
+  tenantSub: string,
+  summary: string,
+  result: { status: "sent" | "partial" | "failed" | "skipped"; detail: string },
+  nowMs: number,
+): Promise<HomeInfraDeadmanState> {
+  const nowIso = new Date(nowMs).toISOString();
+  const prev =
+    (await getTenantVaultEntry<HomeInfraDeadmanState>(env, tenantSub, VAULT_DEADMAN_KEY, nowIso)) ??
+    defaultHomeInfraDeadman();
+  const next: HomeInfraDeadmanState = {
+    ...prev,
+    recentEvents: appendDeadmanEvent(prev.recentEvents, {
+      at: nowIso,
+      kind: "test",
+      status: result.status,
+      summary,
+      detail: result.detail,
+    }),
+  };
+  await setTenantVaultEntry(env, tenantSub, VAULT_DEADMAN_KEY, next, HOME_INFRA_HISTORY_TTL_SEC, nowMs);
+  return next;
+}
+
+export async function buildHomeInfraViewForVaultTarget(
   env: Env,
   nowMs: number,
-  session?: Pick<UserSession, "sub" | "email"> | null,
+  targetInput: { tenantSub: string; tenantEmail: string; displayName?: string },
+  opts: { includeTokens?: boolean } = {},
 ): Promise<HomeInfraView> {
   const nowIso = new Date(nowMs).toISOString();
-  const target = session
-    ? await resolveTenantTargetForSession(env, session, nowIso)
-    : await resolveFallbackSingleTenant(env, nowIso);
-
+  const space = await ensureTenantSpace(
+    env,
+    {
+      tenantSub: targetInput.tenantSub,
+      tenantEmail: targetInput.tenantEmail,
+      displayName: targetInput.displayName,
+    },
+    nowIso,
+  );
+  const includeTokens = opts.includeTokens !== false;
   const [rawSnap, historyRaw, deadmanRaw, savedTopology, tenantSpace, cloudTargets] = await Promise.all([
-    getTenantVaultEntry<HomeInfraStoredSnapshot>(env, target.tenantSub, VAULT_SNAPSHOT_KEY, nowIso),
-    getTenantVaultEntry<HomeInfraHistoryDay[]>(env, target.tenantSub, VAULT_HISTORY_KEY, nowIso),
-    getTenantVaultEntry<HomeInfraDeadmanState>(env, target.tenantSub, VAULT_DEADMAN_KEY, nowIso),
-    getTenantVaultEntry<PrivateTopologyOverride>(env, target.tenantSub, VAULT_TOPOLOGY_KEY, nowIso),
-    buildTenantSpaceView(env, { sub: target.tenantSub, email: target.tenantEmail }, nowIso),
-    getTenantVaultEntry<HomeInfraView["cloudTargets"]>(env, target.tenantSub, "home_infra:cloud_targets", nowIso),
+    getTenantVaultEntry<HomeInfraStoredSnapshot>(env, targetInput.tenantSub, VAULT_SNAPSHOT_KEY, nowIso),
+    getTenantVaultEntry<HomeInfraHistoryDay[]>(env, targetInput.tenantSub, VAULT_HISTORY_KEY, nowIso),
+    getTenantVaultEntry<HomeInfraDeadmanState>(env, targetInput.tenantSub, VAULT_DEADMAN_KEY, nowIso),
+    getTenantVaultEntry<PrivateTopologyOverride>(env, targetInput.tenantSub, VAULT_TOPOLOGY_KEY, nowIso),
+    includeTokens
+      ? buildTenantSpaceView(env, { sub: targetInput.tenantSub, email: targetInput.tenantEmail }, nowIso)
+      : Promise.resolve(undefined),
+    includeTokens
+      ? getTenantVaultEntry<HomeInfraView["cloudTargets"]>(env, targetInput.tenantSub, "home_infra:cloud_targets", nowIso)
+      : Promise.resolve(null),
   ]);
 
   const snapshot: HomeInfraStoredSnapshot | null = rawSnap
@@ -144,7 +216,7 @@ export async function buildHomeInfraView(
       }
     : null;
 
-  const staleThreshold = target.space.staleThresholdMinutes || INSTANCE_CONFIG.homeInfra.staleThresholdMinutes;
+  const staleThreshold = space.staleThresholdMinutes || INSTANCE_CONFIG.homeInfra.staleThresholdMinutes;
   const deadman = deadmanRaw ?? defaultHomeInfraDeadman();
   const history = Array.isArray(historyRaw) ? historyRaw : [];
   let staleMinutes: number | null = null;
@@ -162,8 +234,8 @@ export async function buildHomeInfraView(
       : snapshot.derivedState;
 
   return {
-    tenantSub: target.tenantSub,
-    ownerEmail: target.tenantEmail,
+    tenantSub: targetInput.tenantSub,
+    ownerEmail: targetInput.tenantEmail,
     staleThresholdMinutes: staleThreshold,
     staleMinutes,
     isStale,
@@ -171,9 +243,21 @@ export async function buildHomeInfraView(
     snapshot,
     history,
     deadman,
-    tenantSpace,
+    ...(tenantSpace ? { tenantSpace } : {}),
     cloudTargets: cloudTargets ?? null,
   };
+}
+
+export async function buildHomeInfraView(
+  env: Env,
+  nowMs: number,
+  session?: Pick<UserSession, "sub" | "email"> | null,
+): Promise<HomeInfraView> {
+  const nowIso = new Date(nowMs).toISOString();
+  const target = session
+    ? await resolveTenantTargetForSession(env, session, nowIso)
+    : await resolveFallbackSingleTenant(env, nowIso);
+  return buildHomeInfraViewForVaultTarget(env, nowMs, target);
 }
 
 export async function persistTenantHomeInfraSnapshot(
@@ -233,7 +317,7 @@ export async function persistTenantHomeInfraSnapshot(
     };
     if (!opts.skipAlertDispatch && target.space.alertsEnabled) {
       try {
-        alertRes = await sendOwnerOnlyHomeInfraAlert(env, target.tenantEmail, {
+        alertRes = await dispatchSpaceHomeInfraAlert(env, target.tenantSub, target.tenantEmail, {
           kind: "recovered",
           subject: "[恢复] 私有网络与存储基础设施心跳已恢复 - OPL Status",
           title: "私有网络与存储基础设施心跳恢复",
@@ -369,7 +453,7 @@ async function evaluateSingleTenantHomeInfraDeadman(
   };
   if (space.alertsEnabled) {
     try {
-      alertRes = await sendOwnerOnlyHomeInfraAlert(env, space.tenantEmail, {
+      alertRes = await dispatchSpaceHomeInfraAlert(env, space.tenantSub, space.tenantEmail, {
         kind: "stale_alert",
         subject: "[告警] 私有网络与存储基础设施采集失联 - OPL Status",
         title: "私有网络与存储基础设施失联告警",

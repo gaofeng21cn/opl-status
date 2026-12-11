@@ -17,6 +17,9 @@ import type {
   ServiceDefinition,
   ServiceGroupId,
   ServiceTier,
+  SharedSpaceRole,
+  SharedSpaceSummaryItem,
+  SharedSpaceVisibilityMode,
   TencentBillingSnapshot,
   TencentTrafficPackageItem,
   UserSession,
@@ -40,11 +43,14 @@ export type {
   RuntimeEnvironmentReport,
   ServiceGroupId,
   ServiceTier,
+  SharedSpaceRole,
+  SharedSpaceSummaryItem,
+  SharedSpaceVisibilityMode,
   TencentBillingSnapshot,
   TencentTrafficPackageItem,
 };
 
-export type ActiveView = "status" | "home-infra" | "autocast" | "alerts";
+export type ActiveView = "status" | "home-infra" | "autocast" | "alerts" | "new-space" | `space:${string}`;
 
 export interface ServiceView {
   id: string;
@@ -106,7 +112,9 @@ export interface HealthOverview {
 export interface StatusResponse {
   authenticated: boolean;
   isAdmin?: boolean;
+  canCreateSharedSpace?: boolean;
   user?: UserSession;
+  sharedSpaces?: SharedSpaceSummaryItem[];
   homeInfra?: HomeInfraView;
   autoCast?: AutoCastView;
   windowDays: number;

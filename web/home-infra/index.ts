@@ -18,6 +18,7 @@ import {
   renderInventorySection,
   renderOpsSplitSection,
   renderTenantAccessPanel,
+  visibilityModeLabelZh,
 } from "./panels.ts";
 import { renderTopologySvg } from "./svg-renderer.ts";
 import { resolveEffectiveTopology } from "./topology-config.ts";
@@ -134,6 +135,82 @@ function bindCommonTenantActions(
       await callbacks.onRevokeToken(tokenId);
     });
   });
+
+  root.querySelector<HTMLButtonElement>("#open-create-shared-space-btn")?.addEventListener("click", () => {
+    callbacks.onOpenCreateSharedSpace?.();
+  });
+
+  const saveSharedBtn = root.querySelector<HTMLButtonElement>("#save-shared-space-settings-btn");
+  saveSharedBtn?.addEventListener("click", async () => {
+    if (!callbacks.onSaveSharedSpaceSettings) return;
+    const name = root.querySelector<HTMLInputElement>("#shared-space-name-input")?.value?.trim() ?? "";
+    const description = root.querySelector<HTMLInputElement>("#shared-space-desc-input")?.value?.trim() ?? "";
+    const visibilityMode =
+      (root.querySelector("#shared-space-visibility-select") as unknown as { value?: string } | null)?.value ??
+      "internal_members";
+    const viewerDomains = root.querySelector<HTMLInputElement>("#shared-space-domains-input")?.value ?? "";
+    const hideIpForViewers = Boolean(
+      root.querySelector<HTMLInputElement>("#shared-space-hide-ip-checkbox")?.checked,
+    );
+    saveSharedBtn.disabled = true;
+    saveSharedBtn.textContent = "保存中…";
+    try {
+      await callbacks.onSaveSharedSpaceSettings({
+        name,
+        description,
+        visibilityMode,
+        viewerDomains,
+        hideIpForViewers,
+      });
+    } finally {
+      saveSharedBtn.disabled = false;
+      saveSharedBtn.textContent = "保存范围与脱敏设置";
+    }
+  });
+
+  const addMemberBtn = root.querySelector<HTMLButtonElement>("#add-shared-space-member-btn");
+  addMemberBtn?.addEventListener("click", async () => {
+    if (!callbacks.onAddSharedSpaceMembers) return;
+    const emails = root.querySelector<HTMLInputElement>("#shared-space-member-emails-input")?.value?.trim() ?? "";
+    const role =
+      (root.querySelector("#shared-space-member-role-select") as unknown as { value?: string } | null)?.value === "admin"
+        ? "admin"
+        : "viewer";
+    if (!emails) return;
+    addMemberBtn.disabled = true;
+    try {
+      await callbacks.onAddSharedSpaceMembers(emails, role);
+    } finally {
+      addMemberBtn.disabled = false;
+    }
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-toggle-shared-member]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const email = btn.dataset.toggleSharedMember;
+      const nextRole = btn.dataset.nextRole === "admin" ? "admin" : "viewer";
+      if (!email || !callbacks.onAddSharedSpaceMembers) return;
+      btn.disabled = true;
+      await callbacks.onAddSharedSpaceMembers(email, nextRole);
+    });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-remove-shared-member]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const email = btn.dataset.removeSharedMember;
+      if (!email || !callbacks.onRemoveSharedSpaceMember) return;
+      btn.disabled = true;
+      await callbacks.onRemoveSharedSpaceMember(email);
+    });
+  });
+
+  const deleteSpaceBtn = root.querySelector<HTMLButtonElement>("#delete-shared-space-btn");
+  deleteSpaceBtn?.addEventListener("click", async () => {
+    if (!callbacks.onDeleteSharedSpace) return;
+    if (!window.confirm("确定删除此多人共享大屏及其所有上报令牌与快照数据吗？该操作不可撤销。")) return;
+    deleteSpaceBtn.disabled = true;
+    await callbacks.onDeleteSharedSpace();
+  });
 }
 
 const HOME_TAB_ORDER_STORAGE_KEY = "opl_status_home_tab_order_v1";
@@ -209,22 +286,46 @@ export function renderHomeInfraPage(
         .map((s) => resolved.resolveSiteDisplayName(s.name))
         .join(" · ")
     : "";
+  const shared = hi.sharedSpace;
+  const canManage = shared ? shared.canManage : true;
   const tokenCount = hi.tenantSpace?.tokens.length ?? 0;
+  const memberCount = shared?.members?.length ?? 0;
+
+  const scopeBadgeHtml = shared
+    ? `<span class="badge ${shared.canManage ? "badge-ok" : "badge-neutral"}">${shared.canManage ? "多人共享 · 空间管理" : "多人共享 · 只读查看"}</span><span class="badge badge-neutral">${esc(visibilityModeLabelZh(shared.visibilityMode))}</span>`
+    : `<span class="badge badge-neutral">私人自管 · 仅 ${esc(hi.ownerEmail)} 可见 · AES-256-GCM</span>`;
+
+  const pageTitle = shared ? shared.name : "我的私人监控空间";
+  const pageSubtitle = shared
+    ? shared.description ||
+      (ownedSiteNames
+        ? `${ownedSiteNames} 共享算力、存储与多节点实时遥测`
+        : "多人共享状态大屏 · 查看权限与管理权限严格分离")
+    : ownedSiteNames
+      ? `${ownedSiteNames} 多站点网络拓扑、宿主机与异机存储实时遥测`
+      : "个人独立加密空间 · 查看与管理合一，支持网页直配探活或单文件探针上报";
+
+  const manageButtonsHtml = canManage
+    ? `
+        ${!shared && callbacks.onOpenCreateSharedSpace ? `<button type="button" id="open-create-shared-space-btn" class="btn btn-sm">+ 上架共享大屏</button>` : ""}
+        <button type="button" id="toggle-tenant-access-btn" class="btn btn-sm ${state.showTenantAccess || !snap ? "btn-toggle-active" : ""}">${shared ? `空间管理与凭证 (${tokenCount} 令牌 · ${memberCount} 成员)` : `接入向导与凭证 (${tokenCount})`}</button>
+        <button type="button" id="test-home-infra-alert-btn" class="btn btn-sm">${shared ? "测试空间告警" : "测试私人告警"}</button>
+      `
+    : "";
 
   const headerHtml = `
     <section class="home-page-head">
       <div class="home-page-title-block">
         <div class="region-title-row">
-          <h1>多站点与私有基础设施</h1>
-          <span class="badge badge-neutral">仅 ${esc(hi.ownerEmail)} 可见 · AES-256-GCM</span>
+          <h1>${esc(pageTitle)}</h1>
+          ${scopeBadgeHtml}
           ${overallBadge}
         </div>
-        <p class="region-subtitle">${esc(ownedSiteNames ? `${ownedSiteNames} 多站点网络拓扑、宿主机与异机存储实时遥测` : "租户级独立加密空间 · 支持自助签发 Ingest Token 推送任意私有网络、NAS 与宿主机拓扑")}</p>
+        <p class="region-subtitle">${esc(pageSubtitle)}</p>
       </div>
       <div class="home-page-actions">
         ${heartbeatBadge}
-        <button type="button" id="toggle-tenant-access-btn" class="btn btn-sm ${state.showTenantAccess || !snap ? "btn-toggle-active" : ""}">接入向导与凭证 (${tokenCount})</button>
-        <button type="button" id="test-home-infra-alert-btn" class="btn btn-sm">测试私人告警</button>
+        ${manageButtonsHtml}
       </div>
     </section>
   `;
@@ -233,10 +334,16 @@ export function renderHomeInfraPage(
     root.innerHTML = `
       ${headerHtml}
       ${noticeHtml}
-      ${renderTenantAccessPanel(hi, state)}
+      ${canManage ? renderTenantAccessPanel(hi, state) : ""}
       <section class="section-card">
-        <h2>等待你的私有采集器首次上报</h2>
-        <p class="home-empty-hint">你的租户加密空间已就绪（密钥与 OIDC <code>sub</code> 强绑定）。在上方签发专属 <code>opls_</code> 令牌并由内网常开节点推送快照后，将自动渲染定制多站点拓扑与台账。</p>
+        <h2>${shared ? (canManage ? "等待共享大屏首次采集上报" : "该共享大屏正在等待空间管理员接入探针") : "等待你的私人采集器首次上报"}</h2>
+        <p class="home-empty-hint">${
+          shared
+            ? canManage
+              ? "你可以点击上方「一键预览算力集群示例」立即查看效果，或在算力节点部署单文件探针 <code>private-probe.py</code> 上报真实负载。"
+              : "你已具备此多人共享大屏的只读查看权限；待空间管理员完成算力节点或服务探针接入后，此处将自动展示实时拓扑与资源占用。"
+            : "你的个人加密空间已就绪（密钥与 OIDC <code>sub</code> 强绑定）。可在上方直接填写公网 URL 探活，或签发 <code>opls_</code> 令牌上报内网节点。"
+        }</p>
       </section>
     `;
     bindCommonTenantActions(root, state, callbacks);

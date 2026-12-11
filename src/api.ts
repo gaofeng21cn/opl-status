@@ -29,6 +29,7 @@ import {
   runFullCollection,
   type CollectionOptions,
 } from "./routes/status.ts";
+import { handleSharedSpacesApi } from "./routes/shared-spaces.ts";
 import {
   evaluateAllTenantCloudTargets,
   handlePutTenantCloudTargets,
@@ -139,6 +140,25 @@ export async function handleHttpRequest(request: Request, env: Env, ctx?: Execut
     return handleIngestOplLinkPush(request, env);
   }
 
+  if (path === "/api/spaces" || path.startsWith("/api/spaces/")) {
+    try {
+      const sharedResp = await handleSharedSpacesApi(request, env);
+      if (sharedResp) return sharedResp;
+    } catch (err) {
+      if (isD1QuotaError(err)) {
+        return jsonResponse(
+          {
+            error: "d1_quota_exceeded",
+            message: "Cloudflare D1 免费版今日行读取配额已用尽，该操作将在次日 00:00 UTC 配额重置后恢复。",
+            resetsAtUtc: nextUtcMidnightIso(Date.now()),
+          },
+          503,
+        );
+      }
+      throw err;
+    }
+  }
+
   if (path.startsWith("/api/tenant/")) {
     const tenantHandler = TENANT_ROUTES.get(`${method} ${path}`);
     if (tenantHandler) {
@@ -186,7 +206,8 @@ export async function handleHttpRequest(request: Request, env: Env, ctx?: Execut
   }
 
   const isGetOrHead = method === "GET" || method === "HEAD";
-  if (isGetOrHead && SPA_HTML_ROUTES.has(path)) {
+  const isSharedSpaceSpaRoute = /^\/spaces\/[a-zA-Z0-9_-]+\/?$/.test(path);
+  if (isGetOrHead && (SPA_HTML_ROUTES.has(path) || isSharedSpaceSpaRoute)) {
     return new Response(method === "HEAD" ? null : EMBEDDED_ASSETS.indexHtml, {
       status: 200,
       headers: securityHeaders("text/html; charset=utf-8", "no-cache, must-revalidate"),

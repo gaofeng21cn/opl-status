@@ -38,6 +38,10 @@ import {
   upsertBillingSnapshot,
 } from "../storage.ts";
 import type { AdminStatusCachedData, ServiceViewItem } from "../storage.ts";
+import {
+  canUserCreateSharedSpace,
+  listAccessibleSharedSpaceSummaries,
+} from "../tenant/shared-spaces.ts";
 import type {
   AutoCastView,
   Env,
@@ -48,6 +52,7 @@ import type {
   RollupDay,
   ServiceCheckRecord,
   ServiceTier,
+  SharedSpaceSummaryItem,
   TencentBillingSnapshot,
   UserSession,
 } from "../types.ts";
@@ -474,17 +479,25 @@ async function resolveSessionPrivateSpaces(
   session: UserSession,
   nowMs: number,
   includeEmptyAutoCast = false,
-): Promise<{ homeInfra?: HomeInfraView; autoCast?: AutoCastView }> {
+): Promise<{
+  homeInfra?: HomeInfraView;
+  autoCast?: AutoCastView;
+  sharedSpaces: SharedSpaceSummaryItem[];
+}> {
   const canAccessTenantSpaces =
     isMultiTenantLoginEnabled() || isHomeInfraOwner(session, env);
   if (!canAccessTenantSpaces) {
-    return {};
+    return { sharedSpaces: [] };
   }
 
   let homeInfra: HomeInfraView | undefined;
+  let sharedSpaces: SharedSpaceSummaryItem[] = [];
   if (INSTANCE_CONFIG.homeInfra.enabled && CAPABILITIES_CONFIG.extensions.homeInfra.enabled) {
     try {
-      homeInfra = await buildHomeInfraView(env, nowMs, session);
+      [homeInfra, sharedSpaces] = await Promise.all([
+        buildHomeInfraView(env, nowMs, session),
+        listAccessibleSharedSpaceSummaries(env, session, nowMs),
+      ]);
     } catch (err) {
       if (!isD1QuotaError(err)) throw err;
     }
@@ -501,7 +514,7 @@ async function resolveSessionPrivateSpaces(
     }
   }
 
-  return { homeInfra, autoCast };
+  return { homeInfra, autoCast, sharedSpaces };
 }
 
 export async function handleStatusApi(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
@@ -534,7 +547,8 @@ export async function handleStatusApi(request: Request, env: Env, ctx?: Executio
       ? session.isAdmin
       : isAuthorizedAdmin(session.role, session.email, env);
   const normalizedUser: UserSession = { ...session, isAdmin };
-  const { homeInfra, autoCast } = await resolveSessionPrivateSpaces(
+  const canCreateSharedSpace = canUserCreateSharedSpace(normalizedUser, env);
+  const { homeInfra, autoCast, sharedSpaces } = await resolveSessionPrivateSpaces(
     env,
     normalizedUser,
     nowMs,
@@ -542,7 +556,7 @@ export async function handleStatusApi(request: Request, env: Env, ctx?: Executio
   );
 
   // Regular authenticated OIDC tenant (non-admin): receives strictly sanitized public service views
-  // plus ONLY their own `session.sub`-encrypted Private Spaces (zero team billing/host/infra leaks).
+  // plus their own `session.sub`-encrypted Private Space and authorized Shared Spaces (zero team billing/host/infra leaks).
   if (!isAdmin) {
     const publicPayload = JSON.parse(await getOrBuildPublicStatusJson(env, windowDays, ctx)) as Record<
       string,
@@ -552,7 +566,9 @@ export async function handleStatusApi(request: Request, env: Env, ctx?: Executio
       ...publicPayload,
       authenticated: true,
       isAdmin: false,
+      canCreateSharedSpace,
       user: normalizedUser,
+      sharedSpaces,
       ...(homeInfra ? { homeInfra } : {}),
       ...(autoCast ? { autoCast } : {}),
       auth: {
@@ -621,7 +637,9 @@ export async function handleStatusApi(request: Request, env: Env, ctx?: Executio
   return jsonResponse({
     authenticated: true,
     isAdmin: true,
+    canCreateSharedSpace,
     user: normalizedUser,
+    sharedSpaces,
     ...(homeInfra ? { homeInfra } : {}),
     ...(autoCast ? { autoCast } : {}),
     windowDays,

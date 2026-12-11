@@ -55,6 +55,9 @@ export interface CapabilitiesConfig {
     readonly adminRoleValue: string;
     readonly allowTokenLogin?: boolean;
     readonly allowMultiTenantLogin?: boolean;
+    readonly internalEmailDomains?: readonly string[];
+    readonly internalSegmentValues?: readonly string[];
+    readonly allowTenantCreateSharedSpaces?: boolean;
   };
   readonly extensions: {
     readonly homeInfra: {

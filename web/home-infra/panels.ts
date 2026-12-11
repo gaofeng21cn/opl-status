@@ -44,19 +44,29 @@ export function renderInspectorPanel(
   });
 }
 
+export function visibilityModeLabelZh(mode: string): string {
+  if (mode === "internal_members") return "全部内部成员只读可见";
+  if (mode === "all_authenticated") return "全部登录用户只读可见";
+  return "仅指定成员名单可见";
+}
+
 export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageState): string {
+  const shared = hi.sharedSpace;
+  if (shared && !shared.canManage) {
+    return "";
+  }
   const space = hi.tenantSpace;
   const tokens = space?.tokens ?? [];
   const origin = typeof window !== "undefined" ? window.location.origin : "https://status.example.com";
   const probeDownloadHref = [origin, "agents", "private-probe.py"].join("/");
-  const savedSiteName = hi.cloudTargets?.siteName ?? "";
+  const savedSiteName = hi.cloudTargets?.siteName ?? (shared ? shared.name : "");
   const savedTargetsLines = (hi.cloudTargets?.targets ?? []).map((t) => `${t.name} = ${t.url}`).join("\n");
 
   const newTokenBanner = state.newTokenPlaintext
     ? `
       <div class="notice-bar" style="margin-bottom:12px;border-color:var(--ok);background:color-mix(in srgb,var(--ok) 10%,var(--bg-card))">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
-          <span style="font-weight:600">已签发新的私有空间上报令牌（明文仅展示一次，请立即复制保存）：</span>
+          <span style="font-weight:600">已签发新的${shared ? "共享大屏" : "私人空间"}上报令牌（明文仅展示一次，请立即复制保存）：</span>
           <button type="button" id="copy-raw-token-btn" class="btn btn-sm btn-primary" data-copy-text="${esc(state.newTokenPlaintext)}">一键复制 Token</button>
         </div>
         <code class="mono" style="display:block;padding:8px 10px;border-radius:8px;background:var(--bg-subtle);user-select:all;word-break:break-all">${esc(state.newTokenPlaintext)}</code>
@@ -80,18 +90,88 @@ export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageS
         `,
           )
           .join("")
-      : `<div class="mini-item"><span style="color:var(--text-muted)">当前尚未签发自助上报令牌，点击下方按钮生成专属 <code>opls_</code> Bearer Token。</span></div>`;
+      : `<div class="mini-item"><span style="color:var(--text-muted)">当前尚未签发上报令牌，点击下方按钮生成直属本空间的 <code>opls_</code> Bearer Token。</span></div>`;
 
   const demoBtnHtml = !hi.snapshot
-    ? `<button type="button" id="load-demo-snapshot-btn" class="btn btn-sm" title="免配置在当前加密空间生成一份示例拓扑预览效果">一键预览示例拓扑</button>`
+    ? `<button type="button" id="load-demo-snapshot-btn" class="btn btn-sm" title="免配置在当前加密空间生成一份示例拓扑预览效果">${shared ? "一键预览算力集群示例" : "一键预览示例拓扑"}</button>`
     : "";
 
+  const sharedGovernanceHtml = shared
+    ? `
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-bottom:14px">
+        <div style="padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column;gap:8px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+            <strong style="font-size:13px">空间可见范围与查看者脱敏策略</strong>
+            <span class="badge badge-neutral mono">/spaces/${esc(shared.slug)}</span>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+            <input type="text" id="shared-space-name-input" value="${esc(shared.name)}" placeholder="共享大屏名称（如：课题组计算资源）" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px" />
+            <select id="shared-space-visibility-select" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px">
+              <option value="internal_members" ${shared.visibilityMode === "internal_members" ? "selected" : ""}>内部成员自动只读可见（推荐）</option>
+              <option value="members_only" ${shared.visibilityMode === "members_only" ? "selected" : ""}>仅右侧名单内成员可见</option>
+              <option value="all_authenticated" ${shared.visibilityMode === "all_authenticated" ? "selected" : ""}>全部登录用户只读可见</option>
+            </select>
+          </div>
+          <input type="text" id="shared-space-desc-input" value="${esc(shared.description)}" placeholder="大屏副标题说明（如：实验室 GPU 工作站、推理节点与共享数据集 NAS 实时负载）" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px" />
+          <input type="text" id="shared-space-domains-input" value="${esc(shared.viewerDomains.join(", "))}" placeholder="额外自动放行只读查看的邮箱后缀（可选，逗号分隔，如 lab.example.org）" class="mono" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12px" />
+          <label class="check-field" style="font-size:12px;margin:2px 0">
+            <input type="checkbox" id="shared-space-hide-ip-checkbox" ${shared.hideIpForViewers ? "checked" : ""} />
+            对普通查看成员隐藏节点内网 IP（若需组内同学查看空闲机器内网 IP 连 SSH 可取消勾选）
+          </label>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <button type="button" id="save-shared-space-settings-btn" class="btn btn-sm btn-primary">保存范围与脱敏设置</button>
+            ${shared.canDelete ? `<button type="button" id="delete-shared-space-btn" class="btn btn-sm" style="color:var(--bad)">删除此共享大屏</button>` : ""}
+          </div>
+        </div>
+        <div style="padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column;gap:8px">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+            <strong style="font-size:13px">空间管理员（Admin）与指定查看成员（Viewer）</strong>
+            <span class="badge badge-neutral">${(shared.members ?? []).length} 人在列</span>
+          </div>
+          <p style="margin:0;font-size:12px;color:var(--text-muted)">支持粘贴个人邮箱（逗号或空格分隔）补充不在企业域名内的课题组成员，或单独指定 1–2 位负责维护探针的协管员：</p>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <input type="text" id="shared-space-member-emails-input" placeholder="输入邮箱（支持逗号分隔批量添加）" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);flex:1;min-width:170px;font-size:12.5px" />
+            <select id="shared-space-member-role-select" style="padding:6px 8px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px">
+              <option value="viewer">只读查看</option>
+              <option value="admin">空间管理</option>
+            </select>
+            <button type="button" id="add-shared-space-member-btn" class="btn btn-sm btn-primary">授权</button>
+          </div>
+          <div class="home-details-stack" style="max-height:155px;overflow-y:auto;margin-top:2px">
+            ${
+              (shared.members ?? []).length > 0
+                ? (shared.members ?? [])
+                    .map(
+                      (m) => `
+                  <div class="mini-item" style="align-items:center;gap:8px">
+                    <div style="min-width:0;flex:1">
+                      <strong class="mono" style="font-size:12px">${esc(m.email)}</strong>
+                      <span class="badge ${m.role === "admin" ? "badge-ok" : "badge-neutral"}" style="margin-left:6px">${m.role === "admin" ? "空间管理" : "只读查看"}</span>
+                    </div>
+                    <button type="button" class="btn btn-sm" data-toggle-shared-member="${esc(m.email)}" data-next-role="${m.role === "admin" ? "viewer" : "admin"}">${m.role === "admin" ? "改为只读" : "升为管理"}</button>
+                    <button type="button" class="btn btn-sm" data-remove-shared-member="${esc(m.email)}">移除</button>
+                  </div>`,
+                    )
+                    .join("")
+                : `<div class="mini-item"><span style="color:var(--text-muted)">暂无显式名单成员</span></div>`
+            }
+          </div>
+        </div>
+      </div>
+    `
+    : "";
+
+  const headingText = shared ? `「${shared.name}」共享大屏管理与采集凭证中心` : "我的私人空间快速接入向导与凭证中心";
+  const subheadingHtml = shared
+    ? `采集凭证直属共享空间 <code>space:${esc(shared.slug)}</code>（与个人账号解耦，人员轮换不影响大屏运行）；只读查看成员无法看到下方 Token 与管理项，失联告警仅投递给本空间管理员。`
+    : `基于当前身份 OIDC <code>sub=${esc(space?.tenantSub ?? hi.tenantSub ?? "self")}</code> 与 HKDF + AES-256-GCM 独立密文隔离，仅你本人登录后可见，其他管理员无法跨租户解密。`;
+
   return `
-    <section class="section-card" aria-label="私有空间配置向导与接入凭证" style="margin-bottom:16px">
+    <section class="section-card" aria-label="空间配置向导与接入凭证" style="margin-bottom:16px">
       <div class="subpack-header" style="padding:0;border:0;background:transparent;margin-bottom:12px">
         <div>
-          <h2 style="margin:0">私有空间快速接入向导与凭证中心</h2>
-          <p class="region-subtitle" style="margin:3px 0 0">基于当前身份 OIDC <code>sub=${esc(space?.tenantSub ?? hi.tenantSub ?? "self")}</code> 与 HKDF + AES-256-GCM 独立密文隔离，仅你本人登录后可见，其他管理员无法跨租户解密。</p>
+          <h2 style="margin:0">${esc(headingText)}</h2>
+          <p class="region-subtitle" style="margin:3px 0 0">${subheadingHtml}</p>
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           ${demoBtnHtml}
@@ -99,28 +179,29 @@ export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageS
         </div>
       </div>
       ${newTokenBanner}
+      ${sharedGovernanceHtml}
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-bottom:14px">
         <div style="padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column;gap:8px">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-            <strong style="font-size:13px">方式一（推荐 · 零安装）：网页直配云端定时探活</strong>
+            <strong style="font-size:13px">接入方式一（零安装）：网页直配云端定时探活</strong>
             <span class="badge badge-ok">免服务器</span>
           </div>
           <p style="margin:0;font-size:12px;color:var(--text-muted)">无需部署脚本或签发 Token。每行填入一个公网可达的 HTTP/HTTPS 地址，由云端每 5 分钟自动加密巡检并绘图：</p>
-          <input type="text" id="cloud-targets-site-name" value="${esc(savedSiteName)}" placeholder="私有空间名称（如：我的实验与个人服务）" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px" />
-          <textarea id="cloud-targets-textarea" rows="4" placeholder="实验接口 = https://lab-demo.example.test/healthz&#10;个人主页 = https://blog.example.test/" class="mono" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12px;resize:vertical">${esc(savedTargetsLines)}</textarea>
+          <input type="text" id="cloud-targets-site-name" value="${esc(savedSiteName)}" placeholder="${esc(shared ? "站点组名称（如：课题组公网推理端点）" : "私人空间名称（如：我的实验与个人服务）")}" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px" />
+          <textarea id="cloud-targets-textarea" rows="4" placeholder="实验接口 = https://lab-demo.example.test/healthz&#10;文档服务 = https://docs.example.test/" class="mono" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12px;resize:vertical">${esc(savedTargetsLines)}</textarea>
           <div>
             <button type="button" id="save-cloud-targets-btn" class="btn btn-sm btn-primary">保存并立即探测</button>
           </div>
         </div>
         <div style="padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column;gap:8px">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-            <strong style="font-size:13px">方式二（内网主机 / NAS）：单文件零依赖探针上报</strong>
+            <strong style="font-size:13px">接入方式二（内网 GPU 算力机 / NAS）：单文件零依赖探针</strong>
             <a class="btn btn-sm" href="${esc(probeDownloadHref)}" download="private-probe.py">下载 private-probe.py</a>
           </div>
-          <p style="margin:0;font-size:12px;color:var(--text-muted)">适合无公网端口的 Mac、实验室共享 GPU 机（支持普通用户免 <code>sudo</code>）、PVE 或 NAS：签发下方 <code>opls_</code> 令牌后运行单文件 Python 标准库探针（带 <code>--install</code> 参数自动每 5 分钟常驻，支持通过 <code>PROBE_NODES</code>、<code>PROBE_BACKUPS</code> 或 <code>UNIFI_API_KEY</code> 扩展局域网设备）：</p>
+          <p style="margin:0;font-size:12px;color:var(--text-muted)">适合无公网入站端口的共享 Linux GPU 工作站（普通账号免 <code>sudo</code>）、Mac Studio、PVE 或 NAS：签发下方 <code>opls_</code> 令牌后运行 <code>python3 private-probe.py --install --url ${esc(origin)} --token &lt;TOKEN&gt;</code>（可在 <code>private-probe.env</code> 配置 <code>PROBE_NODES</code> 一并汇总同网段多台算力机）：</p>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-            <input type="text" id="new-tenant-token-label" placeholder="节点备注（如 lab-gpu、home-mac 或 nas）" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);flex:1;min-width:180px;font-size:12.5px" />
-            <button type="button" id="create-tenant-token-btn" class="btn btn-sm btn-primary">生成令牌与安装命令</button>
+            <input type="text" id="new-tenant-token-label" placeholder="${esc(shared ? "算力节点备注（如 gpu-4090-01、lab-nas）" : "节点备注（如 home-mac 或 nas）")}" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);flex:1;min-width:180px;font-size:12.5px" />
+            <button type="button" id="create-tenant-token-btn" class="btn btn-sm btn-primary">生成令牌</button>
           </div>
           <div class="home-details-stack" style="margin-top:2px">${tokenRows}</div>
         </div>
@@ -128,9 +209,9 @@ export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageS
       <details style="font-size:12px;color:var(--text-muted)">
         <summary style="cursor:pointer;font-weight:500">查看采集端推送 API 示例（支持随 payload 动态附带自定义 <code>topologyConfig</code>）</summary>
         <pre class="mono" style="margin:8px 0 0;padding:10px 12px;border-radius:8px;background:var(--bg-subtle);border:1px solid var(--border);overflow-x:auto;white-space:pre">curl -fsS -X POST "${esc(origin)}/api/ingest/home-infra" \\
-  -H "Authorization: Bearer opls_your_tenant_token" \\
+  -H "Authorization: Bearer opls_your_space_token" \\
   -H "Content-Type: application/json" \\
-  -d '{"collectorHost":"my-edge-node","collectedAt":"2026-12-10T00:00:00Z","localNodes":[],"sites":[],"backups":[]}'</pre>
+  -d '{"collectorHost":"gpu-node-01","collectedAt":"2026-12-11T00:00:00Z","localNodes":[],"sites":[],"backups":[]}'</pre>
       </details>
     </section>
   `;

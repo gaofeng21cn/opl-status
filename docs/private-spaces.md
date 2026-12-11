@@ -1,49 +1,40 @@
-# 多租户加密私有空间配置指南（Private Spaces）
+# 五模式权限矩阵、多人共享大屏与加密私人空间指南
 
-OPL Status 原生支持 **多租户加密私有空间（Multi-Tenant Private Spaces）**。同一套状态台实例既能对外展示团队公共服务可用性，又能让每位通过 OIDC 登录的成员拥有**仅自己可见、独立密钥加密隔离**的私有服务、实验工作站、NAS 与多站点网络拓扑大屏。
+OPL Status v0.3.0 原生内置 **三维范围（公共 / 多人共享 / 私人）× 双层权限（查看 / 管理）** 的 **五模式空间体系**。同一套状态台实例既能对外展示脱敏公共可用性、支撑核心团队跨云成本与运维，又能按需上架任意数量的 **多人共享大屏（Shared Spaces，如课题组计算资源、协作实验室集群）**，并为每位登录用户保留 **独立密钥加密的私人空间（Private Space）**。
 
-## 1. 隐私与加密隔离机制
+## 1. 五种状态大屏权限模式矩阵
 
-- **身份强绑定**：每个私有空间与 OIDC 登录身份的不可变 `sub`（Subject ID）一对一绑定。
-- **独立派生密钥密文存储**：服务端基于主密钥通过 `HKDF-SHA256(sub)` 派生每个租户专属的 `AES-256-GCM` 密钥，并以 `v1:${tenantSub}:${entryKey}` 作为附加认证数据（AAD）写入 `tenant_vault_entries` 表。其他租户或拥有数据库只读权限的协作者均无法跨租户解密。
-- **自助令牌单向哈希**：内网探针使用的 `opls_...` 上报令牌在签发时仅明文展示一次，数据库仅保存 `SHA-256` 摘要，可随时在网页一键吊销。
-- **告警收件人严格隔离**：私有空间触发失联看门狗或手动点击「测试私人告警」时，通知仅投递给该空间所有者本人邮箱，不进入公共运维审计列表。
+| 模式 | 空间范围 | 操作权限 | 典型路由与场景 | 可见与可操作边界 |
+| :--- | :--- | :--- | :--- | :--- |
+| **模式 1：公共 · 查看** | 公共（Public） | 只读查看（Viewer） | `/`（免登录公开访客或非全局管理员） | 仅见脱敏公开服务状态与 90 天 SLA 可用率柱状图；零内网 IP、零云主机 ID、零账单暴露 |
+| **模式 2：公共 · 管理** | 公共（Public） | 全局运维（Ops Admin） | `/` 运维版与 `/alerts`（OIDC `role=admin`） | 跨云宿主机、Runner、FinOps 账单、手动立即探测、全局告警配置，以及**上架新多人共享大屏**的权限 |
+| **模式 3：多人 · 查看** | 多人共享（Shared，`N` 个） | 只读查看（Space Viewer） | `/spaces/<slug>`（如内部课题组成员） | 查看该共享大屏的实时拓扑、GPU/CPU/内存/磁盘进度条、设备台账与 30 天心跳；服务端物理剥离 Token、成员邮箱与（默认隐藏的）内网 IP，一切写接口返回 `403` |
+| **模式 4：多人 · 管理** | 多人共享（Shared，`N` 个） | 空间管理（Space Admin） | `/spaces/<slug>`（空间创建者或被委派的协管员） | 签发/吊销直属该共享空间 `space:<slug>` 的 `opls_...` 采集令牌、配置云端探活、调整查看范围与内网 IP 展示开关、增删查看成员/协管员、接收本空间失联告警（**无需授予全局公共云账单管理员**） |
+| **模式 5：私人 · 自管** | 私人（Personal，每人 1 个） | 查看 + 管理一体（Owner） | `/home-infra`（「我的私人空间」） | 与本人 OIDC `sub` 一对一绑定，`HKDF-SHA256 + AES-256-GCM` 独立密文隔离，仅本人可见与管理，其他任何管理员均不可跨租户解密 |
 
-## 2. 三种渐进式接入方式（按复杂度从低到高）
+## 2. 如何上架与管理一块「多人共享大屏」（以课题组计算资源为例）
 
-使用账号登录状态台后，点击顶部导航栏 **「多站点与私有设施」** 并展开 **「接入向导与凭证」** 即可选择最适合你的方式：
+1. **创建并委派空间管理员**：平台运维管理员（模式 2）登录后点击顶部导航栏 **`+ 共享大屏`**（`/spaces/new`），填写：
+   - **大屏名称**：如 `课题组计算资源`；**路径标识 Slug**：如 `lab-compute`（生成固定入口 `/spaces/lab-compute`）。
+   - **默认只读查看范围（Viewer Scope）**：
+     - `internal_members`（**推荐 · 全部内部成员自动可查看**）：自动放行命中 `capabilities.config.ts` 中 `auth.internalEmailDomains` / 空间额外 `viewerDomains` 的内部邮箱、携带 OIDC `opl_segment=internal_staff` 内部标签的账号，以及显式加入名单的个人邮箱成员；**外部商业客户完全不可见**。
+     - `members_only`（**仅显式名单成员可见**）：仅名单中指定的邮箱可查看。
+     - `all_authenticated`（**全部已登录用户只读可见**）：适合面向所有注册用户的半公开算力池或测试环境大屏。
+   - **委派空间管理员（Admin）**：在「指定空间管理员」填入 1–2 位负责维护机器的课题组成员邮箱。被委派者登录 `/spaces/lab-compute` 时拥有完整空间管理权（模式 4），但在公共大屏 `/` 仍保持普通成员视图（模式 1），不会触碰团队云账单或全局告警。
+   - **内网 IP 脱敏开关**：默认对只读查看成员隐藏节点内网 IP；若课题组同学需要直接看空闲算力机的内网 IP 连接 SSH，空间管理员取消勾选「对普通只读查看成员隐藏节点内网 IP」即可。
+2. **接入算力机或服务探针（与个人账号解耦）**：
+   - 空间管理员在 `/spaces/lab-compute` 展开 **「空间管理与凭证」**，生成的 `opls_...` 令牌直属 `space:lab-compute`（课题组同学毕业或轮换不影响大屏持续采集）。
+   - 在课题组 Linux GPU 工作站（支持普通用户免 `sudo`）、Mac Studio 或 NAS 执行一次：
+     ```bash
+     python3 private-probe.py --install --url https://status.example.test --token opls_your_space_token
+     ```
+   - 如需由一台常开机器汇总同局域网多台算力机与 NAS，只需在生成的 `~/.config/opl-status-probe/private-probe.env` 中配置 `PROBE_NODES="4090二号机=10.20.0.12:22@compute,共享数据集NAS=10.20.0.20:5000@nas"`。
 
-### 方式零：浏览器一键预览示例拓扑（0 秒体验）
-首次进入空状态时，点击面板右上角 **「一键预览示例拓扑」**，即可在本人加密空间立即生成一份带网关、主力工作站、NAS 与备份状态的交互式蓝图预览。后续保存真实监控地址或启动内网探针后会自动覆盖该示例数据。
+## 3. 个人加密私人空间（模式 5）的三种渐进式接入方式
 
-### 方式一（最简单 · 零安装）：网页直配云端定时探活
-适合**没有 24 小时常开内网服务器**、希望直接监控个人 Web 服务、实验接口、博客或公网可达端点的成员：
+使用账号登录状态台后，点击顶部导航栏 **「我的私人空间」**（`/home-infra`）并展开 **「接入向导与凭证」** 即可选择：
 
-1. 在左侧 **「方式一：网页直配云端定时探活」** 输入空间名称（例如 `我的实验与个人服务`）。
-2. 在多行文本框中每行填写一个公网可达的 HTTP/HTTPS 地址（格式：`名称 = https://服务地址`）：
-   ```text
-   实验推理接口 = https://demo-api.example.test/healthz
-   个人文档站 = https://docs.example.test/
-   ```
-3. 点击 **「保存并立即探测」**。系统会立即完成首轮探活并渲染拓扑图，此后云端定时任务每 5 分钟自动巡检（内置内网与云元数据地址 SSRF 安全拦截）。
-
-### 方式二（内网主机 / 共享 GPU 机 / NAS）：单文件零依赖探针
-适合监控**无公网入站端口**的 Mac 开发机、实验室共享 Linux GPU 工作站（支持普通用户免 `sudo`）、Proxmox VE 或家庭 NAS：
-
-1. 在右侧 **「方式二：单文件零依赖探针上报」** 输入节点备注生成专属 `opls_...` 令牌，并点击 **「下载 `private-probe.py`」**（对应仓库内置纯 Python 3 标准库脚本 `agents/private-probe.py`，零 `pip` 依赖）。
-2. 在目标机器携带 `--install`、`--url` 与 `--token` 参数执行一次该脚本，即可自动完成每 5 分钟常驻调度（macOS 自动注册 `LaunchAgent`，Linux 普通用户免 `sudo` 自动注册 `systemd --user` 或用户级 `crontab`，root 环境注册系统级 `opl-private-probe.timer`）。如需卸载，携带 `--uninstall` 参数执行一次即可。
-3. 如需将同一局域网内的其他设备、备份目录或 UniFi 多站点一并绘入拓扑图，无需手写 JSON，只需在安装生成的 `0600` `private-probe.env` 配置文件中按需设置以下配置项：
-
-| 配置变量名 | 格式说明 | 示例值 |
-| :--- | :--- | :--- |
-| `SPACE_SITE_NAME` | 拓扑主站点显示名称 | `我的实验室与存储空间` |
-| `PROBE_NODES` | 逗号分隔的 `名称=IP[:端口][@类别]` 或 `名称=http(s)://地址`（类别支持 `compute`、`nas`、`router`、`gateway`、`power`、`service`） | `4090工作站=10.0.0.12:22@compute,团队NAS=10.0.0.10:5000@nas` |
-| `PROBE_BACKUPS` | 逗号分隔的 `备份名=目录路径:最大允许小时数` | `每日数据归档=backups:26` |
-| `UNIFI_API_KEY` | 可选填入个人 UniFi Site Manager 只读凭证，自动拉取名下全部站点与 AP 设备 | 留空则仅采集本机与 `PROBE_NODES` |
-
-### 方式三（高阶定制）：自定义 JSON 直推与产线遥测接口
-需要完全自定义多站点精确蓝图（`topologyConfig`）或接入内容生产流水线（`autocast`）时，可使用同一枚 `opls_...` Bearer 凭证调用 HTTPS 接口：
-
-- `POST https://status.example.test/api/ingest/home-infra`：推送 `HomeInfraPayload`（支持随负载动态附带 `topologyConfig` 定制节点分层与标签）。
-- `PUT https://status.example.test/api/tenant/topology`：通过登录会话持久化或重置自定义拓扑蓝图配置。
-- `POST https://status.example.test/api/ingest/autocast/production` 与 `publish`：推送内容生产与发布对账快照（自动在顶部导航解锁专属产线总控视图）。
+- **方式零（0 秒体验）**：点击 **「一键预览示例拓扑」** 生成仅本人可见的示例蓝图预览，保存真实监控地址或启动内网探针后自动覆盖。
+- **方式一（零安装 · 网页直配云端定时探活）**：直接按 `名称 = https://服务地址` 每行填写公网可达的 HTTP/HTTPS 端点，云端每 5 分钟自动巡检绘图（内置内网与元数据地址 SSRF 拦截）。
+- **方式二（单文件零依赖内网探针 `agents/private-probe.py`）**：签发个人 `opls_...` 令牌并在内网主机携带 `--install` 执行一次，自动完成每 5 分钟常驻上报（macOS `LaunchAgent` / Linux `systemd --user` 或 `crontab`），支持在 `private-probe.env` 配置 `SPACE_SITE_NAME`、`PROBE_NODES`、`PROBE_BACKUPS` 与 `UNIFI_API_KEY`。
+- **方式三（高阶自定义 JSON 与产线遥测）**：使用 `opls_...` Bearer Token 调用 `POST /api/ingest/home-infra`（支持随负载附带 `topologyConfig`）或 `POST /api/ingest/autocast/production` 与 `publish`。

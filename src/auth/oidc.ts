@@ -41,6 +41,7 @@ interface SignedSessionPayload {
   email: string;
   name: string;
   role: string;
+  segment?: string;
   notificationEmail: string | null;
   notificationEmailVerified: boolean;
   exp: number;
@@ -144,12 +145,15 @@ function buildSignedUserSession(
     payload.notificationEmail,
     payload.notificationEmailVerified,
   );
+  const isInternal = isInternalMemberIdentity({ role: payload.role, email: payload.email, segment: payload.segment, isAdmin }, env);
   return {
     sub: payload.sub,
     email: payload.email,
     name: payload.name || payload.email,
     role: payload.role,
+    ...(payload.segment ? { segment: payload.segment } : {}),
     isAdmin,
+    isInternal,
     notificationEmail,
     notificationEmailVerified,
     expiresAt: new Date(payload.exp * 1000).toISOString(),
@@ -269,6 +273,51 @@ export function isAuthorizedAdmin(role: string | undefined, email: string | unde
   if (role?.trim().toLowerCase() === targetAdmin) return true;
   const emergencyEmails = env.ALLOWED_ADMIN_EMAILS?.trim();
   return Boolean(email && emergencyEmails && parseAllowedEmails(emergencyEmails).has(email.trim().toLowerCase()));
+}
+
+export function extractEmailDomain(email: string | undefined): string {
+  const trimmed = (email ?? "").trim().toLowerCase();
+  const at = trimmed.lastIndexOf("@");
+  if (at < 0 || at + 1 >= trimmed.length) return "";
+  return trimmed.slice(at + 1);
+}
+
+export function isInternalMemberIdentity(
+  subject: { role?: string; email?: string; segment?: string; isAdmin?: boolean },
+  env: Env,
+): boolean {
+  if (subject.isAdmin || isAuthorizedAdmin(subject.role, subject.email, env)) return true;
+  const allowedSegments = new Set(
+    (CAPABILITIES_CONFIG.auth.internalSegmentValues ?? ["internal_staff", "internal"]).map((s) =>
+      s.trim().toLowerCase(),
+    ),
+  );
+  if (subject.role && allowedSegments.has(subject.role.trim().toLowerCase())) return true;
+  if (subject.segment && allowedSegments.has(subject.segment.trim().toLowerCase())) return true;
+  const domain = extractEmailDomain(subject.email);
+  if (!domain) return false;
+  const internalDomains = (CAPABILITIES_CONFIG.auth.internalEmailDomains ?? []).map((d) =>
+    d.trim().toLowerCase().replace(/^@/, ""),
+  );
+  return internalDomains.includes(domain);
+}
+
+function extractOidcSegmentClaim(claimsRecord: Record<string, unknown>): string | undefined {
+  for (const key of ["opl_segment", "segment"]) {
+    const v = claimsRecord[key];
+    if (typeof v === "string" && v.trim()) return v.trim().toLowerCase();
+  }
+  const groups = claimsRecord.groups;
+  if (Array.isArray(groups)) {
+    const allowed = new Set(
+      (CAPABILITIES_CONFIG.auth.internalSegmentValues ?? ["internal_staff", "internal"]).map((s) =>
+        s.trim().toLowerCase(),
+      ),
+    );
+    const hit = groups.find((g): g is string => typeof g === "string" && allowed.has(g.trim().toLowerCase()));
+    if (hit) return hit.trim().toLowerCase();
+  }
+  return undefined;
 }
 
 export function getHomeInfraOwnerEmail(env: Env): string {
@@ -577,11 +626,10 @@ export async function handleOidcCallback(
 
   let email = claims.email;
   let name = claims.name ?? claims.preferred_username ?? "";
-  const claimedRole = extractConfiguredOidcRole(
-    claims as unknown as Record<string, unknown>,
-    CAPABILITIES_CONFIG.auth,
-  );
+  const claimsRec = claims as unknown as Record<string, unknown>;
+  const claimedRole = extractConfiguredOidcRole(claimsRec, CAPABILITIES_CONFIG.auth);
   let role = claimedRole ?? "user";
+  let segment = extractOidcSegmentClaim(claimsRec);
   let rawNotifEmail: unknown = claims.notification_email;
   let rawNotifVerified: unknown = claims.notification_email_verified;
   const missingProfileClaim = !email || !name || claims.notification_email === undefined || claimedRole === undefined;
@@ -602,6 +650,7 @@ export async function handleOidcCallback(
         email = email ?? ui.email;
         name = name || ui.name || ui.preferred_username || "";
         role = claimedRole ?? extractConfiguredOidcRole(ui, CAPABILITIES_CONFIG.auth) ?? role;
+        segment = segment ?? extractOidcSegmentClaim(ui);
         if (rawNotifEmail === undefined && ui.notification_email !== undefined) {
           rawNotifEmail = ui.notification_email;
         }
@@ -684,6 +733,7 @@ export async function handleOidcCallback(
     email: email!,
     name: name || email!,
     role,
+    ...(segment ? { segment } : {}),
     notificationEmail,
     notificationEmailVerified,
     exp: Math.floor(nowMs / 1000) + ttlSeconds,
@@ -731,12 +781,14 @@ async function loadDbUserSession(sessionHash: string, env: Env): Promise<UserSes
     row.notification_email,
     row.notification_email_verified === 1,
   );
+  const isInternal = isInternalMemberIdentity({ role: row.role, email: row.email, isAdmin }, env);
   return {
     sub: row.sub,
     email: row.email,
     name: row.name,
     role: row.role,
     isAdmin,
+    isInternal,
     notificationEmail,
     notificationEmailVerified,
     expiresAt: row.expires_at,
@@ -757,7 +809,16 @@ export async function getActiveSession(request: Request, env: Env): Promise<User
 
     const sessionHash = await sha256Hex(signed.sid);
     try {
-      return await loadDbUserSession(sessionHash, env);
+      const dbUser = await loadDbUserSession(sessionHash, env);
+      if (!dbUser) return null;
+      if (signed.segment) {
+        dbUser.segment = signed.segment;
+        dbUser.isInternal = isInternalMemberIdentity(
+          { role: dbUser.role, email: dbUser.email, segment: signed.segment, isAdmin: dbUser.isAdmin },
+          env,
+        );
+      }
+      return dbUser;
     } catch (err) {
       if (isD1QuotaError(err)) {
         return signedUser;

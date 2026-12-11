@@ -74,6 +74,17 @@ export interface HomeInfraRenderCallbacks {
   onRevokeToken?: (tokenId: string) => Promise<void>;
   onLoadDemoSnapshot?: () => Promise<void>;
   onSaveCloudTargets?: (siteName: string, targetsText: string) => Promise<void>;
+  onOpenCreateSharedSpace?: () => void;
+  onSaveSharedSpaceSettings?: (patch: {
+    name: string;
+    description: string;
+    visibilityMode: string;
+    viewerDomains: string;
+    hideIpForViewers: boolean;
+  }) => Promise<void>;
+  onAddSharedSpaceMembers?: (emailsText: string, role: "viewer" | "admin") => Promise<void>;
+  onRemoveSharedSpaceMember?: (email: string) => Promise<void>;
+  onDeleteSharedSpace?: () => Promise<void>;
 }
 
 export interface InventoryRow {
