@@ -28,7 +28,10 @@ import type {
   HomeInfraPayload,
   HomeInfraPveHostVitals,
   HomeInfraSiteSummary,
+  HomeInfraStorageVolume,
   HomeInfraStoredSnapshot,
+  HomeInfraUserResourceUsage,
+  HomeInfraUserStorageItem,
   HomeInfraView,
   PrivateTopologyOverride,
   TenantSpaceRecord,
@@ -164,6 +167,28 @@ export function mergeCollectorSnapshots(
   const usedNodeIds = new Set<string>();
   const mergedPveHosts: HomeInfraPveHostVitals[] = [];
   const mergedBackups: HomeInfraBackupSummary[] = [];
+  const sharedVolumesByKey = new Map<
+    string,
+    { fresh: boolean; receivedMs: number; vol: HomeInfraStorageVolume }
+  >();
+  const localVolumes: HomeInfraStorageVolume[] = [];
+  const usedVolumeIds = new Set<string>();
+  const userAggByAccount = new Map<
+    string,
+    {
+      cpuCoresUsed: number;
+      cpuPct: number;
+      memUsedGib: number;
+      aiCardCount: number;
+      aiVramUsedGib: number;
+      procCount: number;
+      activeHosts: Set<string>;
+      bestCmdScore: number;
+      topCommand?: string;
+      sharedStorageByKey: Map<string, { fresh: boolean; receivedMs: number; item: HomeInfraUserStorageItem }>;
+      localStorageByHostLabel: Map<string, HomeInfraUserStorageItem>;
+    }
+  >();
   const realSitesById = new Map<string, { receivedMs: number; site: HomeInfraSiteSummary }>();
   let preferredSyntheticSiteName = "";
   let freshCollectors = 0;
@@ -245,6 +270,123 @@ export function mergeCollectorSnapshots(
       });
     }
 
+    const entryVolumes =
+      Array.isArray(entry.payload.storageVolumes) && entry.payload.storageVolumes.length > 0
+        ? entry.payload.storageVolumes
+        : (entry.payload.pveHosts ?? []).flatMap((h) => h.storageVolumes ?? []);
+    for (const rawVol of entryVolumes) {
+      if (!rawVol || typeof rawVol.totalGib !== "number" || rawVol.totalGib <= 0) continue;
+      if (rawVol.sharedKey) {
+        const prev = sharedVolumesByKey.get(rawVol.sharedKey);
+        if (!prev || (!isStale && (!prev.fresh || receivedMs >= prev.receivedMs))) {
+          sharedVolumesByKey.set(rawVol.sharedKey, {
+            fresh: !isStale,
+            receivedMs,
+            vol: {
+              ...rawVol,
+              hostName: "共享网络卷",
+            },
+          });
+        }
+      } else {
+        let volId = rawVol.id || `vol-${hostSlug}`;
+        if (usedVolumeIds.has(volId)) {
+          volId = `${volId}-${hostSlug}`.slice(0, 56);
+        }
+        usedVolumeIds.add(volId);
+        localVolumes.push({
+          ...rawVol,
+          id: volId,
+          hostName: rawVol.hostName || entry.collectorHost,
+        });
+      }
+    }
+
+    for (const rawUser of entry.payload.userResources ?? []) {
+      const uname = String(rawUser?.user ?? "").trim().slice(0, 64);
+      if (!uname) continue;
+      let agg = userAggByAccount.get(uname);
+      if (!agg) {
+        agg = {
+          cpuCoresUsed: 0,
+          cpuPct: 0,
+          memUsedGib: 0,
+          aiCardCount: 0,
+          aiVramUsedGib: 0,
+          procCount: 0,
+          activeHosts: new Set<string>(),
+          bestCmdScore: -1,
+          sharedStorageByKey: new Map(),
+          localStorageByHostLabel: new Map(),
+        };
+        userAggByAccount.set(uname, agg);
+      }
+
+      if (!isStale) {
+        const uCpuCores = Math.max(0, Number(rawUser.cpuCoresUsed) || 0);
+        const uCpuPct = Math.max(0, Number(rawUser.cpuPct) || 0);
+        const uMemGib = Math.max(0, Number(rawUser.memUsedGib) || 0);
+        const uAiCards = Math.max(0, Math.round(Number(rawUser.aiCardCount) || 0));
+        const uAiVram = Math.max(0, Number(rawUser.aiVramUsedGib) || 0);
+        const uProcs = Math.max(0, Math.round(Number(rawUser.procCount) || 0));
+
+        agg.cpuCoresUsed += uCpuCores;
+        agg.cpuPct += uCpuPct;
+        agg.memUsedGib += uMemGib;
+        agg.aiCardCount += uAiCards;
+        agg.aiVramUsedGib += uAiVram;
+        agg.procCount += uProcs;
+
+        const hasLiveCompute =
+          uAiCards > 0 || uAiVram > 0 || uCpuCores >= 0.05 || uMemGib >= 0.2 || uProcs > 0;
+        if (hasLiveCompute) {
+          agg.activeHosts.add(entry.collectorHost);
+        }
+        const cmdScore = uAiVram * 100 + uCpuCores;
+        if (rawUser.topCommand && cmdScore > agg.bestCmdScore) {
+          agg.bestCmdScore = cmdScore;
+          agg.topCommand = rawUser.topCommand;
+        }
+      }
+
+      const rawBreakdown = Array.isArray(rawUser.storageBreakdown) ? rawUser.storageBreakdown : [];
+      if (rawBreakdown.length > 0) {
+        for (const item of rawBreakdown) {
+          const itemGib = Number(item?.usedGib) || 0;
+          if (itemGib <= 0) continue;
+          const cleanLabel = String(item.label || "存储").trim();
+          if (item.sharedKey) {
+            const prevS = agg.sharedStorageByKey.get(item.sharedKey);
+            if (!prevS || (!isStale && (!prevS.fresh || receivedMs >= prevS.receivedMs))) {
+              agg.sharedStorageByKey.set(item.sharedKey, {
+                fresh: !isStale,
+                receivedMs,
+                item: {
+                  label: cleanLabel,
+                  usedGib: Math.round(itemGib * 100) / 100,
+                  sharedKey: item.sharedKey,
+                },
+              });
+            }
+          } else {
+            const hostPrefixedLabel = cleanLabel.startsWith(`${entry.collectorHost}:`)
+              ? cleanLabel
+              : `${entry.collectorHost}:${cleanLabel}`;
+            agg.localStorageByHostLabel.set(hostPrefixedLabel, {
+              label: hostPrefixedLabel,
+              usedGib: Math.round(itemGib * 100) / 100,
+            });
+          }
+        }
+      } else if (typeof rawUser.storageUsedGib === "number" && rawUser.storageUsedGib > 0) {
+        const hostPrefixedLabel = `${entry.collectorHost}:本地目录`;
+        agg.localStorageByHostLabel.set(hostPrefixedLabel, {
+          label: hostPrefixedLabel,
+          usedGib: Math.round(rawUser.storageUsedGib * 100) / 100,
+        });
+      }
+    }
+
     for (const b of entry.payload.backups ?? []) {
       const prefixedName = b.name.includes(entry.collectorHost)
         ? b.name
@@ -271,6 +413,61 @@ export function mergeCollectorSnapshots(
       }
     }
   }
+
+  const mergedStorageVolumes: HomeInfraStorageVolume[] = [
+    ...[...sharedVolumesByKey.values()].map((v) => v.vol),
+    ...localVolumes,
+  ];
+
+  const mergedUserResources: HomeInfraUserResourceUsage[] = [];
+  for (const [uname, agg] of userAggByAccount.entries()) {
+    const breakdown: HomeInfraUserStorageItem[] = [
+      ...[...agg.sharedStorageByKey.values()].map((s) => s.item),
+      ...agg.localStorageByHostLabel.values(),
+    ].sort((a, b) => b.usedGib - a.usedGib);
+
+    const storageUsedGib =
+      breakdown.length > 0
+        ? Math.round(breakdown.reduce((acc, x) => acc + x.usedGib, 0) * 100) / 100
+        : null;
+    const cpuCoresUsed = Math.round(agg.cpuCoresUsed * 100) / 100;
+    const cpuPct = Math.round(agg.cpuPct * 10) / 10;
+    const memUsedGib = Math.round(agg.memUsedGib * 100) / 100;
+    const aiVramUsedGib = Math.round(agg.aiVramUsedGib * 100) / 100;
+
+    if (
+      agg.aiCardCount === 0 &&
+      aiVramUsedGib === 0 &&
+      cpuCoresUsed < 0.05 &&
+      memUsedGib < 0.2 &&
+      !storageUsedGib
+    ) {
+      continue;
+    }
+
+    mergedUserResources.push({
+      user: uname,
+      cpuCoresUsed,
+      cpuPct,
+      memUsedGib,
+      aiCardCount: agg.aiCardCount,
+      aiVramUsedGib,
+      storageUsedGib,
+      ...(breakdown.length > 0 ? { storageBreakdown: breakdown } : {}),
+      procCount: agg.procCount,
+      activeHosts: [...agg.activeHosts],
+      ...(agg.topCommand ? { topCommand: agg.topCommand } : {}),
+    });
+  }
+
+  mergedUserResources.sort((a, b) => {
+    if (b.aiVramUsedGib !== a.aiVramUsedGib) return b.aiVramUsedGib - a.aiVramUsedGib;
+    if (b.aiCardCount !== a.aiCardCount) return b.aiCardCount - a.aiCardCount;
+    if (b.cpuCoresUsed !== a.cpuCoresUsed) return b.cpuCoresUsed - a.cpuCoresUsed;
+    const sDiff = (b.storageUsedGib ?? 0) - (a.storageUsedGib ?? 0);
+    if (sDiff !== 0) return sDiff;
+    return b.memUsedGib - a.memUsedGib;
+  });
 
   const mergedLocalNodes: HomeInfraLocalNode[] = [
     ...[...gatewayByIp.values()].map((g) => g.node),
@@ -323,6 +520,8 @@ export function mergeCollectorSnapshots(
     sites: mergedSites,
     backups: mergedBackups,
     ...(mergedPveHosts.length > 0 ? { pveHosts: mergedPveHosts } : {}),
+    ...(mergedStorageVolumes.length > 0 ? { storageVolumes: mergedStorageVolumes } : {}),
+    ...(mergedUserResources.length > 0 ? { userResources: mergedUserResources } : {}),
     ...(criticalUnion.size > 0 ? { criticalNodeIds: [...criticalUnion] } : {}),
     ...(effectiveTopology ? { topologyConfig: effectiveTopology } : {}),
     collector: latestEntry.payload.collector,
@@ -757,6 +956,17 @@ export async function removeCollectorFromTenantSpace(
   }
   invalidateStatusCache(env.DB);
   return { removed: true, remainingCollectors: remaining };
+}
+
+export async function clearTenantHomeInfraSnapshot(
+  env: Env,
+  tenantSub: string,
+): Promise<void> {
+  await Promise.all([
+    deleteTenantVaultEntry(env.DB, tenantSub, VAULT_COLLECTORS_KEY),
+    deleteTenantVaultEntry(env.DB, tenantSub, VAULT_SNAPSHOT_KEY),
+  ]);
+  invalidateStatusCache(env.DB);
 }
 
 export async function handleIngestHomeInfra(request: Request, env: Env): Promise<Response> {

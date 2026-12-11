@@ -618,10 +618,24 @@ function renderSharedSpaceDedicatedView(data: StatusResponse, slug: string): voi
             sharedSpaces?: SharedSpaceSummaryItem[];
           };
           state.showTenantAccess = true;
-          state.notice = "已生成算力集群示例拓扑预览；接入真实算力探针或云端探活地址后会自动覆盖。";
+          state.notice = "已生成算力集群示例预览（含 CPU / AI / 存储三大总池与用户级占用台账）；可随时清除或由真实探针上报覆盖。";
           applyUpdatedSpace(res);
         } else {
           state.notice = `生成示例失败 (HTTP ${resp.status})`;
+          applyUpdatedSpace({});
+        }
+      },
+      onClearDemoSnapshot: async () => {
+        const resp = await fetch(`${baseApi}/demo-snapshot`, { method: "DELETE" });
+        if (resp.ok) {
+          const res = (await resp.json()) as {
+            spaceView?: HomeInfraView;
+            sharedSpaces?: SharedSpaceSummaryItem[];
+          };
+          state.notice = "已清除示例预览，当前大屏恢复为空白待接入状态。";
+          applyUpdatedSpace(res);
+        } else {
+          state.notice = `清除示例失败 (HTTP ${resp.status})`;
           applyUpdatedSpace({});
         }
       },

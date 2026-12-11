@@ -8,6 +8,7 @@ SITE_NAME=""
 DISPLAY_NAME_ARG=""
 ROLE_LABEL_ARG=""
 PROBE_DISKS_ARG=""
+PROBE_USER_DIRS_ARG=""
 PROBE_NODES_ARG=""
 PROBE_BACKUPS_ARG=""
 UNINSTALL="0"
@@ -20,6 +21,7 @@ while [[ $# -gt 0 ]]; do
     --display-name) DISPLAY_NAME_ARG="${2:-}"; shift 2 ;;
     --role) ROLE_LABEL_ARG="${2:-}"; shift 2 ;;
     --disks) PROBE_DISKS_ARG="${2:-}"; shift 2 ;;
+    --user-dirs) PROBE_USER_DIRS_ARG="${2:-}"; shift 2 ;;
     --nodes) PROBE_NODES_ARG="${2:-}"; shift 2 ;;
     --backups) PROBE_BACKUPS_ARG="${2:-}"; shift 2 ;;
     --uninstall) UNINSTALL="1"; shift ;;
@@ -92,6 +94,7 @@ EXISTING_SITE="$(read_existing_key SPACE_SITE_NAME)"
 EXISTING_DISPLAY="$(read_existing_key HOST_DISPLAY_NAME)"
 EXISTING_ROLE="$(read_existing_key HOST_ROLE_LABEL)"
 EXISTING_DISKS="$(read_existing_key PROBE_DISKS)"
+EXISTING_USER_DIRS="$(read_existing_key PROBE_USER_STORAGE_DIRS)"
 EXISTING_NODES="$(read_existing_key PROBE_NODES)"
 EXISTING_BACKUPS="$(read_existing_key PROBE_BACKUPS)"
 EXISTING_UNIFI="$(read_existing_key UNIFI_API_KEY)"
@@ -100,6 +103,7 @@ FINAL_SITE="${SITE_NAME:-${EXISTING_SITE:-$(hostname -s 2>/dev/null || hostname)
 FINAL_DISPLAY="${DISPLAY_NAME_ARG:-$EXISTING_DISPLAY}"
 FINAL_ROLE="${ROLE_LABEL_ARG:-$EXISTING_ROLE}"
 FINAL_DISKS="${PROBE_DISKS_ARG:-$EXISTING_DISKS}"
+FINAL_USER_DIRS="${PROBE_USER_DIRS_ARG:-$EXISTING_USER_DIRS}"
 FINAL_NODES="${PROBE_NODES_ARG:-$EXISTING_NODES}"
 FINAL_BACKUPS="${PROBE_BACKUPS_ARG:-$EXISTING_BACKUPS}"
 
@@ -114,8 +118,11 @@ SPACE_SITE_NAME="${FINAL_SITE}"
 HOST_DISPLAY_NAME="${FINAL_DISPLAY}"
 HOST_ROLE_LABEL="${FINAL_ROLE}"
 
-# 可选：额外挂载的数据盘或高速暂存盘容量监控（逗号分隔，格式：/data=共享数据盘,/scratch=NVMe暂存盘）
+# 可选：额外挂载的数据盘或高速暂存盘容量监控（逗号分隔，格式：挂载路径=显示名；Linux 下留空也会自动发现大容量挂载盘）
 PROBE_DISKS="${FINAL_DISKS}"
+
+# 可选：按用户统计存储占用的父目录（逗号分隔，格式：父目录路径=卷名；Linux 下留空默认按用户主目录统计，每 30 分钟低开销扫描一次）
+PROBE_USER_STORAGE_DIRS="${FINAL_USER_DIRS}"
 
 # 可选：添加局域网其他设备或 HTTP 推理服务（逗号分隔，格式：名称=IP[:端口][@类别] 或 名称=https://地址）
 # 类别支持：compute / nas / router / gateway / power / service

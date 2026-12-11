@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
-"""OPL Status Universal Zero-Dependency Shared & Private Space Telemetry Probe.
+"""OPL Status Universal Zero-Dependency Shared & Private Space Telemetry Probe (v1.2).
 
-Runs on Linux (bare-metal, Ubuntu/Rocky GPU workstations, WSL2, Proxmox VE),
-macOS (Apple Silicon & Intel), NAS appliances, and Raspberry Pi using only the
-Python 3.9+ standard library. Collects local CPU/RAM/Disk vitals, auto-detects
-NVIDIA CUDA / Apple Silicon / AMD ROCm GPUs (compute utilization, VRAM, temp,
-power, active compute PID count), checks extra dataset mounts, probes optional
-LAN/HTTP nodes & backup directories, and pushes an encrypted snapshot to
-/api/ingest/home-infra using a self-service `opls_` token (supporting multi-node
-federated cluster aggregation on Shared Spaces such as `/spaces/lab-compute`).
+Runs on Linux (GPU/NPU/PPU servers, WSL2, Proxmox VE), macOS (Apple Silicon & Intel),
+and NAS appliances using only the Python 3.9+ standard library. Collects:
+  1. Host CPU cores, load, RAM, and structured storage volumes (with shared NFS/SMB dedup keys)
+  2. Heterogeneous AI accelerators: NVIDIA CUDA (nvidia-smi), T-Head/Alibaba PPU (ppu-smi),
+     Huawei Ascend NPU (npu-smi), Hygon DCU / AMD ROCm (hy-smi / rocm-smi), Apple Silicon GPU
+  3. Per-User Compute & Storage Attribution: maps active processes, AI accelerator PIDs/VRAM,
+     and cached user directory disk usage to each user account for lab cluster governance.
 """
 
 from __future__ import annotations
@@ -17,18 +16,57 @@ import datetime as dt
 import json
 import os
 import platform
+import pwd
 import re
 import shutil
 import socket
 import ssl
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+ROOT_FS = Path(os.sep)
+NETWORK_FSTYPES = {"nfs", "nfs4", "cifs", "smb", "smbfs", "ceph", "lustre", "beegfs", "glusterfs"}
+LOCAL_DATA_FSTYPES = {"ext4", "xfs", "zfs", "btrfs", "apfs", "f2fs"}
+IGNORED_SYSTEM_USERS = {
+    "nobody",
+    "daemon",
+    "bin",
+    "sys",
+    "sync",
+    "man",
+    "lp",
+    "mail",
+    "news",
+    "uucp",
+    "proxy",
+    "www-data",
+    "backup",
+    "list",
+    "irc",
+    "gnats",
+    "systemd-network",
+    "systemd-resolve",
+    "systemd-timesync",
+    "messagebus",
+    "syslog",
+    "sshd",
+    "chrony",
+    "dbus",
+    "polkitd",
+    "postfix",
+    "ntp",
+    "avahi",
+    "gdm",
+    "rtkit",
+    "colord",
+}
 
 
 def env_str(key: str, default: str = "") -> str:
@@ -52,6 +90,11 @@ def load_env_file(path_str: str) -> None:
             v = v[1:-1]
         if k and k not in os.environ:
             os.environ[k] = v
+
+
+def slugify(text: str) -> str:
+    s = re.sub(r"[^a-zA-Z0-9_-]+", "-", text.strip().lower()).strip("-")
+    return s or f"node-{abs(hash(text)) % 10000}"
 
 
 def detect_primary_lan_ip() -> str:
@@ -91,7 +134,7 @@ def detect_default_gateway() -> str | None:
                 return m.group(1)
         elif sys_name == "darwin":
             out = subprocess.check_output(
-                ["/sbin/route", "-n", "get", "default"],
+                ["route", "-n", "get", "default"],
                 text=True,
                 stderr=subprocess.DEVNULL,
                 timeout=2,
@@ -140,7 +183,7 @@ def http_probe(url: str, timeout: float = 3.5) -> tuple[bool, float | None, str]
     if env_str("PROBE_INSECURE_TLS") in ("1", "true", "yes"):
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
-    req = urllib.request.Request(url, headers={"User-Agent": "opl-status-private-probe/1.1"})
+    req = urllib.request.Request(url, headers={"User-Agent": "opl-status-private-probe/1.2"})
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
             ms = round((time.perf_counter() - t0) * 1000.0, 1)
@@ -156,7 +199,7 @@ def http_probe(url: str, timeout: float = 3.5) -> tuple[bool, float | None, str]
 
 def parse_opt_float(val: str) -> float | None:
     cleaned = val.strip()
-    if not cleaned or cleaned.lower() in ("n/a", "[not supported]", "none", "null"):
+    if not cleaned or cleaned.lower() in ("n/a", "[not supported]", "none", "null", "-"):
         return None
     try:
         return round(float(cleaned), 1)
@@ -164,26 +207,134 @@ def parse_opt_float(val: str) -> float | None:
         return None
 
 
-def find_nvidia_smi() -> str | None:
-    found = shutil.which("nvidia-smi")
-    if found:
-        return found
-    for candidate in ("/usr/bin/nvidia-smi", "/usr/local/bin/nvidia-smi", "/usr/lib/wsl/lib/nvidia-smi"):
-        if Path(candidate).is_file():
-            return candidate
+def build_human_users_map() -> tuple[set[str], dict[str, Path]]:
+    """Return (human_usernames, home_dirs_by_user) from local NSS / passwd."""
+    sys_name = platform.system().lower()
+    min_uid = 501 if sys_name == "darwin" else 1000
+    humans: set[str] = set()
+    homes: dict[str, Path] = {}
+    try:
+        for entry in pwd.getpwall():
+            uname = entry.pw_name.strip()
+            if not uname or uname.startswith("_") or uname in IGNORED_SYSTEM_USERS:
+                continue
+            if entry.pw_uid >= min_uid and entry.pw_uid < 65000:
+                humans.add(uname)
+                if entry.pw_dir:
+                    homes[uname] = Path(entry.pw_dir)
+    except Exception:
+        pass
+    cur_user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
+    if cur_user and cur_user not in IGNORED_SYSTEM_USERS and not cur_user.startswith("_"):
+        humans.add(cur_user)
+        homes.setdefault(cur_user, Path.home())
+    return humans, homes
+
+
+def lookup_pid_owner(pid: int, pid_to_user: dict[int, str]) -> str:
+    if pid in pid_to_user:
+        return pid_to_user[pid]
+    if platform.system().lower() == "linux":
+        try:
+            st = (ROOT_FS / "proc" / str(pid)).stat()
+            return pwd.getpwuid(st.st_uid).pw_name
+        except Exception:
+            pass
+    return "unknown"
+
+
+def collect_process_table(human_users: set[str]) -> tuple[dict[int, str], dict[str, dict[str, Any]]]:
+    """Return (pid_to_user, per_user_cpu_mem_stats)."""
+    sys_name = platform.system().lower()
+    ps_cmd = (
+        ["ps", "-axo", "user:32,pid,pcpu,rss,comm"]
+        if sys_name == "linux"
+        else ["ps", "-axo", "user,pid,pcpu,rss,comm"]
+    )
+    pid_to_user: dict[int, str] = {}
+    user_stats: dict[str, dict[str, Any]] = {}
+    include_sys = env_str("PROBE_INCLUDE_SYSTEM_USERS") in ("1", "true", "yes")
+
+    try:
+        out = subprocess.check_output(ps_cmd, text=True, stderr=subprocess.DEVNULL, timeout=3.5)
+    except Exception:
+        return pid_to_user, user_stats
+
+    for idx, raw_ln in enumerate(out.splitlines()):
+        if idx == 0:
+            continue
+        parts = raw_ln.strip().split(None, 4)
+        if len(parts) < 5:
+            continue
+        uname, pid_s, pcpu_s, rss_s, comm_raw = parts
+        try:
+            pid = int(pid_s)
+            pcpu = max(0.0, float(pcpu_s))
+            rss_kib = max(0, int(rss_s))
+        except ValueError:
+            continue
+
+        pid_to_user[pid] = uname
+        is_human = (
+            uname in human_users
+            or include_sys
+            or (not human_users and uname != "root" and not uname.startswith("_") and uname not in IGNORED_SYSTEM_USERS)
+        )
+        # Keep root in standby only if it burns heavy compute (>= 50% CPU) or holds AI cards (merged later)
+        if not is_human and not (uname == "root" and pcpu >= 50.0):
+            continue
+
+        rec = user_stats.setdefault(
+            uname,
+            {
+                "cpuPct": 0.0,
+                "rssKib": 0,
+                "procCount": 0,
+                "topCpu": -1.0,
+                "topCommand": "",
+            },
+        )
+        rec["cpuPct"] += pcpu
+        rec["rssKib"] += rss_kib
+        if pcpu >= 0.5 or rss_kib >= 65536:
+            rec["procCount"] += 1
+        cmd_base = Path(comm_raw.strip()).name[:32]
+        if pcpu > rec["topCpu"] and cmd_base not in ("ps", "sh", "bash", "zsh", "systemd", "launchd"):
+            rec["topCpu"] = pcpu
+            rec["topCommand"] = cmd_base
+
+    return pid_to_user, user_stats
+
+
+def find_smi_binary(names: tuple[str, ...]) -> str | None:
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            return found
+    wsl_smi = ROOT_FS / "usr" / "lib" / "wsl" / "lib" / "nvidia-smi"
+    if "nvidia-smi" in names and wsl_smi.is_file():
+        return str(wsl_smi)
     return None
 
 
-def read_gpu_vitals(mem_total_mib: float, mem_avail_mib: float) -> list[dict[str, Any]]:
+def read_ai_accelerators(
+    mem_total_mib: float,
+    mem_avail_mib: float,
+    pid_to_user: dict[int, str],
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Return (gpus_list, per_user_ai_usage={user: {'cards': set[int], 'vramMib': float, 'procs': int}})."""
+    user_ai: dict[str, dict[str, Any]] = {}
     if env_str("PROBE_DISABLE_GPU") in ("1", "true", "yes"):
-        return []
+        return [], user_ai
 
-    nvidia_bin = find_nvidia_smi()
-    if nvidia_bin:
+    # 1. NVIDIA CUDA (nvidia-smi) or Alibaba/T-Head PPU (ppu-smi, CLI-compatible)
+    smi_bin = find_smi_binary(("nvidia-smi", "ppu-smi"))
+    if smi_bin:
+        vendor = "ppu" if Path(smi_bin).name.startswith("ppu") else "nvidia"
         try:
             gpu_out = subprocess.check_output(
                 [
-                    nvidia_bin,
+                    smi_bin,
                     "--query-gpu=index,uuid,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw",
                     "--format=csv,noheader,nounits",
                 ],
@@ -191,27 +342,9 @@ def read_gpu_vitals(mem_total_mib: float, mem_avail_mib: float) -> list[dict[str
                 stderr=subprocess.DEVNULL,
                 timeout=3.0,
             )
-            proc_counts: dict[str, int] = {}
-            try:
-                proc_out = subprocess.check_output(
-                    [
-                        nvidia_bin,
-                        "--query-compute-apps=gpu_uuid,pid",
-                        "--format=csv,noheader,nounits",
-                    ],
-                    text=True,
-                    stderr=subprocess.DEVNULL,
-                    timeout=2.5,
-                )
-                for raw_ln in proc_out.splitlines():
-                    parts = [p.strip() for p in raw_ln.split(",")]
-                    if len(parts) >= 2 and parts[0] and parts[1].isdigit():
-                        proc_counts[parts[0]] = proc_counts.get(parts[0], 0) + 1
-            except Exception:
-                pass
-
+            uuid_to_idx: dict[str, int] = {}
             gpus: list[dict[str, Any]] = []
-            for idx_fallback, raw_ln in enumerate(gpu_out.splitlines()):
+            for idx_fb, raw_ln in enumerate(gpu_out.splitlines()):
                 if not raw_ln.strip():
                     continue
                 parts = [p.strip() for p in raw_ln.split(",")]
@@ -220,34 +353,141 @@ def read_gpu_vitals(mem_total_mib: float, mem_avail_mib: float) -> list[dict[str
                 try:
                     gpu_idx = int(parts[0])
                 except ValueError:
-                    gpu_idx = idx_fallback
+                    gpu_idx = idx_fb
                 gpu_uuid = parts[1]
+                uuid_to_idx[gpu_uuid] = gpu_idx
                 gpu_name = re.sub(r"^NVIDIA\s+GeForce\s+", "", parts[2]).strip() or parts[2]
                 gpu_name = re.sub(r"^NVIDIA\s+", "", gpu_name).strip() or gpu_name
-                util_pct = parse_opt_float(parts[3])
-                vram_used = parse_opt_float(parts[4])
-                vram_total = parse_opt_float(parts[5])
-                temp_c = parse_opt_float(parts[6]) if len(parts) > 6 else None
-                power_w = parse_opt_float(parts[7]) if len(parts) > 7 else None
                 gpus.append(
                     {
                         "index": gpu_idx,
+                        "_uuid": gpu_uuid,
                         "name": gpu_name[:48],
-                        "vendor": "nvidia",
-                        "utilPct": util_pct,
-                        "vramUsedMib": vram_used,
-                        "vramTotalMib": vram_total,
-                        "tempC": temp_c,
-                        "powerW": power_w,
-                        "activeProcs": proc_counts.get(gpu_uuid, 0),
+                        "vendor": vendor,
+                        "utilPct": parse_opt_float(parts[3]),
+                        "vramUsedMib": parse_opt_float(parts[4]),
+                        "vramTotalMib": parse_opt_float(parts[5]),
+                        "tempC": parse_opt_float(parts[6]) if len(parts) > 6 else None,
+                        "powerW": parse_opt_float(parts[7]) if len(parts) > 7 else None,
+                        "activeProcs": 0,
+                        "owners": [],
                     }
                 )
+
+            per_gpu_user_mib: dict[int, dict[str, float]] = {}
+            per_gpu_procs: dict[int, int] = {}
+            try:
+                proc_out = subprocess.check_output(
+                    [
+                        smi_bin,
+                        "--query-compute-apps=gpu_uuid,pid,used_gpu_memory",
+                        "--format=csv,noheader,nounits",
+                    ],
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                    timeout=2.5,
+                )
+                for raw_ln in proc_out.splitlines():
+                    parts = [p.strip() for p in raw_ln.split(",")]
+                    if len(parts) < 2 or not parts[0] or not parts[1].isdigit():
+                        continue
+                    g_uuid = parts[0]
+                    pid = int(parts[1])
+                    used_mib = parse_opt_float(parts[2]) if len(parts) > 2 else 0.0
+                    used_val = used_mib if used_mib is not None else 0.0
+                    g_idx = uuid_to_idx.get(g_uuid, 0)
+                    per_gpu_procs[g_idx] = per_gpu_procs.get(g_idx, 0) + 1
+                    uname = lookup_pid_owner(pid, pid_to_user)
+                    per_gpu_user_mib.setdefault(g_idx, {})[uname] = (
+                        per_gpu_user_mib.get(g_idx, {}).get(uname, 0.0) + used_val
+                    )
+                    ua = user_ai.setdefault(uname, {"cards": set(), "vramMib": 0.0, "procs": 0})
+                    ua["cards"].add(g_idx)
+                    ua["vramMib"] += used_val
+                    ua["procs"] += 1
+            except Exception:
+                pass
+
+            for g in gpus:
+                g_idx = g["index"]
+                g.pop("_uuid", None)
+                g["activeProcs"] = per_gpu_procs.get(g_idx, 0)
+                owners_map = per_gpu_user_mib.get(g_idx, {})
+                if owners_map:
+                    sorted_owners = sorted(owners_map.items(), key=lambda kv: kv[1], reverse=True)
+                    g["owners"] = [
+                        f"{u} ({m / 1024.0:.1f}G)" if m >= 100 else u
+                        for u, m in sorted_owners[:4]
+                    ]
+                else:
+                    g.pop("owners", None)
             if gpus:
-                return gpus
+                return gpus, user_ai
         except Exception:
             pass
 
-    rocm_bin = shutil.which("rocm-smi")
+    # 2. Huawei Ascend NPU (npu-smi info)
+    npu_bin = shutil.which("npu-smi")
+    if npu_bin:
+        try:
+            npu_out = subprocess.check_output(
+                [npu_bin, "info"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=3.5,
+            )
+            gpus = []
+            lines = npu_out.splitlines()
+            idx_counter = 0
+            i = 0
+            while i < len(lines):
+                ln = lines[i]
+                m_top = re.match(r"^\|\s*(\d+)\s+([A-Za-z0-9_-]+)\s+\|\s*OK\s*\|", ln)
+                if m_top and i + 1 < len(lines):
+                    npu_id = int(m_top.group(1))
+                    npu_name = f"Ascend {m_top.group(2)}"
+                    ln2 = lines[i + 1]
+                    m_mem = re.findall(r"(\d+)\s*/\s*(\d+)", ln2)
+                    v_used, v_tot = (float(m_mem[-1][0]), float(m_mem[-1][1])) if m_mem else (0.0, 0.0)
+                    m_util = re.search(r"\|\s*(\d+)\s+(\d+)\s*\/\s*\d+", ln2)
+                    ai_util = float(m_util.group(1)) if m_util else None
+                    gpus.append(
+                        {
+                            "index": idx_counter,
+                            "_npu_id": npu_id,
+                            "name": npu_name[:48],
+                            "vendor": "ascend",
+                            "utilPct": ai_util,
+                            "vramUsedMib": v_used,
+                            "vramTotalMib": v_tot,
+                            "tempC": None,
+                            "powerW": None,
+                            "activeProcs": 0,
+                        }
+                    )
+                    idx_counter += 1
+                    i += 2
+                    continue
+                m_proc = re.match(r"^\|\s*(\d+)\s+\d+\s+\|\s*(\d+)\s+\|.*\|\s*(\d+)\s*\|", ln)
+                if m_proc:
+                    npu_id = int(m_proc.group(1))
+                    pid = int(m_proc.group(2))
+                    mem_mb = float(m_proc.group(3))
+                    uname = lookup_pid_owner(pid, pid_to_user)
+                    ua = user_ai.setdefault(uname, {"cards": set(), "vramMib": 0.0, "procs": 0})
+                    ua["cards"].add(npu_id)
+                    ua["vramMib"] += mem_mb
+                    ua["procs"] += 1
+                i += 1
+            for g in gpus:
+                g.pop("_npu_id", None)
+            if gpus:
+                return gpus, user_ai
+        except Exception:
+            pass
+
+    # 3. Hygon DCU / AMD ROCm (hy-smi / rocm-smi)
+    rocm_bin = find_smi_binary(("hy-smi", "rocm-smi"))
     if rocm_bin:
         try:
             rocm_out = subprocess.check_output(
@@ -261,7 +501,7 @@ def read_gpu_vitals(mem_total_mib: float, mem_avail_mib: float) -> list[dict[str
             for idx, (card_key, card_val) in enumerate(sorted(rocm_json.items())):
                 if not card_key.startswith("card") or not isinstance(card_val, dict):
                     continue
-                name = str(card_val.get("Card series") or card_val.get("Card model") or f"AMD GPU {idx}")
+                name = str(card_val.get("Card series") or card_val.get("Card model") or f"ROCm GPU {idx}")
                 util = parse_opt_float(str(card_val.get("GPU use (%)", "")))
                 v_used_b = parse_opt_float(str(card_val.get("VRAM Total Used Memory (B)", "")))
                 v_tot_b = parse_opt_float(str(card_val.get("VRAM Total Memory (B)", "")))
@@ -280,10 +520,11 @@ def read_gpu_vitals(mem_total_mib: float, mem_avail_mib: float) -> list[dict[str
                     }
                 )
             if gpus:
-                return gpus
+                return gpus, user_ai
         except Exception:
             pass
 
+    # 4. Apple Silicon Unified Memory GPU
     if (
         platform.system().lower() == "darwin"
         and platform.machine().lower() in ("arm64", "aarch64")
@@ -291,7 +532,7 @@ def read_gpu_vitals(mem_total_mib: float, mem_avail_mib: float) -> list[dict[str
     ):
         try:
             chip = subprocess.check_output(
-                ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
+                ["sysctl", "-n", "machdep.cpu.brand_string"],
                 text=True,
                 stderr=subprocess.DEVNULL,
                 timeout=1.5,
@@ -299,7 +540,7 @@ def read_gpu_vitals(mem_total_mib: float, mem_avail_mib: float) -> list[dict[str
             gpu_cores: int | None = None
             try:
                 ioreg_out = subprocess.check_output(
-                    ["/usr/sbin/ioreg", "-r", "-d", "1", "-c", "IOAccelerator"],
+                    ["ioreg", "-r", "-d", "1", "-c", "IOAccelerator"],
                     text=True,
                     stderr=subprocess.DEVNULL,
                     timeout=2.0,
@@ -323,49 +564,397 @@ def read_gpu_vitals(mem_total_mib: float, mem_avail_mib: float) -> list[dict[str
                     "powerW": None,
                     "activeProcs": None,
                 }
-            ]
+            ], user_ai
         except Exception:
             pass
 
-    return []
+    return [], user_ai
 
 
-def read_extra_disks(spec: str) -> tuple[dict[str, str], bool]:
-    """Parse PROBE_DISKS='/data=共享数据集,/scratch=NVMe暂存盘'."""
-    metrics: dict[str, str] = {}
+def read_mount_table() -> dict[str, tuple[str, str]]:
+    """Return {mountpoint: (device_source, fstype)} on Linux / macOS."""
+    mounts: dict[str, tuple[str, str]] = {}
+    proc_mounts = ROOT_FS / "proc" / "mounts"
+    if proc_mounts.is_file():
+        try:
+            for ln in proc_mounts.read_text(encoding="utf-8", errors="replace").splitlines():
+                parts = ln.split()
+                if len(parts) >= 3:
+                    mounts[parts[1]] = (parts[0], parts[2].lower())
+        except Exception:
+            pass
+    return mounts
+
+
+def resolve_shared_key_for_path(target: Path, mount_table: dict[str, tuple[str, str]]) -> str | None:
+    if not mount_table:
+        return None
+    resolved = str(target.resolve())
+    best_mp = ""
+    best_entry: tuple[str, str] | None = None
+    for mp, entry in mount_table.items():
+        if resolved == mp or (mp != os.sep and resolved.startswith(mp + os.sep)):
+            if len(mp) > len(best_mp):
+                best_mp = mp
+                best_entry = entry
+    if best_entry and best_entry[1] in NETWORK_FSTYPES:
+        return f"{best_entry[1]}:{best_entry[0]}"
+    return None
+
+
+def collect_storage_volumes(
+    hostname: str,
+    disks_spec: str,
+    mount_table: dict[str, tuple[str, str]],
+) -> tuple[list[dict[str, Any]], dict[str, str], bool]:
+    """Return (storageVolumes, extra_metrics_dict, any_degraded)."""
+    volumes: list[dict[str, Any]] = []
+    extra_metrics: dict[str, str] = {}
     any_degraded = False
-    if not spec:
-        return metrics, any_degraded
-    for raw_item in spec.split(","):
-        item = raw_item.strip()
-        if not item:
-            continue
-        if "=" in item:
-            path_part, label_part = item.split("=", 1)
-            mount_path = path_part.strip()
-            label = label_part.strip() or mount_path
-        else:
-            mount_path = item
-            label = mount_path
-        p = Path(mount_path).expanduser()
+    seen_devs: set[int] = set()
+    seen_shared: set[str] = set()
+
+    candidates: list[tuple[str, str, bool]] = [(os.sep, "系统根盘", True)]
+    if disks_spec:
+        for raw_item in disks_spec.split(","):
+            item = raw_item.strip()
+            if not item:
+                continue
+            if "=" in item:
+                p_str, lbl = item.split("=", 1)
+                candidates.append((p_str.strip(), lbl.strip() or p_str.strip(), True))
+            else:
+                candidates.append((item, item, True))
+    else:
+        # Auto-discover distinct large data/home volumes on Linux servers
+        for mp, (src, fstype) in sorted(mount_table.items()):
+            if mp == os.sep or mp.startswith(("/boot", "/snap", "/run", "/sys", "/proc", "/dev", "/var/lib/docker")):
+                continue
+            if fstype in NETWORK_FSTYPES or fstype in LOCAL_DATA_FSTYPES:
+                candidates.append((mp, Path(mp).name or mp, False))
+
+    for mount_str, label, explicit in candidates:
+        p = Path(mount_str).expanduser()
         if not p.exists():
-            metrics[f"存储 · {label}"] = f"未挂载 ({mount_path})"
-            any_degraded = True
+            if explicit and mount_str != os.sep:
+                extra_metrics[f"存储 · {label}"] = f"未挂载 ({mount_str})"
+                any_degraded = True
             continue
         try:
+            st = p.stat()
+            shared_key = resolve_shared_key_for_path(p, mount_table)
+            if not explicit:
+                if shared_key and shared_key in seen_shared:
+                    continue
+                if not shared_key and st.st_dev in seen_devs:
+                    continue
             du = shutil.disk_usage(p)
             if du.total <= 0:
                 continue
-            used_gib = round(du.used / (1024.0 ** 3), 1)
             total_gib = round(du.total / (1024.0 ** 3), 1)
+            if not explicit and total_gib < 20.0:
+                continue
+            seen_devs.add(st.st_dev)
+            if shared_key:
+                seen_shared.add(shared_key)
+
+            used_gib = round(du.used / (1024.0 ** 3), 1)
             pct = round((du.used / du.total) * 100.0, 1)
             if pct >= 92.0:
                 any_degraded = True
-            metrics[f"存储 · {label}"] = f"{used_gib} / {total_gib} GiB ({pct}%)"
+            vol_entry: dict[str, Any] = {
+                "id": f"vol-{slugify(hostname)}-{slugify(label)}"[:48],
+                "mount": mount_str,
+                "label": label,
+                "usedGib": used_gib,
+                "totalGib": total_gib,
+                "usedPct": pct,
+                "hostName": hostname,
+            }
+            if shared_key:
+                vol_entry["sharedKey"] = shared_key
+            volumes.append(vol_entry)
+            if mount_str != os.sep:
+                extra_metrics[f"存储 · {label}"] = f"{used_gib} / {total_gib} GiB ({pct}%)"
         except OSError:
-            metrics[f"存储 · {label}"] = "读取失败"
-            any_degraded = True
-    return metrics, any_degraded
+            if explicit and mount_str != os.sep:
+                extra_metrics[f"存储 · {label}"] = "读取失败"
+                any_degraded = True
+
+    return volumes, extra_metrics, any_degraded
+
+
+def collect_user_storage_cached(
+    human_users: set[str],
+    homes_by_user: dict[str, Path],
+    mount_table: dict[str, tuple[str, str]],
+) -> dict[str, list[dict[str, Any]]]:
+    """Scan per-user storage directories with a 30-min local file cache so IO stays near zero."""
+    if env_str("PROBE_DISABLE_USER_STORAGE") in ("1", "true", "yes"):
+        return {}
+    sys_name = platform.system().lower()
+    user_dirs_spec = env_str("PROBE_USER_STORAGE_DIRS")
+    # On personal single-user macOS without PROBE_USER_STORAGE_DIRS, skip slow ~/Library du scan by default
+    if sys_name == "darwin" and not user_dirs_spec:
+        return {}
+
+    try:
+        ttl_sec = max(60, int(env_str("PROBE_STORAGE_SCAN_TTL_SEC", "1800")))
+    except ValueError:
+        ttl_sec = 1800
+
+    cache_path = Path(tempfile.gettempdir()) / f"opl-probe-user-storage-{os.getuid() if hasattr(os, 'getuid') else 0}.json"
+    now_ts = time.time()
+    if cache_path.is_file():
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            if (
+                isinstance(cached, dict)
+                and cached.get("spec") == user_dirs_spec
+                and isinstance(cached.get("ts"), (int, float))
+                and now_ts - float(cached["ts"]) < ttl_sec
+                and isinstance(cached.get("users"), dict)
+            ):
+                return cached["users"]
+        except Exception:
+            pass
+
+    roots_to_scan: list[tuple[Path, str]] = []
+    if user_dirs_spec:
+        for raw_item in user_dirs_spec.split(","):
+            item = raw_item.strip()
+            if not item:
+                continue
+            if "=" in item:
+                p_s, lbl = item.split("=", 1)
+                roots_to_scan.append((Path(p_s.strip()).expanduser(), lbl.strip() or p_s.strip()))
+            else:
+                p_obj = Path(item).expanduser()
+                roots_to_scan.append((p_obj, p_obj.name or item))
+    else:
+        # Auto-detect common parent dir of human home directories on Linux servers
+        parent_counts: dict[Path, int] = {}
+        for u, hp in homes_by_user.items():
+            if u in human_users and hp.parent.is_dir() and str(hp.parent) != os.sep:
+                parent_counts[hp.parent] = parent_counts.get(hp.parent, 0) + 1
+        for parent_dir in sorted(parent_counts, key=lambda k: parent_counts[k], reverse=True)[:2]:
+            roots_to_scan.append((parent_dir, "主目录"))
+
+    per_user: dict[str, list[dict[str, Any]]] = {}
+    du_bin = shutil.which("du")
+    if not du_bin:
+        return per_user
+
+    for root_dir, root_label in roots_to_scan:
+        if not root_dir.is_dir():
+            continue
+        shared_key = resolve_shared_key_for_path(root_dir, mount_table)
+        subdirs: list[Path] = []
+        try:
+            for child in root_dir.iterdir():
+                if child.name.startswith(".") or not child.is_dir():
+                    continue
+                if not user_dirs_spec and human_users and child.name not in human_users:
+                    continue
+                subdirs.append(child)
+        except OSError:
+            continue
+        if not subdirs:
+            continue
+
+        try:
+            proc = subprocess.run(
+                [du_bin, "-sk", *[str(d) for d in subdirs[:64]]],
+                capture_output=True,
+                text=True,
+                timeout=12.0,
+                check=False,
+            )
+            for ln in (proc.stdout or "").splitlines():
+                parts = ln.strip().split(None, 1)
+                if len(parts) != 2 or not parts[0].isdigit():
+                    continue
+                kib = int(parts[0])
+                gib = round(kib / (1024.0 * 1024.0), 2)
+                if gib < 0.05:
+                    continue
+                uname = Path(parts[1].strip()).name
+                item_rec: dict[str, Any] = {
+                    "label": root_label,
+                    "usedGib": gib,
+                }
+                if shared_key:
+                    item_rec["sharedKey"] = f"{shared_key}:{uname}:{root_label}"
+                per_user.setdefault(uname, []).append(item_rec)
+        except Exception:
+            continue
+
+    try:
+        cache_path.write_text(
+            json.dumps({"ts": now_ts, "spec": user_dirs_spec, "users": per_user}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+    return per_user
+
+
+def build_user_resources_list(
+    hostname: str,
+    user_proc_stats: dict[str, dict[str, Any]],
+    user_ai_stats: dict[str, dict[str, Any]],
+    user_storage_map: dict[str, list[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    all_users = set(user_proc_stats.keys()) | set(user_ai_stats.keys()) | set(user_storage_map.keys())
+    rows: list[dict[str, Any]] = []
+    for uname in all_users:
+        p = user_proc_stats.get(uname, {})
+        a = user_ai_stats.get(uname, {})
+        s_items = user_storage_map.get(uname, [])
+
+        cpu_pct = round(float(p.get("cpuPct", 0.0)), 1)
+        cpu_cores = round(cpu_pct / 100.0, 2)
+        mem_gib = round(float(p.get("rssKib", 0)) / (1024.0 * 1024.0), 2)
+        ai_cards = len(a.get("cards", set()))
+        ai_vram_gib = round(float(a.get("vramMib", 0.0)) / 1024.0, 2)
+        proc_cnt = max(int(p.get("procCount", 0)), int(a.get("procs", 0)))
+        storage_gib = round(sum(float(x["usedGib"]) for x in s_items), 2) if s_items else None
+
+        # Filter idle accounts that have zero AI, near-zero CPU/RAM, and zero measured storage
+        if ai_cards == 0 and ai_vram_gib == 0 and cpu_cores < 0.05 and mem_gib < 0.2 and not storage_gib:
+            continue
+
+        display_user = "root (容器/系统)" if uname == "root" else uname
+        entry: dict[str, Any] = {
+            "user": display_user,
+            "cpuCoresUsed": cpu_cores,
+            "cpuPct": cpu_pct,
+            "memUsedGib": mem_gib,
+            "aiCardCount": ai_cards,
+            "aiVramUsedGib": ai_vram_gib,
+            "storageUsedGib": storage_gib,
+            "procCount": proc_cnt,
+            "activeHosts": [hostname],
+        }
+        if s_items:
+            entry["storageBreakdown"] = s_items
+        top_cmd = str(p.get("topCommand") or "")
+        if top_cmd:
+            entry["topCommand"] = top_cmd
+        rows.append(entry)
+
+    rows.sort(
+        key=lambda r: (
+            r["aiVramUsedGib"],
+            r["aiCardCount"],
+            r["cpuCoresUsed"],
+            r["storageUsedGib"] or 0.0,
+            r["memUsedGib"],
+        ),
+        reverse=True,
+    )
+    return rows[:50]
+
+
+def read_host_vitals() -> dict[str, Any]:
+    try:
+        load1, load5, load15 = os.getloadavg()
+    except OSError:
+        load1 = load5 = load15 = 0.0
+
+    cpu_count = max(1, os.cpu_count() or 1)
+    cpu_pct = round(min(100.0, (load1 / cpu_count) * 100.0), 1)
+    mem_total_mib = 0.0
+    mem_avail_mib = 0.0
+    temp_c: float | None = None
+    uptime_sec: int | None = None
+
+    sys_name = platform.system().lower()
+    if sys_name == "linux":
+        try:
+            meminfo = (ROOT_FS / "proc" / "meminfo").read_text(encoding="utf-8")
+            mt = re.search(r"^MemTotal:\s+(\d+)\s+kB", meminfo, re.M)
+            ma = re.search(r"^MemAvailable:\s+(\d+)\s+kB", meminfo, re.M)
+            if mt:
+                mem_total_mib = round(int(mt.group(1)) / 1024.0, 1)
+            if ma:
+                mem_avail_mib = round(int(ma.group(1)) / 1024.0, 1)
+        except Exception:
+            pass
+        try:
+            up_raw = (ROOT_FS / "proc" / "uptime").read_text(encoding="utf-8").split()[0]
+            uptime_sec = int(float(up_raw))
+        except Exception:
+            pass
+        thermal_root = ROOT_FS / "sys" / "class" / "thermal"
+        if thermal_root.is_dir():
+            for z in sorted(thermal_root.glob("thermal_zone*/temp")):
+                try:
+                    val = int(z.read_text(encoding="utf-8").strip())
+                    if 15_000 <= val <= 115_000:
+                        temp_c = round(val / 1000.0, 1)
+                        break
+                except Exception:
+                    continue
+    elif sys_name == "darwin":
+        try:
+            hw_mem = subprocess.check_output(
+                ["sysctl", "-n", "hw.memsize"], text=True, timeout=2
+            ).strip()
+            mem_total_mib = round(int(hw_mem) / (1024.0 * 1024.0), 1)
+            vm_out = subprocess.check_output(["vm_stat"], text=True, timeout=2)
+            ps_m = re.search(r"page size of (\d+) bytes", vm_out)
+            page_size = int(ps_m.group(1)) if ps_m else 16384
+            free_pages = 0
+            for key in ("Pages free", "Pages inactive", "Pages speculative"):
+                m = re.search(rf"{key}:\s+(\d+)\.", vm_out)
+                if m:
+                    free_pages += int(m.group(1))
+            mem_avail_mib = round(min(mem_total_mib, (free_pages * page_size) / (1024.0 * 1024.0)), 1)
+        except Exception:
+            pass
+        try:
+            bt = subprocess.check_output(
+                ["sysctl", "-n", "kern.boottime"], text=True, timeout=2
+            )
+            m = re.search(r"sec\s*=\s*(\d+)", bt)
+            if m:
+                uptime_sec = max(0, int(time.time()) - int(m.group(1)))
+        except Exception:
+            pass
+
+    try:
+        du = shutil.disk_usage(os.sep)
+        disk_used_pct = round((du.used / du.total) * 100.0, 1) if du.total > 0 else 0.0
+    except OSError:
+        disk_used_pct = 0.0
+
+    human_users, homes_by_user = build_human_users_map()
+    pid_to_user, user_proc_stats = collect_process_table(human_users)
+    gpus, user_ai_stats = read_ai_accelerators(mem_total_mib, mem_avail_mib, pid_to_user)
+
+    if temp_c is None and gpus:
+        gpu_temps = [float(g["tempC"]) for g in gpus if isinstance(g.get("tempC"), (int, float))]
+        if gpu_temps:
+            temp_c = round(max(gpu_temps), 1)
+
+    return {
+        "cpuCount": cpu_count,
+        "load1": round(load1, 2),
+        "load5": round(load5, 2),
+        "load15": round(load15, 2),
+        "cpuPct": cpu_pct,
+        "memTotalMib": mem_total_mib,
+        "memAvailMib": mem_avail_mib,
+        "diskUsedPct": disk_used_pct,
+        "tempC": temp_c,
+        "uptimeSec": uptime_sec,
+        "gpus": gpus,
+        "humanUsers": human_users,
+        "homesByUser": homes_by_user,
+        "userProcStats": user_proc_stats,
+        "userAiStats": user_ai_stats,
+    }
 
 
 def summarize_gpus_headline(gpus: list[dict[str, Any]]) -> tuple[str, dict[str, str]]:
@@ -386,10 +975,10 @@ def summarize_gpus_headline(gpus: list[dict[str, Any]]) -> tuple[str, dict[str, 
     idle_cards = 0
     total_vram_used = 0.0
     total_vram_cap = 0.0
-    first_name = str(gpus[0].get("name") or "GPU")
+    first_name = str(gpus[0].get("name") or "AI 卡")
     same_model = all(str(g.get("name")) == first_name for g in gpus)
     model_summary = f"{len(gpus)}× {first_name}" if (len(gpus) > 1 and same_model) else (
-        first_name if len(gpus) == 1 else f"{len(gpus)}× GPU"
+        first_name if len(gpus) == 1 else f"{len(gpus)}× AI 加速卡"
     )
 
     for g in gpus:
@@ -409,9 +998,10 @@ def summarize_gpus_headline(gpus: list[dict[str, Any]]) -> tuple[str, dict[str, 
             bits.append(f"显存 {vu / 1024.0:.1f}/{vt / 1024.0:.1f} GiB")
         if isinstance(g.get("tempC"), (int, float)):
             bits.append(f"{float(g['tempC']):.0f}°C")
-        if isinstance(g.get("activeProcs"), int) and g["activeProcs"] > 0:
-            bits.append(f"{g['activeProcs']} 进程")
-        metrics[f"GPU #{g.get('index', 0)}"] = " · ".join(bits)
+        owners = g.get("owners")
+        if isinstance(owners, list) and owners:
+            bits.append("占用: " + ", ".join(str(o) for o in owners))
+        metrics[f"AI 卡 #{g.get('index', 0)}"] = " · ".join(bits)
 
     vram_str = (
         f"显存 {total_vram_used / 1024.0:.1f}/{total_vram_cap / 1024.0:.1f} GiB"
@@ -422,112 +1012,14 @@ def summarize_gpus_headline(gpus: list[dict[str, Any]]) -> tuple[str, dict[str, 
     return headline, metrics
 
 
-def read_host_vitals() -> dict[str, Any]:
-    try:
-        load1, load5, load15 = os.getloadavg()
-    except OSError:
-        load1 = load5 = load15 = 0.0
-
-    cpu_count = max(1, os.cpu_count() or 1)
-    cpu_pct = round(min(100.0, (load1 / cpu_count) * 100.0), 1)
-    mem_total_mib = 0.0
-    mem_avail_mib = 0.0
-    temp_c: float | None = None
-    uptime_sec: int | None = None
-
-    sys_name = platform.system().lower()
-    if sys_name == "linux":
-        try:
-            meminfo = Path("/proc/meminfo").read_text(encoding="utf-8")
-            mt = re.search(r"^MemTotal:\s+(\d+)\s+kB", meminfo, re.M)
-            ma = re.search(r"^MemAvailable:\s+(\d+)\s+kB", meminfo, re.M)
-            if mt:
-                mem_total_mib = round(int(mt.group(1)) / 1024.0, 1)
-            if ma:
-                mem_avail_mib = round(int(ma.group(1)) / 1024.0, 1)
-        except Exception:
-            pass
-        try:
-            up_raw = Path("/proc/uptime").read_text(encoding="utf-8").split()[0]
-            uptime_sec = int(float(up_raw))
-        except Exception:
-            pass
-        for z in sorted(Path("/sys/class/thermal").glob("thermal_zone*/temp")):
-            try:
-                val = int(z.read_text(encoding="utf-8").strip())
-                if 15_000 <= val <= 115_000:
-                    temp_c = round(val / 1000.0, 1)
-                    break
-            except Exception:
-                continue
-    elif sys_name == "darwin":
-        try:
-            hw_mem = subprocess.check_output(
-                ["/usr/sbin/sysctl", "-n", "hw.memsize"], text=True, timeout=2
-            ).strip()
-            mem_total_mib = round(int(hw_mem) / (1024.0 * 1024.0), 1)
-            vm_out = subprocess.check_output(["/usr/bin/vm_stat"], text=True, timeout=2)
-            ps_m = re.search(r"page size of (\d+) bytes", vm_out)
-            page_size = int(ps_m.group(1)) if ps_m else 16384
-            free_pages = 0
-            for key in ("Pages free", "Pages inactive", "Pages speculative"):
-                m = re.search(rf"{key}:\s+(\d+)\.", vm_out)
-                if m:
-                    free_pages += int(m.group(1))
-            mem_avail_mib = round(min(mem_total_mib, (free_pages * page_size) / (1024.0 * 1024.0)), 1)
-        except Exception:
-            pass
-        try:
-            bt = subprocess.check_output(
-                ["/usr/sbin/sysctl", "-n", "kern.boottime"], text=True, timeout=2
-            )
-            m = re.search(r"sec\s*=\s*(\d+)", bt)
-            if m:
-                uptime_sec = max(0, int(time.time()) - int(m.group(1)))
-        except Exception:
-            pass
-
-    try:
-        du = shutil.disk_usage("/")
-        disk_used_pct = round((du.used / du.total) * 100.0, 1) if du.total > 0 else 0.0
-    except OSError:
-        disk_used_pct = 0.0
-
-    gpus = read_gpu_vitals(mem_total_mib, mem_avail_mib)
-    if temp_c is None and gpus:
-        gpu_temps = [float(g["tempC"]) for g in gpus if isinstance(g.get("tempC"), (int, float))]
-        if gpu_temps:
-            temp_c = round(max(gpu_temps), 1)
-
-    return {
-        "cpuCount": cpu_count,
-        "load1": round(load1, 2),
-        "load5": round(load5, 2),
-        "load15": round(load15, 2),
-        "cpuPct": cpu_pct,
-        "memTotalMib": mem_total_mib,
-        "memAvailMib": mem_avail_mib,
-        "diskUsedPct": disk_used_pct,
-        "tempC": temp_c,
-        "uptimeSec": uptime_sec,
-        "gpus": gpus,
-    }
-
-
 VALID_CATEGORIES = {"gateway", "router", "pve", "nas", "service", "power", "compute"}
 
 
-def slugify(text: str) -> str:
-    s = re.sub(r"[^a-zA-Z0-9_-]+", "-", text.strip().lower()).strip("-")
-    return s or f"node-{abs(hash(text)) % 10000}"
-
-
 def parse_custom_nodes(spec: str) -> list[dict[str, Any]]:
-    """Parse PROBE_NODES='Lab 4090=10.0.0.12:22@compute,NAS=10.0.0.10:5000@nas,App=https://app.local/health'."""
     nodes: list[dict[str, Any]] = []
     if not spec:
         return nodes
-    for idx, raw_item in enumerate(spec.split(",")):
+    for raw_item in spec.split(","):
         item = raw_item.strip()
         if not item:
             continue
@@ -598,7 +1090,6 @@ def parse_custom_nodes(spec: str) -> list[dict[str, Any]]:
 
 
 def parse_backup_dirs(spec: str) -> list[dict[str, Any]]:
-    """Parse PROBE_BACKUPS='Daily Archive=/mnt/backup:26,Mac Backup=/Volumes/Backup:48'."""
     results: list[dict[str, Any]] = []
     if not spec:
         return results
@@ -691,7 +1182,7 @@ def parse_backup_dirs(spec: str) -> list[dict[str, Any]]:
 def fetch_unifi_sites(api_key: str) -> list[dict[str, Any]]:
     if not api_key:
         return []
-    headers = {"X-API-KEY": api_key, "Accept": "application/json", "User-Agent": "opl-private-probe/1.1"}
+    headers = {"X-API-KEY": api_key, "Accept": "application/json", "User-Agent": "opl-private-probe/1.2"}
     try:
         req_h = urllib.request.Request("https://api.ui.com/v1/hosts", headers=headers)
         with urllib.request.urlopen(req_h, timeout=8) as r:
@@ -758,8 +1249,25 @@ def build_payload() -> dict[str, Any]:
     role_label = env_str("HOST_ROLE_LABEL") or "算力与采集节点"
     site_name = env_str("SPACE_SITE_NAME") or f"{hostname} 监控空间"
     lan_ip = detect_primary_lan_ip()
+
+    mount_table = read_mount_table()
     vitals = read_host_vitals()
-    extra_disk_metrics, extra_disk_degraded = read_extra_disks(env_str("PROBE_DISKS"))
+    storage_volumes, extra_disk_metrics, extra_disk_degraded = collect_storage_volumes(
+        hostname,
+        env_str("PROBE_DISKS"),
+        mount_table,
+    )
+    user_storage_map = collect_user_storage_cached(
+        vitals["humanUsers"],
+        vitals["homesByUser"],
+        mount_table,
+    )
+    user_resources = build_user_resources_list(
+        hostname,
+        vitals["userProcStats"],
+        vitals["userAiStats"],
+        user_storage_map,
+    )
     gpu_headline, gpu_metrics = summarize_gpus_headline(vitals["gpus"])
 
     wan_rtt = tcp_rtt_ms("1.1.1.1", 443, timeout=1.5) or tcp_rtt_ms("223.5.5.5", 443, timeout=1.5)
@@ -861,6 +1369,7 @@ def build_payload() -> dict[str, Any]:
         "isCollector": True,
         "ok": True,
         "state": "degraded" if host_degraded else "operational",
+        "cpuCoresTotal": vitals["cpuCount"],
         "load1": vitals["load1"],
         "load5": vitals["load5"],
         "load15": vitals["load15"],
@@ -873,6 +1382,8 @@ def build_payload() -> dict[str, Any]:
     }
     if vitals["gpus"]:
         host_vitals_entry["gpus"] = vitals["gpus"]
+    if storage_volumes:
+        host_vitals_entry["storageVolumes"] = storage_volumes
 
     payload: dict[str, Any] = {
         "collectorHost": hostname,
@@ -889,6 +1400,8 @@ def build_payload() -> dict[str, Any]:
         "sites": sites,
         "backups": backups,
         "pveHosts": [host_vitals_entry],
+        "storageVolumes": storage_volumes,
+        "userResources": user_resources,
         "collector": {
             "load1": vitals["load1"],
             "load5": vitals["load5"],
@@ -921,10 +1434,9 @@ def resolve_install_paths() -> tuple[Path, Path]:
             home / ".local" / "bin" / "opl-private-probe.py",
             home / ".config" / "opl" / "private-probe.env",
         )
-    root_fs = Path(os.sep)
     return (
-        root_fs / "usr" / "local" / "bin" / "opl-private-probe.py",
-        root_fs / "etc" / "opl-private-probe.env",
+        ROOT_FS / "usr" / "local" / "bin" / "opl-private-probe.py",
+        ROOT_FS / "etc" / "opl-private-probe.env",
     )
 
 
@@ -938,7 +1450,7 @@ def handle_uninstall() -> int:
         subprocess.run(["launchctl", "bootout", f"gui/{uid}/org.opl.status-private-probe"], stderr=subprocess.DEVNULL)
         plist_path.unlink(missing_ok=True)
     elif is_root and shutil.which("systemctl"):
-        sysd_dir = Path(os.sep) / "etc" / "systemd" / "system"
+        sysd_dir = ROOT_FS / "etc" / "systemd" / "system"
         subprocess.run(["systemctl", "disable", "--now", "opl-private-probe.timer"], stderr=subprocess.DEVNULL)
         (sysd_dir / "opl-private-probe.timer").unlink(missing_ok=True)
         (sysd_dir / "opl-private-probe.service").unlink(missing_ok=True)
@@ -978,12 +1490,13 @@ def handle_install() -> int:
     display_arg = parse_cli_flag("--display-name")
     role_arg = parse_cli_flag("--role")
     disks_arg = parse_cli_flag("--disks")
+    user_dirs_arg = parse_cli_flag("--user-dirs")
     nodes_arg = parse_cli_flag("--nodes")
     backups_arg = parse_cli_flag("--backups")
     if not url_arg or not token_arg:
         sys.stderr.write(
-            "Usage: python3 private-probe.py --install --url <ORIGIN> --token <opls_token> "
-            "[--site '课题组计算资源池'] [--display-name 'GPU-01 (2x4090)'] [--role '深度学习训练节点'] [--disks '/data=共享数据盘']\n"
+            "Usage: python3 private-probe.py --install --url <ORIGIN> --token <SPACE_TOKEN> "
+            "[--site '课题组计算资源池'] [--display-name 'GPU-01'] [--role '训练节点'] [--disks '<PATH>=数据盘'] [--user-dirs '<PATH>=数据目录']\n"
         )
         return 2
 
@@ -1009,6 +1522,7 @@ def handle_install() -> int:
     final_display = display_arg or existing.get("HOST_DISPLAY_NAME", "")
     final_role = role_arg or existing.get("HOST_ROLE_LABEL", "")
     final_disks = disks_arg or existing.get("PROBE_DISKS", "")
+    final_user_dirs = user_dirs_arg or existing.get("PROBE_USER_STORAGE_DIRS", "")
     final_nodes = nodes_arg or existing.get("PROBE_NODES", "")
     final_backups = backups_arg or existing.get("PROBE_BACKUPS", "")
     final_unifi = existing.get("UNIFI_API_KEY", "")
@@ -1020,21 +1534,23 @@ def handle_install() -> int:
             f'STATUS_TENANT_TOKEN="{token_arg}"',
             f'SPACE_SITE_NAME="{final_site}"',
             "",
-            "# 可选：自定义本机在大屏上显示的名称与角色（多台算力机联合上报至同一共享大屏时尤为直观）",
+            "# 可选：自定义本机在大屏上显示的名称与角色",
             f'HOST_DISPLAY_NAME="{final_display}"',
             f'HOST_ROLE_LABEL="{final_role}"',
             "",
-            "# 可选：额外挂载的数据盘或高速暂存盘容量监控（逗号分隔：挂载路径=显示名）",
+            "# 可选：挂载的数据盘或共享存储卷容量监控（逗号分隔：挂载路径=显示名，Linux 下留空也会自动发现大容量挂载盘）",
             f'PROBE_DISKS="{final_disks}"',
             "",
-            "# 可选：局域网其他设备或 HTTP 推理服务（逗号分隔：名称=IP[:端口][@类别] 或 名称=https://地址）",
-            "# 类别支持：compute / nas / router / gateway / power / service",
+            "# 可选：按用户统计存储空间占用的父目录（逗号分隔：父目录路径=卷名；Linux 下留空默认按用户主目录统计，每 30 分钟低开销扫描一次）",
+            f'PROBE_USER_STORAGE_DIRS="{final_user_dirs}"',
+            "",
+            "# 可选：局域网其他设备或 HTTP 推理服务（逗号分隔：名称=IP[:端口][@类别]）",
             f'PROBE_NODES="{final_nodes}"',
             "",
             "# 可选：备份目录新鲜度检查（逗号分隔：备份名称=目录路径:最大小时数）",
             f'PROBE_BACKUPS="{final_backups}"',
             "",
-            "# 可选：填入 UniFi Site Manager API Key 自动同步名下全部站点与网络设备",
+            "# 可选：UniFi Site Manager API Key",
             f'UNIFI_API_KEY="{final_unifi}"',
             "",
         ]
@@ -1049,7 +1565,7 @@ def handle_install() -> int:
     if sys_name == "darwin":
         plist_path = Path.home() / "Library" / "LaunchAgents" / "org.opl.status-private-probe.plist"
         plist_path.parent.mkdir(parents=True, exist_ok=True)
-        log_file = Path(os.sep) / "tmp" / "opl-private-probe.log"
+        log_file = Path(tempfile.gettempdir()) / "opl-private-probe.log"
         plist_xml = "\n".join(
             [
                 '<?xml version="1.0" encoding="UTF-8"?>',
@@ -1076,7 +1592,7 @@ def handle_install() -> int:
         subprocess.run(["launchctl", "bootstrap", f"gui/{uid}", str(plist_path)], check=False)
         sched_msg = f"macOS LaunchAgent (every 5m): {plist_path}"
     elif is_root and shutil.which("systemctl"):
-        sysd_dir = Path(os.sep) / "etc" / "systemd" / "system"
+        sysd_dir = ROOT_FS / "etc" / "systemd" / "system"
         (sysd_dir / "opl-private-probe.service").write_text(
             f"[Unit]\nDescription=OPL Status Private Space Probe\nAfter=network-online.target\n\n[Service]\nType=oneshot\nEnvironment=PROBE_ENV_FILE={env_path}\nExecStart={py_bin} {bin_path}\n",
             encoding="utf-8",
@@ -1125,11 +1641,12 @@ def main() -> int:
 
 
 def run_default_push() -> int:
-    for candidate in (
+    candidates = [
         env_str("PROBE_ENV_FILE"),
-        "~/.config/opl/private-probe.env",
-        "/etc/opl-private-probe.env",
-    ):
+        str(Path.home() / ".config" / "opl" / "private-probe.env"),
+        str(ROOT_FS / "etc" / "opl-private-probe.env"),
+    ]
+    for candidate in candidates:
         if candidate:
             load_env_file(candidate)
 
@@ -1143,7 +1660,7 @@ def run_default_push() -> int:
     token = env_str("STATUS_TENANT_TOKEN")
     if not base_url or not token:
         sys.stderr.write(
-            "Missing STATUS_INGEST_URL or STATUS_TENANT_TOKEN. Configure ~/.config/opl/private-probe.env or pass --dry-run.\n"
+            "Missing STATUS_INGEST_URL or STATUS_TENANT_TOKEN. Configure private-probe.env or pass --dry-run.\n"
         )
         return 2
 
@@ -1160,7 +1677,7 @@ def run_default_push() -> int:
         headers={
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json; charset=utf-8",
-            "User-Agent": "opl-status-private-probe/1.1",
+            "User-Agent": "opl-status-private-probe/1.2",
         },
     )
     try:

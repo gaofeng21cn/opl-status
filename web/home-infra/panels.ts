@@ -3,6 +3,7 @@ import type {
   HomeInfraPveHostVitals,
   HomeInfraSiteDevice,
   HomeInfraStoredSnapshot,
+  HomeInfraUserResourceUsage,
   HomeInfraView,
   PrivateTopologyOverride,
 } from "../../src/types.ts";
@@ -30,6 +31,7 @@ import type {
   InventoryRow,
   TopoGraph,
   TopoNode,
+  UserResourceSortBy,
 } from "./types.ts";
 
 export function renderInspectorPanel(
@@ -100,9 +102,12 @@ export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageS
           .join("")
       : `<div class="mini-item"><span style="color:var(--text-muted)">当前尚未签发上报令牌，点击下方按钮生成直属本空间的 <code>opls_</code> Bearer Token。</span></div>`;
 
+  const isDemoPreview = Boolean(hi.snapshot?.sites?.[0]?.name?.includes("示例预览"));
   const demoBtnHtml = !hi.snapshot
-    ? `<button type="button" id="load-demo-snapshot-btn" class="btn btn-sm" title="免配置在当前加密空间生成一份示例拓扑预览效果">${shared ? "一键预览算力集群示例" : "一键预览示例拓扑"}</button>`
-    : "";
+    ? `<button type="button" id="load-demo-snapshot-btn" class="btn btn-sm" title="免配置在当前加密空间生成一份示例预览效果">${shared ? "一键预览算力集群示例" : "一键预览示例拓扑"}</button>`
+    : isDemoPreview && shared
+      ? `<button type="button" id="clear-demo-snapshot-btn" class="btn btn-sm" title="清空当前示例预览并恢复为空白待接入状态">清除示例恢复空白</button>`
+      : "";
 
   const sharedGovernanceHtml = shared
     ? `
@@ -715,6 +720,177 @@ function resolvePveHostCanonical(
   return { name: host.displayName, model: "" };
 }
 
+export function fmtStorageGib(gib: number): string {
+  if (!Number.isFinite(gib) || gib < 0) return "--";
+  if (gib >= 1024) return `${(gib / 1024).toFixed(2)} TiB`;
+  if (gib >= 100) return `${gib.toFixed(0)} GiB`;
+  return `${gib.toFixed(1)} GiB`;
+}
+
+export function renderUserResourcesSection(
+  snap: HomeInfraStoredSnapshot,
+  state: HomeInfraPageState,
+  opts: { isSharedCompute?: boolean } = {},
+): string {
+  const users: HomeInfraUserResourceUsage[] = Array.isArray(snap.userResources) ? snap.userResources : [];
+  if (users.length === 0) {
+    if (!opts.isSharedCompute) return "";
+    return `
+      <section class="section-card" aria-label="用户级算力与存储占用台账">
+        <div class="subpack-header" style="padding:0;border:0;background:transparent;margin-bottom:8px">
+          <div>
+            <h2 style="margin:0">用户级算力与存储占用台账</h2>
+            <p class="region-subtitle" style="margin:3px 0 0">按用户账号跨节点汇总 AI 加速卡/显存、CPU 核数/内存与各存储卷目录占用（共享 NFS 目录自动去重）</p>
+          </div>
+          <span class="badge badge-neutral">待探针上报用户明细</span>
+        </div>
+        <p class="home-empty-hint">在实验室 Linux / macOS 算力服务器部署 <code>private-probe.py</code>（v1.2+）后，系统将自动采集各用户的进程 CPU/内存、AI 卡显存 PID 归属与用户目录存储占用，并在此实时汇总排序。</p>
+      </section>
+    `;
+  }
+
+  const sortBy: UserResourceSortBy = state.userSortBy ?? "ai";
+  const sorted = [...users].sort((a, b) => {
+    if (sortBy === "cpu") {
+      return (
+        b.cpuCoresUsed - a.cpuCoresUsed ||
+        b.memUsedGib - a.memUsedGib ||
+        b.aiVramUsedGib - a.aiVramUsedGib ||
+        (b.storageUsedGib ?? 0) - (a.storageUsedGib ?? 0)
+      );
+    }
+    if (sortBy === "storage") {
+      return (
+        (b.storageUsedGib ?? -1) - (a.storageUsedGib ?? -1) ||
+        b.aiVramUsedGib - a.aiVramUsedGib ||
+        b.cpuCoresUsed - a.cpuCoresUsed
+      );
+    }
+    return (
+      b.aiVramUsedGib - a.aiVramUsedGib ||
+      b.aiCardCount - a.aiCardCount ||
+      b.cpuCoresUsed - a.cpuCoresUsed ||
+      (b.storageUsedGib ?? 0) - (a.storageUsedGib ?? 0)
+    );
+  });
+
+  const maxVram = Math.max(1, ...users.map((u) => u.aiVramUsedGib));
+  const maxCpu = Math.max(1, ...users.map((u) => u.cpuCoresUsed));
+  const maxStorage = Math.max(1, ...users.map((u) => u.storageUsedGib ?? 0));
+
+  const sortPills: Array<{ id: UserResourceSortBy; label: string }> = [
+    { id: "ai", label: "按 AI 显存" },
+    { id: "cpu", label: "按 CPU 核数" },
+    { id: "storage", label: "按存储空间" },
+  ];
+
+  const rowsHtml = sorted
+    .map((u) => {
+      const hasAi = u.aiCardCount > 0 || u.aiVramUsedGib > 0;
+      const hasCpu = u.cpuCoresUsed >= 0.05 || u.memUsedGib >= 0.2;
+      const hasStorage = typeof u.storageUsedGib === "number" && u.storageUsedGib > 0;
+      const vramBarPct = hasAi ? Math.max(4, Math.min(100, Math.round((u.aiVramUsedGib / maxVram) * 100))) : 0;
+      const cpuBarPct = hasCpu ? Math.max(4, Math.min(100, Math.round((u.cpuCoresUsed / maxCpu) * 100))) : 0;
+      const storageBarPct = hasStorage
+        ? Math.max(4, Math.min(100, Math.round(((u.storageUsedGib ?? 0) / maxStorage) * 100)))
+        : 0;
+
+      const breakdownStr =
+        u.storageBreakdown && u.storageBreakdown.length > 0
+          ? u.storageBreakdown
+              .slice(0, 3)
+              .map((item) => `${item.label} ${fmtStorageGib(item.usedGib)}`)
+              .join(" · ")
+          : "";
+
+      const hostsHtml =
+        u.activeHosts && u.activeHosts.length > 0
+          ? u.activeHosts
+              .map((h) => `<span class="badge badge-ok mono" style="margin:1px 3px 1px 0">${esc(h)}</span>`)
+              .join("")
+          : `<span class="badge badge-neutral">算力空闲 · 仅占存储</span>`;
+
+      return `
+        <tr>
+          <th scope="row">
+            <div class="inv-name-cell">
+              <span class="status-dot status-${hasAi || hasCpu ? "operational" : "unknown"}"></span>
+              <div style="min-width:0">
+                <div class="inv-name-line">
+                  <strong class="mono">${esc(u.user)}</strong>
+                  ${u.topCommand ? `<span class="inv-kind-pill inv-kind-vm mono">${esc(u.topCommand)}</span>` : ""}
+                </div>
+                <div class="resource-id-sub mono">${u.procCount > 0 ? `${u.procCount} 个活跃计算进程` : "当前无活跃计算进程"}</div>
+              </div>
+            </div>
+          </th>
+          <td data-label="AI 算力与显存" class="mono">
+            ${
+              hasAi
+                ? `<div><strong>${u.aiCardCount} 卡</strong> · ${u.aiVramUsedGib.toFixed(1)} GiB 显存</div>
+                   <div class="budget-meter" style="margin-top:4px;height:5px"><div class="budget-meter-fill" style="width:${vramBarPct}%"></div></div>`
+                : `<span style="color:var(--text-muted)">0 卡</span>`
+            }
+          </td>
+          <td data-label="CPU 与内存" class="mono">
+            ${
+              hasCpu
+                ? `<div><strong>${u.cpuCoresUsed.toFixed(1)} 核</strong> · ${u.memUsedGib.toFixed(1)} GiB 内存</div>
+                   <div class="budget-meter" style="margin-top:4px;height:5px"><div class="budget-meter-fill" style="width:${cpuBarPct}%"></div></div>`
+                : `<span style="color:var(--text-muted)">空闲</span>`
+            }
+          </td>
+          <td data-label="存储占用">
+            ${
+              hasStorage
+                ? `<div class="mono"><strong>${esc(fmtStorageGib(u.storageUsedGib!))}</strong></div>
+                   ${breakdownStr ? `<div class="resource-id-sub mono">${esc(breakdownStr)}</div>` : ""}
+                   <div class="budget-meter" style="margin-top:4px;height:5px"><div class="budget-meter-fill" style="width:${storageBarPct}%"></div></div>`
+                : `<span style="color:var(--text-muted)">待统计</span>`
+            }
+          </td>
+          <td data-label="在跑节点">${hostsHtml}</td>
+        </tr>
+      `;
+    })
+    .join("");
+
+  return `
+    <section class="section-card" aria-label="用户级算力与存储占用台账">
+      <div class="inv-header">
+        <div>
+          <h2>用户级算力与存储占用台账</h2>
+          <p class="region-subtitle">跨节点实时汇总每位用户的 AI 加速卡与显存、CPU 核数与内存、以及本地/共享存储空间占用（NFS 共享目录自动去重）</p>
+        </div>
+        <div class="inv-controls">
+          <div class="inv-filters" role="group" aria-label="用户资源排序维度">
+            ${sortPills
+              .map(
+                (p) =>
+                  `<button type="button" class="btn btn-sm ${sortBy === p.id ? "btn-toggle-active" : ""}" data-user-sort="${p.id}">${esc(p.label)}</button>`,
+              )
+              .join("")}
+          </div>
+        </div>
+      </div>
+      <div class="table-wrapper" tabindex="0">
+        <table class="billing-table home-inventory-table">
+          <thead>
+            <tr>
+              <th>用户账号与主进程</th>
+              <th>AI 算力与显存占用</th>
+              <th>CPU 核数与内存占用</th>
+              <th>存储空间占用（分卷明细）</th>
+              <th>当前在跑节点</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    </section>
+  `;
+}
+
 function renderPveHostCard(
   host: HomeInfraPveHostVitals,
   resolved: ResolvedTenantTopology,
@@ -728,6 +904,7 @@ function renderPveHostCard(
   const uptimeStr = fmtUptime(host.uptimeSec);
 
   const statBits = [
+    typeof host.cpuCoresTotal === "number" && host.cpuCoresTotal > 0 ? `${host.cpuCoresTotal} 核` : null,
     typeof host.cpuPct === "number" ? `CPU ${host.cpuPct.toFixed(1)}%` : null,
     typeof host.tempC === "number" ? `${host.tempC.toFixed(1)}°C` : null,
     hasMem ? `1m 负载 ${host.load1.toFixed(2)}` : null,
@@ -754,21 +931,42 @@ function renderPveHostCard(
             const isIdle = util < 15 && vramPct < 20;
             const isBusy = util >= 75 || vramPct >= 85;
             const stateLabel = isIdle ? "空闲" : isBusy ? "高负载" : "运行中";
+            const cardPrefix =
+              g.vendor === "ppu"
+                ? `PPU #${g.index}`
+                : g.vendor === "ascend"
+                  ? `NPU #${g.index}`
+                  : `GPU #${g.index}`;
+            const ownersTag =
+              Array.isArray(g.owners) && g.owners.length > 0
+                ? `占用: ${g.owners.join(", ")}`
+                : null;
             const rightBits = [
               typeof g.utilPct === "number" ? `算力 ${g.utilPct.toFixed(0)}%` : null,
               hasVram ? `显存 ${(g.vramUsedMib! / 1024).toFixed(1)}/${(g.vramTotalMib! / 1024).toFixed(1)} GiB` : null,
               typeof g.tempC === "number" ? `${g.tempC.toFixed(0)}°C` : null,
-              typeof g.activeProcs === "number" && g.activeProcs > 0 ? `${g.activeProcs}进程` : null,
+              ownersTag || (typeof g.activeProcs === "number" && g.activeProcs > 0 ? `${g.activeProcs}进程` : null),
               stateLabel,
             ].filter(Boolean);
             return `
               <div class="collector-meter-item">
-                <div class="collector-meter-label"><span>GPU #${g.index} · ${esc(g.name)}</span><span class="mono">${esc(rightBits.join(" · "))}</span></div>
+                <div class="collector-meter-label"><span>${esc(cardPrefix)} · ${esc(g.name)}</span><span class="mono">${esc(rightBits.join(" · "))}</span></div>
                 <div class="budget-meter"><div class="budget-meter-fill ${isBusy ? "warn" : ""}" style="width:${barPct}%"></div></div>
               </div>`;
           })
           .join("")
       : "";
+
+  const extraVolumes = (host.storageVolumes ?? []).filter((v) => v.mount !== "/" && v.label !== "系统根盘");
+  const extraVolumeMetersHtml = extraVolumes
+    .map(
+      (v) => `
+        <div class="collector-meter-item">
+          <div class="collector-meter-label"><span>存储 · ${esc(v.label)}</span><span class="mono">${esc(fmtStorageGib(v.usedGib))} / ${esc(fmtStorageGib(v.totalGib))} (${v.usedPct.toFixed(1)}%)</span></div>
+          <div class="budget-meter"><div class="budget-meter-fill ${v.usedPct >= 88 ? "warn" : ""}" style="width:${Math.min(100, v.usedPct)}%"></div></div>
+        </div>`,
+    )
+    .join("");
 
   const guestsHtml =
     host.guests && host.guests.length > 0
@@ -780,14 +978,14 @@ function renderPveHostCard(
           .join("")}</div>`
       : "";
 
-  const metersHtml = hasMem || gpuMetersHtml
+  const metersHtml = hasMem || gpuMetersHtml || extraVolumeMetersHtml
     ? `
       <div class="collector-meters">
         ${gpuMetersHtml}
         ${
           hasMem
             ? `<div class="collector-meter-item">
-                <div class="collector-meter-label"><span>内存占用</span><span class="mono">${Math.round(memUsed)} / ${Math.round(host.memTotalMib)} MiB (${memPct}%)</span></div>
+                <div class="collector-meter-label"><span>内存占用</span><span class="mono">${(memUsed / 1024).toFixed(1)} / ${(host.memTotalMib / 1024).toFixed(1)} GiB (${memPct}%)</span></div>
                 <div class="budget-meter"><div class="budget-meter-fill ${memPct >= 88 ? "warn" : ""}" style="width:${memPct}%"></div></div>
               </div>`
             : ""
@@ -800,6 +998,7 @@ function renderPveHostCard(
               </div>`
             : ""
         }
+        ${extraVolumeMetersHtml}
       </div>`
     : `<p class="home-empty-hint">已通过 HTTPS 探活在线；配置只读 API 令牌后将自动展现内存与根磁盘指标。</p>`;
 
@@ -955,7 +1154,7 @@ export function renderOpsSplitSection(
     <div class="home-ops-split">
       <section class="section-card">
         <div class="subpack-header" style="padding:0;border:0;background:transparent;margin-bottom:10px">
-          <h2 style="margin:0">虚拟化与采集宿主机健康</h2>
+          <h2 style="margin:0">${hi.sharedSpace ? "算力与存储宿主机负载" : "虚拟化与采集宿主机健康"}</h2>
           ${hostBadge}
         </div>
         ${pveHostsHtml}

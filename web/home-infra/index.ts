@@ -13,11 +13,13 @@ import {
 } from "./graph-builder.ts";
 import { combineWorstState } from "./layout.ts";
 import {
+  fmtStorageGib,
   renderBackupsSection,
   renderInspectorPanel,
   renderInventorySection,
   renderOpsSplitSection,
   renderTenantAccessPanel,
+  renderUserResourcesSection,
   visibilityModeLabelZh,
 } from "./panels.ts";
 import { renderTopologySvg } from "./svg-renderer.ts";
@@ -28,6 +30,7 @@ import type {
   InventoryDomainFilter,
   TopoGraph,
   TopoOrientation,
+  UserResourceSortBy,
 } from "./types.ts";
 
 export {
@@ -91,6 +94,19 @@ function bindCommonTenantActions(
     } finally {
       demoBtn.disabled = false;
       demoBtn.textContent = "一键预览示例拓扑";
+    }
+  });
+
+  const clearDemoBtn = root.querySelector<HTMLButtonElement>("#clear-demo-snapshot-btn");
+  clearDemoBtn?.addEventListener("click", async () => {
+    if (!callbacks.onClearDemoSnapshot) return;
+    clearDemoBtn.disabled = true;
+    clearDemoBtn.textContent = "清除中…";
+    try {
+      await callbacks.onClearDemoSnapshot();
+    } finally {
+      clearDemoBtn.disabled = false;
+      clearDemoBtn.textContent = "清除示例恢复空白";
     }
   });
 
@@ -385,48 +401,247 @@ export function renderHomeInfraPage(
     ? `延迟 ${typeof snap.wan?.latencyMs === "number" ? `${snap.wan.latencyMs.toFixed(1)}ms` : "--"} · ${snap.wan?.clients ?? "--"} 台活跃终端`
     : `活跃终端 ${snap.wan?.clients ?? "--"} 台 · ${snap.wan?.source ?? "WAN Probe"}`;
 
-  const metricRailHtml = `
-    <section class="home-metric-rail" aria-label="关键运行指标">
-      <div class="rail-cell">
-        <div class="rail-head">
-          <span>${esc(primaryHomeLabel)} WAN 出口</span>
-          <span class="badge ${typeof snap.wan?.latencyMs === "number" ? "badge-ok" : "badge-neutral"}">${esc(snap.wan?.source ?? "WAN")}</span>
-        </div>
-        <div class="rail-val tabular">${esc(wanValue)}</div>
-        <div class="rail-sub">${esc(wanSub)}</div>
-      </div>
-      <div class="rail-cell">
-        <div class="rail-head">
-          <span>自有站点与网络</span>
-          <span class="badge ${ownedOnlineSites === ownedSites.length ? "badge-ok" : "badge-warn"}">${ownedOnlineSites}/${ownedSites.length} 在线</span>
-        </div>
-        <div class="rail-val tabular">${ownedOnlineDevs} / ${ownedTotalDevs} 台设备</div>
-        <div class="rail-sub">${esc(ownedSiteNames || primaryHomeLabel)}</div>
-      </div>
-      <div class="rail-cell">
-        <div class="rail-head">
-          <span>核心算力与存储</span>
-          <span class="badge ${nodesOk === snap.localNodes.length ? "badge-ok" : "badge-bad"}">${nodesOk}/${snap.localNodes.length} 健康</span>
-        </div>
-        <div class="rail-val tabular">${nodesOk} / ${snap.localNodes.length} 节点</div>
-        <div class="rail-sub">
-          ${
-            failingNode
-              ? `<button type="button" class="btn-inline-link" data-jump-tab="home" data-jump-node="${esc(failingNode.id)}">定位异常：${esc(failingNode.name)} →</button>`
-              : `采集节点 ${esc(snap.collectorHost)} · ${fmtLocalTime(snap.collectedAt)}`
+  const isComputeClusterMode =
+    Boolean(shared) ||
+    (snap.pveHosts ?? []).some((h) => (h.gpus?.length ?? 0) > 0) ||
+    (snap.userResources?.length ?? 0) > 0;
+
+  let metricRailHtml = "";
+  if (isComputeClusterMode) {
+    const allHosts = snap.pveHosts ?? [];
+    const liveHosts = allHosts.filter((h) => h.ok);
+    const activeHostsForSum = liveHosts.length > 0 ? liveHosts : allHosts;
+
+    // 1. CPU & Memory Pool
+    let totalCpuCores = 0;
+    let usedCpuCores = 0;
+    let totalMemMib = 0;
+    let usedMemMib = 0;
+    for (const h of activeHostsForSum) {
+      const hostCores =
+        typeof h.cpuCoresTotal === "number" && h.cpuCoresTotal > 0
+          ? h.cpuCoresTotal
+          : h.load1 > 0 && typeof h.cpuPct === "number" && h.cpuPct > 2
+            ? Math.max(1, Math.round(h.load1 / (h.cpuPct / 100)))
+            : 0;
+      totalCpuCores += hostCores;
+      if (hostCores > 0 && typeof h.cpuPct === "number") {
+        usedCpuCores += (hostCores * Math.min(100, Math.max(0, h.cpuPct))) / 100;
+      } else {
+        usedCpuCores += Math.max(0, h.load1);
+      }
+      if (h.memTotalMib > 0) {
+        totalMemMib += h.memTotalMib;
+        usedMemMib += Math.max(0, h.memTotalMib - h.memAvailMib);
+      }
+    }
+    const cpuPoolPct = totalCpuCores > 0 ? Math.round((usedCpuCores / totalCpuCores) * 100) : null;
+    const memPoolPct = totalMemMib > 0 ? Math.round((usedMemMib / totalMemMib) * 100) : 0;
+    const cpuValText =
+      totalCpuCores > 0
+        ? `${usedCpuCores.toFixed(1)} / ${totalCpuCores} 核`
+        : `${nodesOk} / ${snap.localNodes.length} 节点`;
+    const cpuSubText =
+      totalMemMib > 0
+        ? `内存 ${(usedMemMib / 1024).toFixed(0)} / ${(totalMemMib / 1024).toFixed(0)} GiB (${memPoolPct}%) · 在线宿主机 ${liveHosts.length}/${allHosts.length || snap.localNodes.length} 台`
+        : `采集节点 ${snap.collectorHost} · ${fmtLocalTime(snap.collectedAt)}`;
+
+    // 2. AI Accelerator Pool
+    let discreteCardsTotal = 0;
+    let discreteCardsIdle = 0;
+    let discreteVramUsedMib = 0;
+    let discreteVramTotalMib = 0;
+    let appleUnifiedCount = 0;
+    let appleMemUsedMib = 0;
+    let appleMemTotalMib = 0;
+    for (const h of activeHostsForSum) {
+      for (const g of h.gpus ?? []) {
+        if (g.vendor === "apple") {
+          appleUnifiedCount += 1;
+          if (typeof g.vramUsedMib === "number" && typeof g.vramTotalMib === "number") {
+            appleMemUsedMib += g.vramUsedMib;
+            appleMemTotalMib += g.vramTotalMib;
           }
+          continue;
+        }
+        discreteCardsTotal += 1;
+        const util = typeof g.utilPct === "number" ? g.utilPct : 0;
+        const vpct =
+          typeof g.vramUsedMib === "number" && typeof g.vramTotalMib === "number" && g.vramTotalMib > 0
+            ? (g.vramUsedMib / g.vramTotalMib) * 100
+            : 0;
+        if (util < 15 && vpct < 20) discreteCardsIdle += 1;
+        if (typeof g.vramUsedMib === "number" && typeof g.vramTotalMib === "number") {
+          discreteVramUsedMib += g.vramUsedMib;
+          discreteVramTotalMib += g.vramTotalMib;
+        }
+      }
+    }
+    const vramPoolPct =
+      discreteVramTotalMib > 0 ? Math.round((discreteVramUsedMib / discreteVramTotalMib) * 100) : null;
+    const aiValText =
+      discreteCardsTotal > 0
+        ? `空闲 ${discreteCardsIdle} / ${discreteCardsTotal} 卡`
+        : appleUnifiedCount > 0
+          ? `统一内存 ${appleUnifiedCount} 台`
+          : "0 张加速卡";
+    const aiBadgeClass =
+      discreteCardsTotal > 0
+        ? discreteCardsIdle > 0
+          ? "badge-ok"
+          : "badge-warn"
+        : "badge-neutral";
+    const aiBadgeText =
+      vramPoolPct !== null
+        ? `显存 ${vramPoolPct}%`
+        : appleUnifiedCount > 0
+          ? "Apple GPU"
+          : "纯 CPU 节点";
+    const aiSubText =
+      discreteVramTotalMib > 0
+        ? `显存已用 ${(discreteVramUsedMib / 1024).toFixed(1)} / ${(discreteVramTotalMib / 1024).toFixed(1)} GiB${appleUnifiedCount > 0 ? ` · 另有 ${appleUnifiedCount} 台统一内存节点` : ""}`
+        : appleMemTotalMib > 0
+          ? `统一内存已用 ${(appleMemUsedMib / 1024).toFixed(1)} / ${(appleMemTotalMib / 1024).toFixed(1)} GiB`
+          : "待接入 GPU / PPU / NPU 节点或当前为纯 CPU 负载";
+
+    // 3. Storage Capacity Pool (deduplicating shared network mounts by sharedKey)
+    const rawVols =
+      Array.isArray(snap.storageVolumes) && snap.storageVolumes.length > 0
+        ? snap.storageVolumes
+        : activeHostsForSum.flatMap((h) => h.storageVolumes ?? []);
+    const dedupVols = new Map<string, { usedGib: number; totalGib: number; shared: boolean }>();
+    rawVols.forEach((v, idx) => {
+      if (!v || v.totalGib <= 0) return;
+      const key = v.sharedKey ? `shared:${v.sharedKey}` : `local:${v.hostName ?? ""}:${v.id || idx}`;
+      if (!dedupVols.has(key)) {
+        dedupVols.set(key, { usedGib: v.usedGib, totalGib: v.totalGib, shared: Boolean(v.sharedKey) });
+      }
+    });
+    let usedStorageGib = 0;
+    let totalStorageGib = 0;
+    let sharedVolCount = 0;
+    for (const v of dedupVols.values()) {
+      usedStorageGib += v.usedGib;
+      totalStorageGib += v.totalGib;
+      if (v.shared) sharedVolCount += 1;
+    }
+    const storagePoolPct =
+      totalStorageGib > 0
+        ? Math.round((usedStorageGib / totalStorageGib) * 100)
+        : activeHostsForSum.length > 0
+          ? Math.round(
+              activeHostsForSum.reduce((acc, h) => acc + h.diskUsedPct, 0) / activeHostsForSum.length,
+            )
+          : 0;
+    const storageValText =
+      totalStorageGib > 0
+        ? `${fmtStorageGib(usedStorageGib)} / ${fmtStorageGib(totalStorageGib)}`
+        : `根盘均占 ${storagePoolPct}%`;
+    const storageSubText =
+      dedupVols.size > 0
+        ? `共 ${dedupVols.size} 个存储卷${sharedVolCount > 0 ? `（含 ${sharedVolCount} 个共享网络卷已去重）` : ""}`
+        : `异机备份 ${backupsOk}/${snap.backups.length} 项正常`;
+
+    // 4. Per-User Attribution Overview
+    const users = snap.userResources ?? [];
+    const activeComputeUsers = users.filter(
+      (u) => u.aiCardCount > 0 || u.aiVramUsedGib > 0 || u.cpuCoresUsed >= 0.1,
+    );
+    const topComputeUser = [...users].sort(
+      (a, b) => b.aiVramUsedGib - a.aiVramUsedGib || b.cpuCoresUsed - a.cpuCoresUsed,
+    )[0];
+    const topStorageUser = [...users]
+      .filter((u) => (u.storageUsedGib ?? 0) > 0)
+      .sort((a, b) => (b.storageUsedGib ?? 0) - (a.storageUsedGib ?? 0))[0];
+    const userValText =
+      users.length > 0 ? `${activeComputeUsers.length} 人在跑 · ${users.length} 人在册` : "待上报用户台账";
+    const userSubBits = [
+      topComputeUser && (topComputeUser.aiVramUsedGib > 0 || topComputeUser.cpuCoresUsed >= 0.1)
+        ? `最高算力: ${topComputeUser.user}`
+        : null,
+      topStorageUser ? `最高存储: ${topStorageUser.user} (${fmtStorageGib(topStorageUser.storageUsedGib!)})` : null,
+    ].filter(Boolean);
+
+    metricRailHtml = `
+      <section class="home-metric-rail" aria-label="计算集群三大资源总池与用户占用">
+        <div class="rail-cell">
+          <div class="rail-head">
+            <span>CPU 与内存总池</span>
+            <span class="badge ${cpuPoolPct !== null && cpuPoolPct >= 88 ? "badge-warn" : "badge-ok"}">${cpuPoolPct !== null ? `CPU ${cpuPoolPct}%` : "在线"}</span>
+          </div>
+          <div class="rail-val tabular">${esc(cpuValText)}</div>
+          <div class="rail-sub">${esc(cpuSubText)}</div>
         </div>
-      </div>
-      <div class="rail-cell">
-        <div class="rail-head">
-          <span>异机冷热备份</span>
-          <span class="badge ${backupsOk === snap.backups.length ? "badge-ok" : "badge-warn"}">${backupsOk}/${snap.backups.length} 就绪</span>
+        <div class="rail-cell">
+          <div class="rail-head">
+            <span>AI 算力与显存总池</span>
+            <span class="badge ${aiBadgeClass}">${esc(aiBadgeText)}</span>
+          </div>
+          <div class="rail-val tabular">${esc(aiValText)}</div>
+          <div class="rail-sub">${esc(aiSubText)}</div>
         </div>
-        <div class="rail-val tabular">${latestBackup && typeof latestBackup.ageHours === "number" ? `${latestBackup.ageHours.toFixed(1)} 小时前` : `${backupsOk}/${snap.backups.length} 项`}</div>
-        <div class="rail-sub">${latestBackup ? esc(latestBackup.name) : "等待首轮快照"}</div>
-      </div>
-    </section>
-  `;
+        <div class="rail-cell">
+          <div class="rail-head">
+            <span>存储容量总池</span>
+            <span class="badge ${storagePoolPct >= 88 ? "badge-warn" : "badge-ok"}">已用 ${storagePoolPct}%</span>
+          </div>
+          <div class="rail-val tabular">${esc(storageValText)}</div>
+          <div class="rail-sub">${esc(storageSubText)}</div>
+        </div>
+        <div class="rail-cell">
+          <div class="rail-head">
+            <span>用户算力与存储占用</span>
+            <span class="badge ${users.length > 0 ? "badge-ok" : "badge-neutral"}">${users.length > 0 ? "用户级归因" : "待采集"}</span>
+          </div>
+          <div class="rail-val tabular">${esc(userValText)}</div>
+          <div class="rail-sub">${esc(userSubBits.join(" · ") || "按账号汇总 GPU / CPU / 存储目录")}</div>
+        </div>
+      </section>
+    `;
+  } else {
+    metricRailHtml = `
+      <section class="home-metric-rail" aria-label="关键运行指标">
+        <div class="rail-cell">
+          <div class="rail-head">
+            <span>${esc(primaryHomeLabel)} WAN 出口</span>
+            <span class="badge ${typeof snap.wan?.latencyMs === "number" ? "badge-ok" : "badge-neutral"}">${esc(snap.wan?.source ?? "WAN")}</span>
+          </div>
+          <div class="rail-val tabular">${esc(wanValue)}</div>
+          <div class="rail-sub">${esc(wanSub)}</div>
+        </div>
+        <div class="rail-cell">
+          <div class="rail-head">
+            <span>自有站点与网络</span>
+            <span class="badge ${ownedOnlineSites === ownedSites.length ? "badge-ok" : "badge-warn"}">${ownedOnlineSites}/${ownedSites.length} 在线</span>
+          </div>
+          <div class="rail-val tabular">${ownedOnlineDevs} / ${ownedTotalDevs} 台设备</div>
+          <div class="rail-sub">${esc(ownedSiteNames || primaryHomeLabel)}</div>
+        </div>
+        <div class="rail-cell">
+          <div class="rail-head">
+            <span>核心算力与存储</span>
+            <span class="badge ${nodesOk === snap.localNodes.length ? "badge-ok" : "badge-bad"}">${nodesOk}/${snap.localNodes.length} 健康</span>
+          </div>
+          <div class="rail-val tabular">${nodesOk} / ${snap.localNodes.length} 节点</div>
+          <div class="rail-sub">
+            ${
+              failingNode
+                ? `<button type="button" class="btn-inline-link" data-jump-tab="home" data-jump-node="${esc(failingNode.id)}">定位异常：${esc(failingNode.name)} →</button>`
+                : `采集节点 ${esc(snap.collectorHost)} · ${fmtLocalTime(snap.collectedAt)}`
+            }
+          </div>
+        </div>
+        <div class="rail-cell">
+          <div class="rail-head">
+            <span>异机冷热备份</span>
+            <span class="badge ${backupsOk === snap.backups.length ? "badge-ok" : "badge-warn"}">${backupsOk}/${snap.backups.length} 就绪</span>
+          </div>
+          <div class="rail-val tabular">${latestBackup && typeof latestBackup.ageHours === "number" ? `${latestBackup.ageHours.toFixed(1)} 小时前` : `${backupsOk}/${snap.backups.length} 项`}</div>
+          <div class="rail-sub">${latestBackup ? esc(latestBackup.name) : "等待首轮快照"}</div>
+        </div>
+      </section>
+    `;
+  }
 
   const homeSite =
     snap.sites.find((s) => !s.managedFriend && s.name.toLowerCase().includes("home")) ??
@@ -611,16 +826,32 @@ export function renderHomeInfraPage(
     </section>
   `;
 
-  root.innerHTML = [
-    headerHtml,
-    noticeHtml,
-    state.showTenantAccess ? renderTenantAccessPanel(hi, state) : "",
-    metricRailHtml,
-    topologySectionHtml,
-    renderInventorySection(snap, state),
-    renderBackupsSection(snap),
-    renderOpsSplitSection(hi, snap, data.generatedAt, buildDateSeriesFn),
-  ].join("");
+  const userResourcesHtml = renderUserResourcesSection(snap, state, { isSharedCompute: Boolean(shared) });
+  const opsSplitHtml = renderOpsSplitSection(hi, snap, data.generatedAt, buildDateSeriesFn);
+
+  root.innerHTML = isComputeClusterMode
+    ? [
+        headerHtml,
+        noticeHtml,
+        state.showTenantAccess ? renderTenantAccessPanel(hi, state) : "",
+        metricRailHtml,
+        userResourcesHtml,
+        opsSplitHtml,
+        topologySectionHtml,
+        renderInventorySection(snap, state),
+        renderBackupsSection(snap),
+      ].join("")
+    : [
+        headerHtml,
+        noticeHtml,
+        state.showTenantAccess ? renderTenantAccessPanel(hi, state) : "",
+        metricRailHtml,
+        topologySectionHtml,
+        userResourcesHtml,
+        renderInventorySection(snap, state),
+        renderBackupsSection(snap),
+        opsSplitHtml,
+      ].join("");
 
   if (prevScroll) {
     const nextCanvas = document.getElementById("topo-canvas-scroll");
@@ -858,6 +1089,13 @@ export function renderHomeInfraPage(
   root.querySelectorAll<HTMLButtonElement>("[data-domain-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.domainFilter = btn.dataset.domainFilter as InventoryDomainFilter;
+      callbacks.onStateChange();
+    });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-user-sort]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.userSortBy = btn.dataset.userSort as UserResourceSortBy;
       callbacks.onStateChange();
     });
   });

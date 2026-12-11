@@ -573,4 +573,147 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
     const afterDelete = await getSharedSpaceRecord(db, "lab-compute");
     expect(afterDelete).toBeNull();
   });
+
+  it("aggregates per-user CPU, AI VRAM, and storage across federated cluster nodes while deduplicating shared NFS volumes and excluding stale compute", async () => {
+    const nowMs = Date.parse("2026-12-11T10:00:00Z");
+    const merged = mergeCollectorSnapshots(
+      {
+        "gpu-01": {
+          collectorHost: "gpu-01",
+          receivedAt: "2026-12-11T09:58:00Z",
+          payload: {
+            collectorHost: "gpu-01",
+            collectedAt: "2026-12-11T09:58:00Z",
+            localNodes: [
+              { id: "host-gpu-01", name: "GPU-01", category: "pve", ip: "10.20.0.11", ok: true, state: "operational", summary: "OK" },
+            ],
+            sites: [],
+            backups: [],
+            storageVolumes: [
+              { id: "vol-nas", mount: "nfs://nas/datasets", label: "共享数据集 NAS", usedGib: 28000, totalGib: 40000, usedPct: 70, sharedKey: "nfs4:10.20.0.20:datasets" },
+              { id: "vol-nvme", mount: "nvme0", label: "NVMe 暂存", usedGib: 1200, totalGib: 2000, usedPct: 60 },
+            ],
+            userResources: [
+              {
+                user: "chen_phd",
+                cpuCoresUsed: 16.0,
+                cpuPct: 1600,
+                memUsedGib: 64.0,
+                aiCardCount: 2,
+                aiVramUsedGib: 42.5,
+                storageUsedGib: 3440,
+                storageBreakdown: [
+                  { label: "共享数据集 NAS", usedGib: 3000, sharedKey: "nfs4:datasets:chen_phd" },
+                  { label: "NVMe 暂存", usedGib: 440 },
+                ],
+                procCount: 4,
+                activeHosts: ["gpu-01"],
+                topCommand: "python3",
+              },
+              {
+                user: "alumni_archive",
+                cpuCoresUsed: 0,
+                cpuPct: 0,
+                memUsedGib: 0,
+                aiCardCount: 0,
+                aiVramUsedGib: 0,
+                storageUsedGib: 5200,
+                storageBreakdown: [
+                  { label: "共享数据集 NAS", usedGib: 5200, sharedKey: "nfs4:datasets:alumni_archive" },
+                ],
+                procCount: 0,
+                activeHosts: [],
+              },
+            ],
+          },
+        },
+        "ppu-02": {
+          collectorHost: "ppu-02",
+          receivedAt: "2026-12-11T09:59:00Z",
+          payload: {
+            collectorHost: "ppu-02",
+            collectedAt: "2026-12-11T09:59:00Z",
+            localNodes: [
+              { id: "host-ppu-02", name: "PPU-02", category: "pve", ip: "10.20.0.12", ok: true, state: "operational", summary: "OK" },
+            ],
+            sites: [],
+            backups: [],
+            storageVolumes: [
+              // Same 40 TiB shared NFS volume mounted on node 2 -> must NOT double-count!
+              { id: "vol-nas", mount: "nfs://nas/datasets", label: "共享数据集 NAS", usedGib: 28010, totalGib: 40000, usedPct: 70, sharedKey: "nfs4:10.20.0.20:datasets" },
+              { id: "vol-nvme", mount: "nvme0", label: "NVMe 暂存", usedGib: 800, totalGib: 2000, usedPct: 40 },
+            ],
+            userResources: [
+              {
+                user: "chen_phd",
+                cpuCoresUsed: 8.5,
+                cpuPct: 850,
+                memUsedGib: 48.0,
+                aiCardCount: 1,
+                aiVramUsedGib: 72.0,
+                storageUsedGib: 3160,
+                storageBreakdown: [
+                  { label: "共享数据集 NAS", usedGib: 3000, sharedKey: "nfs4:datasets:chen_phd" },
+                  { label: "NVMe 暂存", usedGib: 160 },
+                ],
+                procCount: 2,
+                activeHosts: ["ppu-02"],
+                topCommand: "vllm",
+              },
+            ],
+          },
+        },
+        "stale-node-03": {
+          collectorHost: "stale-node-03",
+          receivedAt: "2026-12-11T08:00:00Z",
+          payload: {
+            collectorHost: "stale-node-03",
+            collectedAt: "2026-12-11T08:00:00Z",
+            localNodes: [
+              { id: "host-stale-03", name: "Stale-03", category: "pve", ip: "10.20.0.13", ok: true, state: "operational", summary: "OK" },
+            ],
+            sites: [],
+            backups: [],
+            userResources: [
+              {
+                user: "chen_phd",
+                cpuCoresUsed: 99.0,
+                cpuPct: 9900,
+                memUsedGib: 200.0,
+                aiCardCount: 4,
+                aiVramUsedGib: 96.0,
+                storageUsedGib: null,
+                procCount: 8,
+                activeHosts: ["stale-node-03"],
+              },
+            ],
+          },
+        },
+      },
+      15,
+      nowMs,
+    );
+
+    // 1 shared NFS volume + 2 distinct local NVMe volumes = 3 volumes (total 44,000 GiB, NOT 84,000 GiB)
+    expect(merged?.storageVolumes?.length).toBe(3);
+    const totalCapGib = (merged?.storageVolumes ?? []).reduce((s, v) => s + v.totalGib, 0);
+    expect(totalCapGib).toBe(44000);
+
+    // Per-user compute sums ONLY fresh nodes (gpu-01 + ppu-02), ignoring stale-node-03's 4 stale GPUs
+    const chen = merged?.userResources?.find((u) => u.user === "chen_phd");
+    expect(chen?.aiCardCount).toBe(3);
+    expect(chen?.aiVramUsedGib).toBe(114.5);
+    expect(chen?.cpuCoresUsed).toBe(24.5);
+    expect(chen?.memUsedGib).toBe(112.0);
+    expect(chen?.activeHosts).toEqual(["gpu-01", "ppu-02"]);
+    expect(chen?.topCommand).toBe("vllm");
+    // Shared NFS 3000 GiB counted ONCE + gpu-01 NVMe 440 GiB + ppu-02 NVMe 160 GiB = 3600 GiB
+    expect(chen?.storageUsedGib).toBe(3600);
+
+    // Idle-compute archival user retains storage attribution
+    const alumni = merged?.userResources?.find((u) => u.user === "alumni_archive");
+    expect(alumni?.aiCardCount).toBe(0);
+    expect(alumni?.storageUsedGib).toBe(5200);
+    expect(alumni?.activeHosts).toEqual([]);
+  });
 });

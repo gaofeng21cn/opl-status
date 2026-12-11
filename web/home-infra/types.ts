@@ -49,6 +49,7 @@ export {
 export type InventoryDomainFilter = "all" | "network" | "compute" | "storage" | "power";
 export type TopoLayoutPreference = "auto" | "vertical" | "horizontal";
 export type InventoryEntityKind = "host" | "vm" | "lxc" | "physical";
+export type UserResourceSortBy = "ai" | "cpu" | "storage";
 
 export interface HomeInfraPageState {
   activeTab: string;
@@ -61,6 +62,7 @@ export interface HomeInfraPageState {
   fullscreen: boolean;
   zoom: TopoZoom;
   domainFilter: InventoryDomainFilter;
+  userSortBy?: UserResourceSortBy;
   showFriendDevices: boolean;
   showTenantAccess?: boolean;
   newTokenPlaintext?: string | null;
@@ -73,6 +75,7 @@ export interface HomeInfraRenderCallbacks {
   onCreateToken?: (label: string, scopes: string[]) => Promise<void>;
   onRevokeToken?: (tokenId: string) => Promise<void>;
   onLoadDemoSnapshot?: () => Promise<void>;
+  onClearDemoSnapshot?: () => Promise<void>;
   onSaveCloudTargets?: (siteName: string, targetsText: string) => Promise<void>;
   onOpenCreateSharedSpace?: () => void;
   onSaveSharedSpaceSettings?: (patch: {

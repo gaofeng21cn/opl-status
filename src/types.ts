@@ -620,13 +620,45 @@ export interface HomeInfraWanSummary {
 export interface HomeInfraGpuVital {
   index: number;
   name: string;
-  vendor?: "nvidia" | "apple" | "amd" | "other";
+  vendor?: "nvidia" | "apple" | "amd" | "ascend" | "ppu" | "cambricon" | "other";
   utilPct?: number | null;
   vramUsedMib?: number | null;
   vramTotalMib?: number | null;
   tempC?: number | null;
   powerW?: number | null;
   activeProcs?: number | null;
+  owners?: string[];
+}
+
+export interface HomeInfraStorageVolume {
+  id: string;
+  mount: string;
+  label: string;
+  usedGib: number;
+  totalGib: number;
+  usedPct: number;
+  hostName?: string;
+  sharedKey?: string;
+}
+
+export interface HomeInfraUserStorageItem {
+  label: string;
+  usedGib: number;
+  sharedKey?: string;
+}
+
+export interface HomeInfraUserResourceUsage {
+  user: string;
+  cpuCoresUsed: number;
+  cpuPct: number;
+  memUsedGib: number;
+  aiCardCount: number;
+  aiVramUsedGib: number;
+  storageUsedGib: number | null;
+  storageBreakdown?: HomeInfraUserStorageItem[];
+  procCount: number;
+  activeHosts: string[];
+  topCommand?: string;
 }
 
 export interface HomeInfraLocalNode {
@@ -655,6 +687,7 @@ export interface HomeInfraPveHostVitals {
   isCollector?: boolean;
   ok: boolean;
   state: HealthState;
+  cpuCoresTotal?: number | null;
   cpuPct?: number | null;
   load1: number;
   load5: number;
@@ -665,6 +698,7 @@ export interface HomeInfraPveHostVitals {
   diskUsedPct: number;
   uptimeSec?: number | null;
   gpus?: HomeInfraGpuVital[];
+  storageVolumes?: HomeInfraStorageVolume[];
   guests?: Array<{ vmid: string; name: string; status: string }>;
 }
 
@@ -725,6 +759,8 @@ export interface HomeInfraPayload {
   sites: HomeInfraSiteSummary[];
   backups: HomeInfraBackupSummary[];
   pveHosts?: HomeInfraPveHostVitals[];
+  storageVolumes?: HomeInfraStorageVolume[];
+  userResources?: HomeInfraUserResourceUsage[];
   criticalNodeIds?: string[];
   topologyConfig?: PrivateTopologyOverride;
   collector?: {
