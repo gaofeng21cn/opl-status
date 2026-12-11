@@ -84,6 +84,7 @@ export interface HomeInfraRenderCallbacks {
   }) => Promise<void>;
   onAddSharedSpaceMembers?: (emailsText: string, role: "viewer" | "admin") => Promise<void>;
   onRemoveSharedSpaceMember?: (email: string) => Promise<void>;
+  onRemoveCollectorHost?: (collectorHost: string) => Promise<void>;
   onDeleteSharedSpace?: () => Promise<void>;
 }
 

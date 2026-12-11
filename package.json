@@ -1,6 +1,6 @@
 {
   "name": "opl-status",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Decoupled single-runtime & dual-cloud active-passive service status, FinOps billing, and HPKE encrypted alerting platform.",
   "private": false,
   "license": "Apache-2.0",

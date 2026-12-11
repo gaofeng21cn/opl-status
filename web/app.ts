@@ -697,6 +697,23 @@ function renderSharedSpaceDedicatedView(data: StatusResponse, slug: string): voi
           applyUpdatedSpace({});
         }
       },
+      onRemoveCollectorHost: async (collectorHost) => {
+        const resp = await fetch(`${baseApi}/collectors?host=${encodeURIComponent(collectorHost)}`, {
+          method: "DELETE",
+        });
+        if (resp.ok) {
+          const res = (await resp.json()) as {
+            spaceView?: HomeInfraView;
+            sharedSpaces?: SharedSpaceSummaryItem[];
+          };
+          state.notice = `已从共享大屏移除离线算力节点 ${collectorHost}。`;
+          applyUpdatedSpace(res);
+        } else {
+          const err = (await resp.json().catch(() => null)) as { message?: string } | null;
+          state.notice = err?.message || `移除节点失败 (HTTP ${resp.status})`;
+          applyUpdatedSpace({});
+        }
+      },
       onDeleteSharedSpace: async () => {
         const resp = await fetch(baseApi, { method: "DELETE" });
         if (resp.ok) {

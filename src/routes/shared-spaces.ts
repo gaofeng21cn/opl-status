@@ -36,6 +36,7 @@ import {
   dispatchSpaceHomeInfraAlert,
   persistTenantHomeInfraSnapshot,
   recordSpaceTestAlertEvent,
+  removeCollectorFromTenantSpace,
 } from "./home-infra.ts";
 import { jsonResponse, requireTenantSession } from "./http.ts";
 import {
@@ -149,8 +150,9 @@ export function buildSharedSpaceComputeDemoPayload(spaceName: string, slug: stri
         nodeId: "gpu-node-01",
         hostName: `${slug}-gpu-01`,
         displayName: "主力算力机 GPU-01 (2×4090)",
-        roleLabel: "主采集算力节点",
+        roleLabel: "深度学习训练节点",
         ip: "10.20.0.11",
+        collectorHost: `${slug}-gpu-01`,
         isCollector: true,
         ok: true,
         state: "operational",
@@ -163,6 +165,30 @@ export function buildSharedSpaceComputeDemoPayload(spaceName: string, slug: stri
         diskUsedPct: 51.2,
         tempC: 58.0,
         uptimeSec: 1_209_600,
+        gpus: [
+          {
+            index: 0,
+            name: "RTX 4090",
+            vendor: "nvidia",
+            utilPct: 78,
+            vramUsedMib: 19200,
+            vramTotalMib: 24564,
+            tempC: 63,
+            powerW: 295,
+            activeProcs: 1,
+          },
+          {
+            index: 1,
+            name: "RTX 4090",
+            vendor: "nvidia",
+            utilPct: 3,
+            vramUsedMib: 420,
+            vramTotalMib: 24564,
+            tempC: 39,
+            powerW: 24,
+            activeProcs: 0,
+          },
+        ],
       },
       {
         id: "gpu-node-02",
@@ -171,6 +197,7 @@ export function buildSharedSpaceComputeDemoPayload(spaceName: string, slug: stri
         displayName: "推理工作站 Mac Studio Ultra",
         roleLabel: "统一内存推理节点",
         ip: "10.20.0.12",
+        collectorHost: `${slug}-studio-ultra`,
         isCollector: false,
         ok: true,
         state: "operational",
@@ -183,6 +210,19 @@ export function buildSharedSpaceComputeDemoPayload(spaceName: string, slug: stri
         diskUsedPct: 39.0,
         tempC: 44.0,
         uptimeSec: 864_000,
+        gpus: [
+          {
+            index: 0,
+            name: "Apple M2 Ultra (76-core GPU)",
+            vendor: "apple",
+            utilPct: null,
+            vramUsedMib: 67584,
+            vramTotalMib: 196608,
+            tempC: 44,
+            powerW: null,
+            activeProcs: null,
+          },
+        ],
       },
     ],
   };
@@ -754,11 +794,43 @@ export async function handleSharedSpacesApi(
       { tenantSub: vaultSub, tenantEmail: resolved.space.createdByEmail, space: tenantRecord },
       demo,
       nowMs,
-      { skipAlertDispatch: true },
+      { skipAlertDispatch: true, replaceCollectors: true },
     );
     const spaceView = await buildSharedSpaceFullView(env, resolved.space, resolved, nowMs);
     const sharedSpaces = await listAccessibleSharedSpaceSummaries(env, auth.session, nowMs);
     return jsonResponse({ ok: true, demo: true, spaceView, sharedSpaces });
+  }
+
+  if (subRoute === "collectors" && method === "DELETE") {
+    const auth = await requireTenantSession(request, env, { sameOrigin: true });
+    if (!auth.ok) return auth.response;
+    const resolved = await resolveAuthorizedSharedSpace(env, rawSlug, auth.session, { requireAdmin: true });
+    if (!resolved.ok) return resolved.response;
+
+    let targetHost = (url.searchParams.get("host") ?? "").trim();
+    if (!targetHost) {
+      const body = (await request.json().catch(() => ({}))) as { host?: string };
+      targetHost = String(body.host ?? "").trim();
+    }
+    if (!targetHost) return jsonResponse({ error: "missing_collector_host" }, 400);
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const vaultSub = sharedSpaceVaultSub(resolved.space.slug);
+    const tenantRecord = await ensureTenantSpace(
+      env,
+      { tenantSub: vaultSub, tenantEmail: resolved.space.createdByEmail, displayName: resolved.space.name },
+      nowIso,
+    );
+    const res = await removeCollectorFromTenantSpace(
+      env,
+      { tenantSub: vaultSub, tenantEmail: resolved.space.createdByEmail, space: tenantRecord },
+      targetHost,
+      nowMs,
+    );
+    const spaceView = await buildSharedSpaceFullView(env, resolved.space, resolved, nowMs);
+    const sharedSpaces = await listAccessibleSharedSpaceSummaries(env, auth.session, nowMs);
+    return jsonResponse({ ok: true, ...res, spaceView, sharedSpaces });
   }
 
   if (subRoute === "test-alert" && method === "POST") {

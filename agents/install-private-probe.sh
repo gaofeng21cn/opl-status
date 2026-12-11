@@ -1,19 +1,25 @@
 #!/usr/bin/env bash
-# OPL Status Private Space 1-Line Installer (macOS / Linux root / Linux rootless)
+# OPL Status Shared & Private Space 1-Line Installer (macOS / Linux root / Linux rootless / WSL2)
 set -euo pipefail
 
 STATUS_URL=""
 TENANT_TOKEN=""
 SITE_NAME=""
+DISPLAY_NAME_ARG=""
+ROLE_LABEL_ARG=""
+PROBE_DISKS_ARG=""
 PROBE_NODES_ARG=""
 PROBE_BACKUPS_ARG=""
 UNINSTALL="0"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --url) STATUS_URL="${2:-}"; shift 2 ;;
+    --url|--endpoint) STATUS_URL="${2:-}"; shift 2 ;;
     --token) TENANT_TOKEN="${2:-}"; shift 2 ;;
-    --site) SITE_NAME="${2:-}"; shift 2 ;;
+    --site|--site-name) SITE_NAME="${2:-}"; shift 2 ;;
+    --display-name) DISPLAY_NAME_ARG="${2:-}"; shift 2 ;;
+    --role) ROLE_LABEL_ARG="${2:-}"; shift 2 ;;
+    --disks) PROBE_DISKS_ARG="${2:-}"; shift 2 ;;
     --nodes) PROBE_NODES_ARG="${2:-}"; shift 2 ;;
     --backups) PROBE_BACKUPS_ARG="${2:-}"; shift 2 ;;
     --uninstall) UNINSTALL="1"; shift ;;
@@ -61,7 +67,7 @@ fi
 
 STATUS_URL="${STATUS_URL%/}"
 if [[ -z "$STATUS_URL" || -z "$TENANT_TOKEN" ]]; then
-  echo "Usage: curl -fsSL <ORIGIN>/agents/install-private-probe.sh | bash -s -- --url <ORIGIN> --token <opls_token> [--site 'My Lab'] [--nodes 'NAS=10.0.0.10:5000@nas']" >&2
+  echo "Usage: curl -fsSL <ORIGIN>/agents/install-private-probe.sh | bash -s -- --url <ORIGIN> --token <opls_token> [--site '课题组计算资源池'] [--display-name 'GPU-01 (2x4090)'] [--role '深度学习训练节点'] [--disks '/data=共享数据盘']" >&2
   exit 2
 fi
 
@@ -75,30 +81,43 @@ mkdir -p "$(dirname "$BIN_PATH")" "$(dirname "$ENV_PATH")"
 curl -fsSL "${STATUS_URL}/agents/private-probe.py" -o "$BIN_PATH"
 chmod 755 "$BIN_PATH"
 
-# Preserve existing custom PROBE_NODES / PROBE_BACKUPS / UNIFI_API_KEY when re-running installer without overriding flags
-EXISTING_NODES=""
-EXISTING_BACKUPS=""
-EXISTING_UNIFI=""
-EXISTING_SITE=""
-if [[ -f "$ENV_PATH" ]]; then
-  EXISTING_NODES="$(grep -E '^PROBE_NODES=' "$ENV_PATH" | head -n1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' || true)"
-  EXISTING_BACKUPS="$(grep -E '^PROBE_BACKUPS=' "$ENV_PATH" | head -n1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' || true)"
-  EXISTING_UNIFI="$(grep -E '^UNIFI_API_KEY=' "$ENV_PATH" | head -n1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' || true)"
-  EXISTING_SITE="$(grep -E '^SPACE_SITE_NAME=' "$ENV_PATH" | head -n1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' || true)"
-fi
+read_existing_key() {
+  local key="$1"
+  if [[ -f "$ENV_PATH" ]]; then
+    grep -E "^${key}=" "$ENV_PATH" | head -n1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' || true
+  fi
+}
 
-FINAL_SITE="${SITE_NAME:-${EXISTING_SITE:-$(hostname -s 2>/dev/null || hostname) 私有空间}}"
+EXISTING_SITE="$(read_existing_key SPACE_SITE_NAME)"
+EXISTING_DISPLAY="$(read_existing_key HOST_DISPLAY_NAME)"
+EXISTING_ROLE="$(read_existing_key HOST_ROLE_LABEL)"
+EXISTING_DISKS="$(read_existing_key PROBE_DISKS)"
+EXISTING_NODES="$(read_existing_key PROBE_NODES)"
+EXISTING_BACKUPS="$(read_existing_key PROBE_BACKUPS)"
+EXISTING_UNIFI="$(read_existing_key UNIFI_API_KEY)"
+
+FINAL_SITE="${SITE_NAME:-${EXISTING_SITE:-$(hostname -s 2>/dev/null || hostname) 监控空间}}"
+FINAL_DISPLAY="${DISPLAY_NAME_ARG:-$EXISTING_DISPLAY}"
+FINAL_ROLE="${ROLE_LABEL_ARG:-$EXISTING_ROLE}"
+FINAL_DISKS="${PROBE_DISKS_ARG:-$EXISTING_DISKS}"
 FINAL_NODES="${PROBE_NODES_ARG:-$EXISTING_NODES}"
 FINAL_BACKUPS="${PROBE_BACKUPS_ARG:-$EXISTING_BACKUPS}"
 
 umask 077
 cat > "$ENV_PATH" <<EOF
-# OPL Status Private Space Probe Configuration (0600)
+# OPL Status Shared & Private Space Probe Configuration (0600)
 STATUS_INGEST_URL="${STATUS_URL}"
 STATUS_TENANT_TOKEN="${TENANT_TOKEN}"
 SPACE_SITE_NAME="${FINAL_SITE}"
 
-# 可选：添加局域网其他设备或 HTTP 服务（逗号分隔，格式：名称=IP[:端口][@类别] 或 名称=https://地址）
+# 可选：自定义本机在大屏上显示的名称与角色（多台算力机联合上报至同一共享大屏时使用）
+HOST_DISPLAY_NAME="${FINAL_DISPLAY}"
+HOST_ROLE_LABEL="${FINAL_ROLE}"
+
+# 可选：额外挂载的数据盘或高速暂存盘容量监控（逗号分隔，格式：/data=共享数据盘,/scratch=NVMe暂存盘）
+PROBE_DISKS="${FINAL_DISKS}"
+
+# 可选：添加局域网其他设备或 HTTP 推理服务（逗号分隔，格式：名称=IP[:端口][@类别] 或 名称=https://地址）
 # 类别支持：compute / nas / router / gateway / power / service
 PROBE_NODES="${FINAL_NODES}"
 

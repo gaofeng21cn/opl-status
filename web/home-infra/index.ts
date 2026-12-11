@@ -204,6 +204,16 @@ function bindCommonTenantActions(
     });
   });
 
+  root.querySelectorAll<HTMLButtonElement>("[data-remove-collector]").forEach((btn) => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const host = btn.dataset.removeCollector;
+      if (!host || !callbacks.onRemoveCollectorHost) return;
+      btn.disabled = true;
+      await callbacks.onRemoveCollectorHost(host);
+    });
+  });
+
   const deleteSpaceBtn = root.querySelector<HTMLButtonElement>("#delete-shared-space-btn");
   deleteSpaceBtn?.addEventListener("click", async () => {
     if (!callbacks.onDeleteSharedSpace) return;

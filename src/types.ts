@@ -617,6 +617,18 @@ export interface HomeInfraWanSummary {
   speedtestAt?: string;
 }
 
+export interface HomeInfraGpuVital {
+  index: number;
+  name: string;
+  vendor?: "nvidia" | "apple" | "amd" | "other";
+  utilPct?: number | null;
+  vramUsedMib?: number | null;
+  vramTotalMib?: number | null;
+  tempC?: number | null;
+  powerW?: number | null;
+  activeProcs?: number | null;
+}
+
 export interface HomeInfraLocalNode {
   id: string;
   name: string;
@@ -626,6 +638,7 @@ export interface HomeInfraLocalNode {
   state: HealthState;
   latencyMs?: number;
   summary: string;
+  collectorHost?: string;
   metrics?: Record<string, string | number | boolean | null>;
 }
 
@@ -636,6 +649,9 @@ export interface HomeInfraPveHostVitals {
   displayName: string;
   roleLabel: string;
   ip: string;
+  collectorHost?: string;
+  lastSeenAt?: string;
+  staleMinutes?: number | null;
   isCollector?: boolean;
   ok: boolean;
   state: HealthState;
@@ -648,6 +664,7 @@ export interface HomeInfraPveHostVitals {
   memTotalMib: number;
   diskUsedPct: number;
   uptimeSec?: number | null;
+  gpus?: HomeInfraGpuVital[];
   guests?: Array<{ vmid: string; name: string; status: string }>;
 }
 

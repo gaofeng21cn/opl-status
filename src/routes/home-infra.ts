@@ -9,6 +9,7 @@ import {
 import {
   authenticateTenantIngestRequest,
   buildTenantSpaceView,
+  deleteTenantVaultEntry,
   ensureTenantSpace,
   getTenantVaultEntry,
   listAllTenantSpaces,
@@ -19,10 +20,14 @@ import {
 import type {
   Env,
   HealthState,
+  HomeInfraBackupSummary,
   HomeInfraDeadmanEvent,
   HomeInfraDeadmanState,
   HomeInfraHistoryDay,
+  HomeInfraLocalNode,
   HomeInfraPayload,
+  HomeInfraPveHostVitals,
+  HomeInfraSiteSummary,
   HomeInfraStoredSnapshot,
   HomeInfraView,
   PrivateTopologyOverride,
@@ -32,6 +37,7 @@ import type {
 import { jsonResponse, requireTenantSession } from "./http.ts";
 
 const VAULT_SNAPSHOT_KEY = "home_infra:snapshot";
+const VAULT_COLLECTORS_KEY = "home_infra:collectors";
 const VAULT_HISTORY_KEY = "home_infra:history";
 const VAULT_DEADMAN_KEY = "home_infra:deadman";
 const VAULT_TOPOLOGY_KEY = "home_infra:topology";
@@ -39,6 +45,31 @@ const VAULT_TOPOLOGY_KEY = "home_infra:topology";
 const HOME_INFRA_SNAPSHOT_TTL_SEC = 30 * 86_400;
 const HOME_INFRA_HISTORY_TTL_SEC = 45 * 86_400;
 const HOME_INFRA_TOPOLOGY_TTL_SEC = 365 * 86_400;
+const COLLECTOR_RETENTION_MS = 7 * 86_400 * 1000;
+const MAX_FEDERATED_COLLECTORS = 32;
+
+export interface StoredCollectorEntry {
+  collectorHost: string;
+  receivedAt: string;
+  payload: HomeInfraPayload;
+}
+
+export type StoredCollectorsMap = Record<string, StoredCollectorEntry>;
+
+function normalizeCollectorKey(host: string): string {
+  return host.trim().toLowerCase().slice(0, 80);
+}
+
+function slugifyCollectorId(host: string): string {
+  return (
+    host
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 32) || "node"
+  );
+}
 
 function defaultHomeInfraDeadman(): HomeInfraDeadmanState {
   return {
@@ -80,6 +111,232 @@ function deriveHomeInfraState(payload: HomeInfraPayload): HealthState {
     return "degraded";
   }
   return "operational";
+}
+
+export function mergeCollectorSnapshots(
+  collectorsMap: StoredCollectorsMap,
+  staleThresholdMinutes: number,
+  nowMs: number,
+  effectiveTopology?: PrivateTopologyOverride,
+): HomeInfraStoredSnapshot | null {
+  const entries = Object.values(collectorsMap).filter(
+    (e) => e && typeof e.collectorHost === "string" && e.payload && Array.isArray(e.payload.localNodes),
+  );
+  if (entries.length === 0) return null;
+
+  if (entries.length === 1) {
+    const only = entries[0]!;
+    const ageMs = Math.max(0, nowMs - Date.parse(only.receivedAt));
+    const staleMin = Number.isFinite(ageMs) ? Math.round((ageMs / 60_000) * 10) / 10 : 0;
+    const pveHosts = Array.isArray(only.payload.pveHosts)
+      ? only.payload.pveHosts.map((h) => ({
+          ...h,
+          collectorHost: h.collectorHost || only.collectorHost,
+          lastSeenAt: only.receivedAt,
+          staleMinutes: staleMin,
+        }))
+      : undefined;
+    const single: HomeInfraPayload = {
+      ...only.payload,
+      collectorHost: only.collectorHost.trim().slice(0, 80),
+      ...(pveHosts ? { pveHosts } : {}),
+      ...(effectiveTopology ? { topologyConfig: effectiveTopology } : {}),
+    };
+    return {
+      ...single,
+      receivedAt: only.receivedAt,
+      derivedState: deriveHomeInfraState(single),
+    };
+  }
+
+  // Sort deterministically by collectorHost for stable UI ordering, while tracking the freshest entry for header timestamps
+  const sorted = [...entries].sort((a, b) =>
+    a.collectorHost.localeCompare(b.collectorHost, "en", { numeric: true }),
+  );
+  const latestEntry = [...entries].sort(
+    (a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt),
+  )[0]!;
+
+  const thresholdMs = Math.max(1, staleThresholdMinutes) * 60_000;
+  const gatewayByIp = new Map<string, { fresh: boolean; receivedMs: number; node: HomeInfraLocalNode }>();
+  const customByKey = new Map<string, { fresh: boolean; receivedMs: number; node: HomeInfraLocalNode }>();
+  const hostNodes: HomeInfraLocalNode[] = [];
+  const usedNodeIds = new Set<string>();
+  const mergedPveHosts: HomeInfraPveHostVitals[] = [];
+  const mergedBackups: HomeInfraBackupSummary[] = [];
+  const realSitesById = new Map<string, { receivedMs: number; site: HomeInfraSiteSummary }>();
+  let preferredSyntheticSiteName = "";
+  let freshCollectors = 0;
+
+  for (const entry of sorted) {
+    const receivedMs = Date.parse(entry.receivedAt);
+    const ageMs = Number.isFinite(receivedMs) ? Math.max(0, nowMs - receivedMs) : 0;
+    const staleMin = Math.round((ageMs / 60_000) * 10) / 10;
+    const isStale = ageMs >= thresholdMs;
+    if (!isStale) freshCollectors += 1;
+    const hostSlug = slugifyCollectorId(entry.collectorHost);
+    const hostNodeIdMap = new Map<string, string>();
+
+    for (const rawNode of entry.payload.localNodes) {
+      if (rawNode.id === "lan-gateway" || rawNode.category === "gateway") {
+        const gwKey = `${rawNode.category}:${rawNode.ip}`;
+        const prev = gatewayByIp.get(gwKey);
+        if (!prev || (!isStale && (!prev.fresh || receivedMs >= prev.receivedMs))) {
+          gatewayByIp.set(gwKey, {
+            fresh: !isStale,
+            receivedMs,
+            node: { ...rawNode },
+          });
+        }
+        continue;
+      }
+
+      if (rawNode.id.startsWith("custom-")) {
+        const cKey = `${rawNode.id}:${rawNode.ip}`;
+        const prev = customByKey.get(cKey);
+        if (!prev || (!isStale && (!prev.fresh || receivedMs >= prev.receivedMs))) {
+          customByKey.set(cKey, {
+            fresh: !isStale,
+            receivedMs,
+            node: { ...rawNode, collectorHost: entry.collectorHost },
+          });
+        }
+        continue;
+      }
+
+      let uniqueId = rawNode.id;
+      if (usedNodeIds.has(uniqueId)) {
+        uniqueId = `${rawNode.id}-${hostSlug}`.slice(0, 48);
+      }
+      usedNodeIds.add(uniqueId);
+      hostNodeIdMap.set(rawNode.id, uniqueId);
+
+      const nodeOk = isStale ? false : rawNode.ok;
+      const nodeState: HealthState = isStale ? "outage" : rawNode.state;
+      const nodeSummary = isStale
+        ? `心跳超时 (${Math.round(staleMin)}m 未上报) · ${rawNode.summary}`
+        : rawNode.summary;
+      hostNodes.push({
+        ...rawNode,
+        id: uniqueId,
+        collectorHost: entry.collectorHost,
+        ok: nodeOk,
+        state: nodeState,
+        summary: nodeSummary,
+      });
+    }
+
+    for (const rawHost of entry.payload.pveHosts ?? []) {
+      const mappedNodeId = hostNodeIdMap.get(rawHost.nodeId) ?? rawHost.nodeId;
+      let uniqueHostId = rawHost.id;
+      if (mergedPveHosts.some((x) => x.id === uniqueHostId)) {
+        uniqueHostId = `${rawHost.id}-${hostSlug}`.slice(0, 48);
+      }
+      mergedPveHosts.push({
+        ...rawHost,
+        id: uniqueHostId,
+        nodeId: mappedNodeId,
+        collectorHost: entry.collectorHost,
+        lastSeenAt: entry.receivedAt,
+        staleMinutes: staleMin,
+        isCollector: entry.collectorHost === latestEntry.collectorHost,
+        ok: isStale ? false : rawHost.ok,
+        state: isStale ? "outage" : rawHost.state,
+      });
+    }
+
+    for (const b of entry.payload.backups ?? []) {
+      const prefixedName = b.name.includes(entry.collectorHost)
+        ? b.name
+        : `[${entry.collectorHost}] ${b.name}`;
+      mergedBackups.push({
+        ...b,
+        name: prefixedName,
+      });
+    }
+
+    for (const s of entry.payload.sites ?? []) {
+      const isSynthetic = s.id === "primary-home" && (!s.devices || s.devices.length === 0);
+      if (isSynthetic) {
+        if (!preferredSyntheticSiteName && s.name && !s.name.endsWith("私有空间") && !s.name.endsWith("监控空间")) {
+          preferredSyntheticSiteName = s.name;
+        } else if (!preferredSyntheticSiteName && s.name) {
+          preferredSyntheticSiteName = s.name;
+        }
+      } else {
+        const prev = realSitesById.get(s.id);
+        if (!prev || receivedMs >= prev.receivedMs) {
+          realSitesById.set(s.id, { receivedMs, site: s });
+        }
+      }
+    }
+  }
+
+  const mergedLocalNodes: HomeInfraLocalNode[] = [
+    ...[...gatewayByIp.values()].map((g) => g.node),
+    ...hostNodes,
+    ...[...customByKey.values()].map((c) => c.node),
+  ];
+
+  const nodesOnline = mergedLocalNodes.filter((n) => n.ok).length;
+  let mergedSites: HomeInfraSiteSummary[];
+  if (realSitesById.size > 0) {
+    mergedSites = [...realSitesById.values()].map((v) => v.site);
+  } else {
+    const clusterState: HealthState =
+      freshCollectors === 0
+        ? "outage"
+        : nodesOnline === mergedLocalNodes.length && freshCollectors === sorted.length
+          ? "operational"
+          : "degraded";
+    mergedSites = [
+      {
+        id: "primary-home",
+        name: preferredSyntheticSiteName || "共享算力集群",
+        model: `${sorted.length} 台节点联合上报`,
+        connected: freshCollectors > 0,
+        state: clusterState,
+        deviceTotal: mergedLocalNodes.length,
+        deviceOnline: nodesOnline,
+        wanSummary: `在线采集节点 ${freshCollectors}/${sorted.length} 台`,
+        coreDevices: [],
+        devices: [],
+      },
+    ];
+  }
+
+  const criticalUnion = new Set<string>();
+  for (const e of sorted) {
+    for (const cid of e.payload.criticalNodeIds ?? []) criticalUnion.add(cid);
+  }
+
+  const mergedPayload: HomeInfraPayload = {
+    collectorHost: `${latestEntry.collectorHost} (+${sorted.length - 1})`.slice(0, 80),
+    collectedAt: latestEntry.payload.collectedAt || latestEntry.receivedAt,
+    wan: latestEntry.payload.wan
+      ? {
+          ...latestEntry.payload.wan,
+          clients: mergedLocalNodes.length,
+        }
+      : undefined,
+    localNodes: mergedLocalNodes,
+    sites: mergedSites,
+    backups: mergedBackups,
+    ...(mergedPveHosts.length > 0 ? { pveHosts: mergedPveHosts } : {}),
+    ...(criticalUnion.size > 0 ? { criticalNodeIds: [...criticalUnion] } : {}),
+    ...(effectiveTopology ? { topologyConfig: effectiveTopology } : {}),
+    collector: latestEntry.payload.collector,
+  };
+
+  const baseState = deriveHomeInfraState(mergedPayload);
+  const derivedState: HealthState =
+    freshCollectors === 0 ? "outage" : baseState;
+
+  return {
+    ...mergedPayload,
+    receivedAt: latestEntry.receivedAt,
+    derivedState,
+  };
 }
 
 function updateHomeInfraHistory(
@@ -141,7 +398,7 @@ export async function dispatchSpaceHomeInfraAlert(
   );
   const sentCount = perAdmin.filter((r) => r.status === "sent").length;
   const status =
-    sentCount === perAdmin.length
+    sentCount === adminEmails.length
       ? "sent"
       : sentCount > 0
         ? "partial"
@@ -196,27 +453,46 @@ export async function buildHomeInfraViewForVaultTarget(
     nowIso,
   );
   const includeTokens = opts.includeTokens !== false;
-  const [rawSnap, historyRaw, deadmanRaw, savedTopology, tenantSpace, cloudTargets] = await Promise.all([
-    getTenantVaultEntry<HomeInfraStoredSnapshot>(env, targetInput.tenantSub, VAULT_SNAPSHOT_KEY, nowIso),
-    getTenantVaultEntry<HomeInfraHistoryDay[]>(env, targetInput.tenantSub, VAULT_HISTORY_KEY, nowIso),
-    getTenantVaultEntry<HomeInfraDeadmanState>(env, targetInput.tenantSub, VAULT_DEADMAN_KEY, nowIso),
-    getTenantVaultEntry<PrivateTopologyOverride>(env, targetInput.tenantSub, VAULT_TOPOLOGY_KEY, nowIso),
-    includeTokens
-      ? buildTenantSpaceView(env, { sub: targetInput.tenantSub, email: targetInput.tenantEmail }, nowIso)
-      : Promise.resolve(undefined),
-    includeTokens
-      ? getTenantVaultEntry<HomeInfraView["cloudTargets"]>(env, targetInput.tenantSub, "home_infra:cloud_targets", nowIso)
-      : Promise.resolve(null),
-  ]);
-
-  const snapshot: HomeInfraStoredSnapshot | null = rawSnap
-    ? {
-        ...rawSnap,
-        ...(rawSnap.topologyConfig || !savedTopology ? {} : { topologyConfig: savedTopology }),
-      }
-    : null;
+  const [rawSnap, collectorsRaw, historyRaw, deadmanRaw, savedTopology, tenantSpace, cloudTargets] =
+    await Promise.all([
+      getTenantVaultEntry<HomeInfraStoredSnapshot>(env, targetInput.tenantSub, VAULT_SNAPSHOT_KEY, nowIso),
+      getTenantVaultEntry<StoredCollectorsMap>(env, targetInput.tenantSub, VAULT_COLLECTORS_KEY, nowIso),
+      getTenantVaultEntry<HomeInfraHistoryDay[]>(env, targetInput.tenantSub, VAULT_HISTORY_KEY, nowIso),
+      getTenantVaultEntry<HomeInfraDeadmanState>(env, targetInput.tenantSub, VAULT_DEADMAN_KEY, nowIso),
+      getTenantVaultEntry<PrivateTopologyOverride>(env, targetInput.tenantSub, VAULT_TOPOLOGY_KEY, nowIso),
+      includeTokens
+        ? buildTenantSpaceView(env, { sub: targetInput.tenantSub, email: targetInput.tenantEmail }, nowIso)
+        : Promise.resolve(undefined),
+      includeTokens
+        ? getTenantVaultEntry<HomeInfraView["cloudTargets"]>(
+            env,
+            targetInput.tenantSub,
+            "home_infra:cloud_targets",
+            nowIso,
+          )
+        : Promise.resolve(null),
+    ]);
 
   const staleThreshold = space.staleThresholdMinutes || INSTANCE_CONFIG.homeInfra.staleThresholdMinutes;
+  const liveMerged =
+    collectorsRaw && Object.keys(collectorsRaw).length >= 2
+      ? mergeCollectorSnapshots(
+          collectorsRaw,
+          staleThreshold,
+          nowMs,
+          savedTopology ?? rawSnap?.topologyConfig,
+        )
+      : null;
+
+  const snapshot: HomeInfraStoredSnapshot | null = liveMerged
+    ? liveMerged
+    : rawSnap
+      ? {
+          ...rawSnap,
+          ...(rawSnap.topologyConfig || !savedTopology ? {} : { topologyConfig: savedTopology }),
+        }
+      : null;
+
   const deadman = deadmanRaw ?? defaultHomeInfraDeadman();
   const history = Array.isArray(historyRaw) ? historyRaw : [];
   let staleMinutes: number | null = null;
@@ -265,13 +541,17 @@ export async function persistTenantHomeInfraSnapshot(
   target: { tenantSub: string; tenantEmail: string; space: TenantSpaceRecord },
   body: HomeInfraPayload,
   nowMs = Date.now(),
-  opts: { skipAlertDispatch?: boolean } = {},
+  opts: { skipAlertDispatch?: boolean; replaceCollectors?: boolean } = {},
 ): Promise<{
   stored: HomeInfraStoredSnapshot;
   storageMode: "d1" | "memory_fallback";
+  collectorCount: number;
 }> {
   const nowIso = new Date(nowMs).toISOString();
-  const [historyRaw, deadmanRaw, savedTopology] = await Promise.all([
+  const [collectorsRaw, historyRaw, deadmanRaw, savedTopology] = await Promise.all([
+    opts.replaceCollectors
+      ? Promise.resolve(null)
+      : getTenantVaultEntry<StoredCollectorsMap>(env, target.tenantSub, VAULT_COLLECTORS_KEY, nowIso),
     getTenantVaultEntry<HomeInfraHistoryDay[]>(env, target.tenantSub, VAULT_HISTORY_KEY, nowIso),
     getTenantVaultEntry<HomeInfraDeadmanState>(env, target.tenantSub, VAULT_DEADMAN_KEY, nowIso),
     getTenantVaultEntry<PrivateTopologyOverride>(env, target.tenantSub, VAULT_TOPOLOGY_KEY, nowIso),
@@ -282,20 +562,52 @@ export async function persistTenantHomeInfraSnapshot(
       ? body.topologyConfig
       : savedTopology ?? undefined;
 
-  const normalized: HomeInfraStoredSnapshot = {
-    collectorHost: body.collectorHost.trim().slice(0, 80),
-    collectedAt: body.collectedAt || nowIso,
+  const cleanHost = body.collectorHost.trim().slice(0, 80);
+  const hostKey = normalizeCollectorKey(cleanHost);
+  const nextCollectors: StoredCollectorsMap = {};
+
+  if (collectorsRaw && typeof collectorsRaw === "object" && !opts.replaceCollectors) {
+    for (const [k, v] of Object.entries(collectorsRaw)) {
+      if (!v || typeof v.receivedAt !== "string") continue;
+      const age = nowMs - Date.parse(v.receivedAt);
+      if (Number.isFinite(age) && age <= COLLECTOR_RETENTION_MS) {
+        nextCollectors[k] = v;
+      }
+    }
+  }
+  nextCollectors[hostKey] = {
+    collectorHost: cleanHost,
     receivedAt: nowIso,
-    wan: body.wan,
-    localNodes: body.localNodes,
-    sites: body.sites,
-    backups: Array.isArray(body.backups) ? body.backups : [],
-    pveHosts: Array.isArray(body.pveHosts) ? body.pveHosts : undefined,
-    criticalNodeIds: Array.isArray(body.criticalNodeIds) ? body.criticalNodeIds : undefined,
-    ...(effectiveTopology ? { topologyConfig: effectiveTopology } : {}),
-    collector: body.collector,
-    derivedState: deriveHomeInfraState(body),
+    payload: {
+      ...body,
+      collectorHost: cleanHost,
+      collectedAt: body.collectedAt || nowIso,
+      backups: Array.isArray(body.backups) ? body.backups : [],
+    },
   };
+
+  // Cap total federated collectors to prevent unbounded growth
+  const allKeys = Object.keys(nextCollectors);
+  if (allKeys.length > MAX_FEDERATED_COLLECTORS) {
+    const oldest = allKeys
+      .sort(
+        (a, b) =>
+          Date.parse(nextCollectors[a]!.receivedAt) - Date.parse(nextCollectors[b]!.receivedAt),
+      )
+      .slice(0, allKeys.length - MAX_FEDERATED_COLLECTORS);
+    for (const k of oldest) {
+      if (k !== hostKey) delete nextCollectors[k];
+    }
+  }
+
+  const staleThreshold =
+    target.space.staleThresholdMinutes || INSTANCE_CONFIG.homeInfra.staleThresholdMinutes;
+  const normalized = mergeCollectorSnapshots(
+    nextCollectors,
+    staleThreshold,
+    nowMs,
+    effectiveTopology,
+  )!;
 
   const bucket: "ok" | "degraded" | "offline" =
     normalized.derivedState === "operational"
@@ -319,13 +631,13 @@ export async function persistTenantHomeInfraSnapshot(
       try {
         alertRes = await dispatchSpaceHomeInfraAlert(env, target.tenantSub, target.tenantEmail, {
           kind: "recovered",
-          subject: "[恢复] 私有网络与存储基础设施心跳已恢复 - OPL Status",
-          title: "私有网络与存储基础设施心跳恢复",
-          summary: `采集节点 ${normalized.collectorHost} 已恢复正常心跳推送，多站点探针当前状态：${normalized.derivedState}。`,
+          subject: "[恢复] 私有网络与算力基础设施心跳已恢复 - OPL Status",
+          title: "私有网络与算力基础设施心跳恢复",
+          summary: `采集节点 ${cleanHost} 已恢复正常心跳推送，当前空间状态：${normalized.derivedState}。`,
           details: [
             `原失联起点：${nextDeadman.staleSince ?? "未知"}`,
             `恢复时间：${nowIso}`,
-            `站点与本地节点数：${normalized.sites.length} 站点 / ${normalized.localNodes.length} 本地节点`,
+            `站点与节点数：${normalized.sites.length} 站点 / ${normalized.localNodes.length} 节点`,
           ],
           occurredAt: nowIso,
         });
@@ -342,7 +654,7 @@ export async function persistTenantHomeInfraSnapshot(
         at: nowIso,
         kind: "recovered",
         status: alertRes.status,
-        summary: `${normalized.collectorHost} 心跳恢复`,
+        summary: `${cleanHost} 心跳恢复`,
         detail: alertRes.detail,
       }),
     };
@@ -356,6 +668,7 @@ export async function persistTenantHomeInfraSnapshot(
 
   const writes: Array<Promise<"d1" | "memory_fallback">> = [
     setTenantVaultEntry(env, target.tenantSub, VAULT_SNAPSHOT_KEY, normalized, HOME_INFRA_SNAPSHOT_TTL_SEC, nowMs),
+    setTenantVaultEntry(env, target.tenantSub, VAULT_COLLECTORS_KEY, nextCollectors, HOME_INFRA_SNAPSHOT_TTL_SEC, nowMs),
     setTenantVaultEntry(env, target.tenantSub, VAULT_HISTORY_KEY, nextHistory, HOME_INFRA_HISTORY_TTL_SEC, nowMs),
     setTenantVaultEntry(env, target.tenantSub, VAULT_DEADMAN_KEY, nextDeadman, HOME_INFRA_HISTORY_TTL_SEC, nowMs),
   ];
@@ -374,7 +687,76 @@ export async function persistTenantHomeInfraSnapshot(
   const modes = await Promise.all(writes);
   const storageMode = modes.includes("memory_fallback") ? "memory_fallback" : "d1";
   invalidateStatusCache(env.DB);
-  return { stored: normalized, storageMode };
+  return {
+    stored: normalized,
+    storageMode,
+    collectorCount: Object.keys(nextCollectors).length,
+  };
+}
+
+export async function removeCollectorFromTenantSpace(
+  env: Env,
+  target: { tenantSub: string; tenantEmail: string; space: TenantSpaceRecord },
+  collectorHostRaw: string,
+  nowMs = Date.now(),
+): Promise<{ removed: boolean; remainingCollectors: number }> {
+  const nowIso = new Date(nowMs).toISOString();
+  const hostKey = normalizeCollectorKey(collectorHostRaw);
+  if (!hostKey) return { removed: false, remainingCollectors: 0 };
+
+  const [collectorsRaw, savedTopology] = await Promise.all([
+    getTenantVaultEntry<StoredCollectorsMap>(env, target.tenantSub, VAULT_COLLECTORS_KEY, nowIso),
+    getTenantVaultEntry<PrivateTopologyOverride>(env, target.tenantSub, VAULT_TOPOLOGY_KEY, nowIso),
+  ]);
+
+  if (!collectorsRaw || !(hostKey in collectorsRaw)) {
+    return {
+      removed: false,
+      remainingCollectors: collectorsRaw ? Object.keys(collectorsRaw).length : 0,
+    };
+  }
+
+  const nextCollectors: StoredCollectorsMap = { ...collectorsRaw };
+  delete nextCollectors[hostKey];
+  const remaining = Object.keys(nextCollectors).length;
+
+  if (remaining === 0) {
+    await Promise.all([
+      deleteTenantVaultEntry(env.DB, target.tenantSub, VAULT_COLLECTORS_KEY),
+      deleteTenantVaultEntry(env.DB, target.tenantSub, VAULT_SNAPSHOT_KEY),
+    ]);
+  } else {
+    const staleThreshold =
+      target.space.staleThresholdMinutes || INSTANCE_CONFIG.homeInfra.staleThresholdMinutes;
+    const rebuilt = mergeCollectorSnapshots(
+      nextCollectors,
+      staleThreshold,
+      nowMs,
+      savedTopology ?? undefined,
+    );
+    await Promise.all([
+      setTenantVaultEntry(
+        env,
+        target.tenantSub,
+        VAULT_COLLECTORS_KEY,
+        nextCollectors,
+        HOME_INFRA_SNAPSHOT_TTL_SEC,
+        nowMs,
+      ),
+      rebuilt
+        ? setTenantVaultEntry(
+            env,
+            target.tenantSub,
+            VAULT_SNAPSHOT_KEY,
+            rebuilt,
+            HOME_INFRA_SNAPSHOT_TTL_SEC,
+            nowMs,
+          )
+        : deleteTenantVaultEntry(env.DB, target.tenantSub, VAULT_SNAPSHOT_KEY),
+    ]);
+  }
+  invalidateStatusCache(env.DB);
+  return { removed: true, remainingCollectors: remaining };
 }
 
 export async function handleIngestHomeInfra(request: Request, env: Env): Promise<Response> {
@@ -407,6 +789,7 @@ export async function handleIngestHomeInfra(request: Request, env: Env): Promise
     ok: true,
     tenantSub: auth.tenantSub,
     collectorHost: res.stored.collectorHost,
+    collectorCount: res.collectorCount,
     derivedState: res.stored.derivedState,
     receivedAt: nowIso,
     storageMode: res.storageMode,
@@ -419,16 +802,34 @@ async function evaluateSingleTenantHomeInfraDeadman(
   nowMs: number,
   nowIso: string,
 ): Promise<void> {
-  const snapshot = await getTenantVaultEntry<HomeInfraStoredSnapshot>(
-    env,
-    space.tenantSub,
-    VAULT_SNAPSHOT_KEY,
-    nowIso,
-  );
-  if (!snapshot?.receivedAt) return;
+  const [snapshotRaw, collectorsRaw, savedTopology] = await Promise.all([
+    getTenantVaultEntry<HomeInfraStoredSnapshot>(env, space.tenantSub, VAULT_SNAPSHOT_KEY, nowIso),
+    getTenantVaultEntry<StoredCollectorsMap>(env, space.tenantSub, VAULT_COLLECTORS_KEY, nowIso),
+    getTenantVaultEntry<PrivateTopologyOverride>(env, space.tenantSub, VAULT_TOPOLOGY_KEY, nowIso),
+  ]);
+  if (!snapshotRaw?.receivedAt) return;
 
   const staleThreshold = space.staleThresholdMinutes || INSTANCE_CONFIG.homeInfra.staleThresholdMinutes;
-  const staleMs = nowMs - Date.parse(snapshot.receivedAt);
+  if (collectorsRaw && Object.keys(collectorsRaw).length >= 2) {
+    const refreshed = mergeCollectorSnapshots(
+      collectorsRaw,
+      staleThreshold,
+      nowMs,
+      savedTopology ?? snapshotRaw.topologyConfig,
+    );
+    if (refreshed && refreshed.derivedState !== snapshotRaw.derivedState) {
+      await setTenantVaultEntry(
+        env,
+        space.tenantSub,
+        VAULT_SNAPSHOT_KEY,
+        refreshed,
+        HOME_INFRA_SNAPSHOT_TTL_SEC,
+        nowMs,
+      );
+    }
+  }
+
+  const staleMs = nowMs - Date.parse(snapshotRaw.receivedAt);
   if (!Number.isFinite(staleMs) || staleMs < staleThreshold * 60_000) return;
 
   const [historyRaw, deadmanRaw] = await Promise.all([
@@ -455,13 +856,13 @@ async function evaluateSingleTenantHomeInfraDeadman(
     try {
       alertRes = await dispatchSpaceHomeInfraAlert(env, space.tenantSub, space.tenantEmail, {
         kind: "stale_alert",
-        subject: "[告警] 私有网络与存储基础设施采集失联 - OPL Status",
-        title: "私有网络与存储基础设施失联告警",
-        summary: `采集节点 ${snapshot.collectorHost} 已超过 ${staleMin} 分钟未上报心跳（可能断网、停电或采集器离线）。`,
+        subject: "[告警] 私有网络与算力基础设施采集失联 - OPL Status",
+        title: "私有网络与算力基础设施失联告警",
+        summary: `采集节点 ${snapshotRaw.collectorHost} 已超过 ${staleMin} 分钟未上报心跳（可能断网、停电或采集器离线）。`,
         details: [
-          `最后上报：${snapshot.receivedAt}`,
+          `最后上报：${snapshotRaw.receivedAt}`,
           `超时阈值：${staleThreshold} 分钟`,
-          `采集宿主机：${snapshot.collectorHost}`,
+          `采集宿主机：${snapshotRaw.collectorHost}`,
         ],
         occurredAt: nowIso,
       });
@@ -472,14 +873,14 @@ async function evaluateSingleTenantHomeInfraDeadman(
 
   const nextDeadman: HomeInfraDeadmanState = {
     status: "stale",
-    staleSince: snapshot.receivedAt,
+    staleSince: snapshotRaw.receivedAt,
     lastAlertAt: nowIso,
     lastRecoveryAt: deadman.lastRecoveryAt,
     recentEvents: appendDeadmanEvent(deadman.recentEvents, {
       at: nowIso,
       kind: "stale_alert",
       status: alertRes.status,
-      summary: `${snapshot.collectorHost} 超过 ${staleMin} 分钟未上报心跳`,
+      summary: `${snapshotRaw.collectorHost} 超过 ${staleMin} 分钟未上报心跳`,
       detail: alertRes.detail,
     }),
   };

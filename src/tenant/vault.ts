@@ -162,6 +162,22 @@ export async function setTenantVaultEntry(
   }
 }
 
+export async function deleteTenantVaultEntry(
+  db: D1Database,
+  tenantSub: string,
+  entryKey: string,
+): Promise<void> {
+  getTenantMemMap(db).delete(`${tenantSub}::${entryKey}`);
+  try {
+    await db
+      .prepare(`DELETE FROM tenant_vault_entries WHERE tenant_sub = ?1 AND entry_key = ?2`)
+      .bind(tenantSub, entryKey)
+      .run();
+  } catch (err) {
+    if (!isD1QuotaError(err)) throw err;
+  }
+}
+
 export async function ensureTenantSpace(
   env: Env,
   params: {

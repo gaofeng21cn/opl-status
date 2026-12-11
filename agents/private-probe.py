@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""OPL Status Universal Zero-Dependency Private Space Telemetry Probe.
+"""OPL Status Universal Zero-Dependency Shared & Private Space Telemetry Probe.
 
-Runs on macOS, Linux, Proxmox VE, NAS appliances, and Raspberry Pi using only
-the Python 3.9+ standard library. Collects local host vitals, auto-discovers
-the default LAN gateway & WAN RTT, optionally probes user-specified LAN/HTTP
-nodes, backup directories, and UniFi Site Manager API, and pushes an encrypted
-tenant snapshot to /api/ingest/home-infra using a self-service `opls_` token.
+Runs on Linux (bare-metal, Ubuntu/Rocky GPU workstations, WSL2, Proxmox VE),
+macOS (Apple Silicon & Intel), NAS appliances, and Raspberry Pi using only the
+Python 3.9+ standard library. Collects local CPU/RAM/Disk vitals, auto-detects
+NVIDIA CUDA / Apple Silicon / AMD ROCm GPUs (compute utilization, VRAM, temp,
+power, active compute PID count), checks extra dataset mounts, probes optional
+LAN/HTTP nodes & backup directories, and pushes an encrypted snapshot to
+/api/ingest/home-infra using a self-service `opls_` token (supporting multi-node
+federated cluster aggregation on Shared Spaces such as `/spaces/lab-compute`).
 """
 
 from __future__ import annotations
@@ -52,6 +55,9 @@ def load_env_file(path_str: str) -> None:
 
 
 def detect_primary_lan_ip() -> str:
+    override_ip = env_str("COLLECTOR_IP")
+    if override_ip:
+        return override_ip
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.settimeout(1.0)
@@ -134,7 +140,7 @@ def http_probe(url: str, timeout: float = 3.5) -> tuple[bool, float | None, str]
     if env_str("PROBE_INSECURE_TLS") in ("1", "true", "yes"):
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
-    req = urllib.request.Request(url, headers={"User-Agent": "opl-status-private-probe/1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "opl-status-private-probe/1.1"})
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
             ms = round((time.perf_counter() - t0) * 1000.0, 1)
@@ -146,6 +152,274 @@ def http_probe(url: str, timeout: float = 3.5) -> tuple[bool, float | None, str]
         return ok, ms, f"HTTP {e.code}"
     except Exception as e:
         return False, None, str(e)[:60]
+
+
+def parse_opt_float(val: str) -> float | None:
+    cleaned = val.strip()
+    if not cleaned or cleaned.lower() in ("n/a", "[not supported]", "none", "null"):
+        return None
+    try:
+        return round(float(cleaned), 1)
+    except ValueError:
+        return None
+
+
+def find_nvidia_smi() -> str | None:
+    found = shutil.which("nvidia-smi")
+    if found:
+        return found
+    for candidate in ("/usr/bin/nvidia-smi", "/usr/local/bin/nvidia-smi", "/usr/lib/wsl/lib/nvidia-smi"):
+        if Path(candidate).is_file():
+            return candidate
+    return None
+
+
+def read_gpu_vitals(mem_total_mib: float, mem_avail_mib: float) -> list[dict[str, Any]]:
+    if env_str("PROBE_DISABLE_GPU") in ("1", "true", "yes"):
+        return []
+
+    nvidia_bin = find_nvidia_smi()
+    if nvidia_bin:
+        try:
+            gpu_out = subprocess.check_output(
+                [
+                    nvidia_bin,
+                    "--query-gpu=index,uuid,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw",
+                    "--format=csv,noheader,nounits",
+                ],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=3.0,
+            )
+            proc_counts: dict[str, int] = {}
+            try:
+                proc_out = subprocess.check_output(
+                    [
+                        nvidia_bin,
+                        "--query-compute-apps=gpu_uuid,pid",
+                        "--format=csv,noheader,nounits",
+                    ],
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                    timeout=2.5,
+                )
+                for raw_ln in proc_out.splitlines():
+                    parts = [p.strip() for p in raw_ln.split(",")]
+                    if len(parts) >= 2 and parts[0] and parts[1].isdigit():
+                        proc_counts[parts[0]] = proc_counts.get(parts[0], 0) + 1
+            except Exception:
+                pass
+
+            gpus: list[dict[str, Any]] = []
+            for idx_fallback, raw_ln in enumerate(gpu_out.splitlines()):
+                if not raw_ln.strip():
+                    continue
+                parts = [p.strip() for p in raw_ln.split(",")]
+                if len(parts) < 6:
+                    continue
+                try:
+                    gpu_idx = int(parts[0])
+                except ValueError:
+                    gpu_idx = idx_fallback
+                gpu_uuid = parts[1]
+                gpu_name = re.sub(r"^NVIDIA\s+GeForce\s+", "", parts[2]).strip() or parts[2]
+                gpu_name = re.sub(r"^NVIDIA\s+", "", gpu_name).strip() or gpu_name
+                util_pct = parse_opt_float(parts[3])
+                vram_used = parse_opt_float(parts[4])
+                vram_total = parse_opt_float(parts[5])
+                temp_c = parse_opt_float(parts[6]) if len(parts) > 6 else None
+                power_w = parse_opt_float(parts[7]) if len(parts) > 7 else None
+                gpus.append(
+                    {
+                        "index": gpu_idx,
+                        "name": gpu_name[:48],
+                        "vendor": "nvidia",
+                        "utilPct": util_pct,
+                        "vramUsedMib": vram_used,
+                        "vramTotalMib": vram_total,
+                        "tempC": temp_c,
+                        "powerW": power_w,
+                        "activeProcs": proc_counts.get(gpu_uuid, 0),
+                    }
+                )
+            if gpus:
+                return gpus
+        except Exception:
+            pass
+
+    rocm_bin = shutil.which("rocm-smi")
+    if rocm_bin:
+        try:
+            rocm_out = subprocess.check_output(
+                [rocm_bin, "--showproductname", "--showuse", "--showmeminfo", "vram", "--showtemp", "--json"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=3.0,
+            )
+            rocm_json = json.loads(rocm_out)
+            gpus = []
+            for idx, (card_key, card_val) in enumerate(sorted(rocm_json.items())):
+                if not card_key.startswith("card") or not isinstance(card_val, dict):
+                    continue
+                name = str(card_val.get("Card series") or card_val.get("Card model") or f"AMD GPU {idx}")
+                util = parse_opt_float(str(card_val.get("GPU use (%)", "")))
+                v_used_b = parse_opt_float(str(card_val.get("VRAM Total Used Memory (B)", "")))
+                v_tot_b = parse_opt_float(str(card_val.get("VRAM Total Memory (B)", "")))
+                temp = parse_opt_float(str(card_val.get("Temperature (Sensor edge) (C)", "")))
+                gpus.append(
+                    {
+                        "index": idx,
+                        "name": name[:48],
+                        "vendor": "amd",
+                        "utilPct": util,
+                        "vramUsedMib": round(v_used_b / (1024.0 * 1024.0), 1) if v_used_b is not None else None,
+                        "vramTotalMib": round(v_tot_b / (1024.0 * 1024.0), 1) if v_tot_b is not None else None,
+                        "tempC": temp,
+                        "powerW": None,
+                        "activeProcs": None,
+                    }
+                )
+            if gpus:
+                return gpus
+        except Exception:
+            pass
+
+    if (
+        platform.system().lower() == "darwin"
+        and platform.machine().lower() in ("arm64", "aarch64")
+        and env_str("REPORT_APPLE_GPU", "1") not in ("0", "false", "no")
+    ):
+        try:
+            chip = subprocess.check_output(
+                ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=1.5,
+            ).strip()
+            gpu_cores: int | None = None
+            try:
+                ioreg_out = subprocess.check_output(
+                    ["/usr/sbin/ioreg", "-r", "-d", "1", "-c", "IOAccelerator"],
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                    timeout=2.0,
+                )
+                m_cores = re.search(r'"gpu-core-count"\s*=\s*(\d+)', ioreg_out)
+                if m_cores:
+                    gpu_cores = int(m_cores.group(1))
+            except Exception:
+                pass
+            label = f"{chip} ({gpu_cores}-core GPU)" if gpu_cores else f"{chip} Unified GPU"
+            mem_used = max(0.0, round(mem_total_mib - mem_avail_mib, 1)) if mem_total_mib > 0 else None
+            return [
+                {
+                    "index": 0,
+                    "name": label[:48],
+                    "vendor": "apple",
+                    "utilPct": None,
+                    "vramUsedMib": mem_used,
+                    "vramTotalMib": round(mem_total_mib, 1) if mem_total_mib > 0 else None,
+                    "tempC": None,
+                    "powerW": None,
+                    "activeProcs": None,
+                }
+            ]
+        except Exception:
+            pass
+
+    return []
+
+
+def read_extra_disks(spec: str) -> tuple[dict[str, str], bool]:
+    """Parse PROBE_DISKS='/data=共享数据集,/scratch=NVMe暂存盘'."""
+    metrics: dict[str, str] = {}
+    any_degraded = False
+    if not spec:
+        return metrics, any_degraded
+    for raw_item in spec.split(","):
+        item = raw_item.strip()
+        if not item:
+            continue
+        if "=" in item:
+            path_part, label_part = item.split("=", 1)
+            mount_path = path_part.strip()
+            label = label_part.strip() or mount_path
+        else:
+            mount_path = item
+            label = mount_path
+        p = Path(mount_path).expanduser()
+        if not p.exists():
+            metrics[f"存储 · {label}"] = f"未挂载 ({mount_path})"
+            any_degraded = True
+            continue
+        try:
+            du = shutil.disk_usage(p)
+            if du.total <= 0:
+                continue
+            used_gib = round(du.used / (1024.0 ** 3), 1)
+            total_gib = round(du.total / (1024.0 ** 3), 1)
+            pct = round((du.used / du.total) * 100.0, 1)
+            if pct >= 92.0:
+                any_degraded = True
+            metrics[f"存储 · {label}"] = f"{used_gib} / {total_gib} GiB ({pct}%)"
+        except OSError:
+            metrics[f"存储 · {label}"] = "读取失败"
+            any_degraded = True
+    return metrics, any_degraded
+
+
+def summarize_gpus_headline(gpus: list[dict[str, Any]]) -> tuple[str, dict[str, str]]:
+    if not gpus:
+        return "", {}
+    metrics: dict[str, str] = {}
+    if len(gpus) == 1 and gpus[0].get("vendor") == "apple":
+        g = gpus[0]
+        v_used = g.get("vramUsedMib")
+        v_tot = g.get("vramTotalMib")
+        if isinstance(v_used, (int, float)) and isinstance(v_tot, (int, float)) and v_tot > 0:
+            pct = round((v_used / v_tot) * 100.0, 1)
+            metrics["统一内存 GPU"] = f"{g['name']} · {round(v_used / 1024.0, 1)} / {round(v_tot / 1024.0, 1)} GiB ({pct}%)"
+        else:
+            metrics["统一内存 GPU"] = str(g["name"])
+        return str(g["name"]), metrics
+
+    idle_cards = 0
+    total_vram_used = 0.0
+    total_vram_cap = 0.0
+    first_name = str(gpus[0].get("name") or "GPU")
+    same_model = all(str(g.get("name")) == first_name for g in gpus)
+    model_summary = f"{len(gpus)}× {first_name}" if (len(gpus) > 1 and same_model) else (
+        first_name if len(gpus) == 1 else f"{len(gpus)}× GPU"
+    )
+
+    for g in gpus:
+        u = g.get("utilPct")
+        vu = g.get("vramUsedMib")
+        vt = g.get("vramTotalMib")
+        vpct = (float(vu) / float(vt) * 100.0) if isinstance(vu, (int, float)) and isinstance(vt, (int, float)) and vt > 0 else 0.0
+        if (u is None or float(u) < 15.0) and vpct < 20.0:
+            idle_cards += 1
+        if isinstance(vu, (int, float)) and isinstance(vt, (int, float)) and vt > 0:
+            total_vram_used += float(vu)
+            total_vram_cap += float(vt)
+        bits = [str(g.get("name") or "GPU")]
+        if isinstance(u, (int, float)):
+            bits.append(f"算力 {u:.0f}%")
+        if isinstance(vu, (int, float)) and isinstance(vt, (int, float)) and vt > 0:
+            bits.append(f"显存 {vu / 1024.0:.1f}/{vt / 1024.0:.1f} GiB")
+        if isinstance(g.get("tempC"), (int, float)):
+            bits.append(f"{float(g['tempC']):.0f}°C")
+        if isinstance(g.get("activeProcs"), int) and g["activeProcs"] > 0:
+            bits.append(f"{g['activeProcs']} 进程")
+        metrics[f"GPU #{g.get('index', 0)}"] = " · ".join(bits)
+
+    vram_str = (
+        f"显存 {total_vram_used / 1024.0:.1f}/{total_vram_cap / 1024.0:.1f} GiB"
+        if total_vram_cap > 0
+        else ""
+    )
+    headline = f"{model_summary} (空闲 {idle_cards}/{len(gpus)}{f' · {vram_str}' if vram_str else ''})"
+    return headline, metrics
 
 
 def read_host_vitals() -> dict[str, Any]:
@@ -219,7 +493,14 @@ def read_host_vitals() -> dict[str, Any]:
     except OSError:
         disk_used_pct = 0.0
 
+    gpus = read_gpu_vitals(mem_total_mib, mem_avail_mib)
+    if temp_c is None and gpus:
+        gpu_temps = [float(g["tempC"]) for g in gpus if isinstance(g.get("tempC"), (int, float))]
+        if gpu_temps:
+            temp_c = round(max(gpu_temps), 1)
+
     return {
+        "cpuCount": cpu_count,
         "load1": round(load1, 2),
         "load5": round(load5, 2),
         "load15": round(load15, 2),
@@ -229,6 +510,7 @@ def read_host_vitals() -> dict[str, Any]:
         "diskUsedPct": disk_used_pct,
         "tempC": temp_c,
         "uptimeSec": uptime_sec,
+        "gpus": gpus,
     }
 
 
@@ -274,7 +556,7 @@ def parse_custom_nodes(spec: str) -> list[dict[str, Any]]:
                     target_spec = target_spec[:last_at]
                     category = "pve" if cand == "compute" else cand
 
-        node_id = f"custom-{idx + 1}-{slugify(name)}"[:48]
+        node_id = f"custom-{slugify(name)}"[:48]
         if target_spec.startswith(("http://", "https://")):
             parsed = urllib.parse.urlparse(target_spec)
             ip_label = parsed.hostname or target_spec
@@ -409,7 +691,7 @@ def parse_backup_dirs(spec: str) -> list[dict[str, Any]]:
 def fetch_unifi_sites(api_key: str) -> list[dict[str, Any]]:
     if not api_key:
         return []
-    headers = {"X-API-KEY": api_key, "Accept": "application/json", "User-Agent": "opl-private-probe/1.0"}
+    headers = {"X-API-KEY": api_key, "Accept": "application/json", "User-Agent": "opl-private-probe/1.1"}
     try:
         req_h = urllib.request.Request("https://api.ui.com/v1/hosts", headers=headers)
         with urllib.request.urlopen(req_h, timeout=8) as r:
@@ -462,6 +744,7 @@ def fetch_unifi_sites(api_key: str) -> list[dict[str, Any]]:
                 "state": "operational" if connected and online == len(devs) else ("degraded" if connected else "outage"),
                 "deviceTotal": total,
                 "deviceOnline": online if devs else (1 if connected else 0),
+                "coreDevices": [],
                 "devices": devs,
             }
         )
@@ -471,12 +754,17 @@ def fetch_unifi_sites(api_key: str) -> list[dict[str, Any]]:
 def build_payload() -> dict[str, Any]:
     now_iso = dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     hostname = env_str("COLLECTOR_HOST") or socket.gethostname().split(".")[0] or "private-node"
-    site_name = env_str("SPACE_SITE_NAME") or f"{hostname} 私有空间"
+    display_name = env_str("HOST_DISPLAY_NAME") or hostname
+    role_label = env_str("HOST_ROLE_LABEL") or "算力与采集节点"
+    site_name = env_str("SPACE_SITE_NAME") or f"{hostname} 监控空间"
     lan_ip = detect_primary_lan_ip()
     vitals = read_host_vitals()
+    extra_disk_metrics, extra_disk_degraded = read_extra_disks(env_str("PROBE_DISKS"))
+    gpu_headline, gpu_metrics = summarize_gpus_headline(vitals["gpus"])
 
     wan_rtt = tcp_rtt_ms("1.1.1.1", 443, timeout=1.5) or tcp_rtt_ms("223.5.5.5", 443, timeout=1.5)
-    gw_ip = env_str("GATEWAY_IP") or detect_default_gateway()
+    skip_gw = env_str("SKIP_DEFAULT_GATEWAY") in ("1", "true", "yes")
+    gw_ip = None if skip_gw else (env_str("GATEWAY_IP") or detect_default_gateway())
 
     local_nodes: list[dict[str, Any]] = []
     if gw_ip:
@@ -501,25 +789,42 @@ def build_payload() -> dict[str, Any]:
 
     mem_used = max(0.0, vitals["memTotalMib"] - vitals["memAvailMib"])
     mem_pct = round((mem_used / vitals["memTotalMib"]) * 100.0, 1) if vitals["memTotalMib"] > 0 else 0.0
-    host_degraded = vitals["diskUsedPct"] >= 92.0 or mem_pct >= 94.0
+    gpu_hot = any(
+        isinstance(g.get("tempC"), (int, float)) and float(g["tempC"]) >= 87.0
+        for g in vitals["gpus"]
+    )
+    host_degraded = (
+        vitals["diskUsedPct"] >= 92.0
+        or mem_pct >= 94.0
+        or extra_disk_degraded
+        or gpu_hot
+    )
+    host_node_id = f"host-{slugify(hostname)}"[:48]
+    base_summary = f"CPU {vitals['cpuPct']}% · 内存 {mem_pct}% · 磁盘 {vitals['diskUsedPct']}%"
+    full_summary = f"{gpu_headline} · {base_summary}" if gpu_headline else base_summary
+
     local_nodes.append(
         {
-            "id": f"host-{slugify(hostname)}"[:48],
-            "name": hostname,
+            "id": host_node_id,
+            "name": display_name,
             "category": "pve",
             "ip": lan_ip,
             "ok": True,
             "state": "degraded" if host_degraded else "operational",
             "latencyMs": 0.1,
-            "summary": f"CPU {vitals['cpuPct']}% · 内存 {mem_pct}% · 磁盘 {vitals['diskUsedPct']}%",
+            "collectorHost": hostname,
+            "summary": full_summary,
             "metrics": {
-                "操作系统": f"{platform.system()} {platform.machine()}",
-                "CPU 负载": f"{vitals['load1']} / {vitals['load5']} / {vitals['load15']}",
+                "节点角色": role_label,
+                "操作系统": f"{platform.system()} {platform.machine()} ({vitals['cpuCount']} 核)",
+                **gpu_metrics,
+                "CPU 负载": f"{vitals['load1']} / {vitals['load5']} / {vitals['load15']} ({vitals['cpuPct']}%)",
                 "内存": f"{round(mem_used)} / {round(vitals['memTotalMib'])} MiB ({mem_pct}%)"
                 if vitals["memTotalMib"] > 0
                 else "N/A",
                 "根磁盘": f"{vitals['diskUsedPct']}%",
-                **({"温度": f"{vitals['tempC']}°C"} if vitals["tempC"] is not None else {}),
+                **extra_disk_metrics,
+                **({"最高温度": f"{vitals['tempC']}°C"} if vitals["tempC"] is not None else {}),
             },
         }
     )
@@ -545,6 +850,30 @@ def build_payload() -> dict[str, Any]:
             }
         ]
 
+    host_vitals_entry: dict[str, Any] = {
+        "id": host_node_id,
+        "nodeId": host_node_id,
+        "hostName": hostname,
+        "displayName": display_name,
+        "roleLabel": role_label,
+        "ip": lan_ip,
+        "collectorHost": hostname,
+        "isCollector": True,
+        "ok": True,
+        "state": "degraded" if host_degraded else "operational",
+        "load1": vitals["load1"],
+        "load5": vitals["load5"],
+        "load15": vitals["load15"],
+        "cpuPct": vitals["cpuPct"],
+        "memTotalMib": vitals["memTotalMib"],
+        "memAvailMib": vitals["memAvailMib"],
+        "diskUsedPct": vitals["diskUsedPct"],
+        "tempC": vitals["tempC"],
+        "uptimeSec": vitals["uptimeSec"],
+    }
+    if vitals["gpus"]:
+        host_vitals_entry["gpus"] = vitals["gpus"]
+
     payload: dict[str, Any] = {
         "collectorHost": hostname,
         "collectedAt": now_iso,
@@ -559,28 +888,7 @@ def build_payload() -> dict[str, Any]:
         "localNodes": local_nodes,
         "sites": sites,
         "backups": backups,
-        "pveHosts": [
-            {
-                "id": f"host-{slugify(hostname)}"[:48],
-                "nodeId": f"host-{slugify(hostname)}"[:48],
-                "hostName": hostname,
-                "displayName": hostname,
-                "roleLabel": "主采集节点",
-                "ip": lan_ip,
-                "isCollector": True,
-                "ok": True,
-                "state": "degraded" if host_degraded else "operational",
-                "load1": vitals["load1"],
-                "load5": vitals["load5"],
-                "load15": vitals["load15"],
-                "cpuPct": vitals["cpuPct"],
-                "memTotalMib": vitals["memTotalMib"],
-                "memAvailMib": vitals["memAvailMib"],
-                "diskUsedPct": vitals["diskUsedPct"],
-                "tempC": vitals["tempC"],
-                "uptimeSec": vitals["uptimeSec"],
-            }
-        ],
+        "pveHosts": [host_vitals_entry],
         "collector": {
             "load1": vitals["load1"],
             "load5": vitals["load5"],
@@ -651,25 +959,32 @@ def handle_uninstall() -> int:
     return 0
 
 
-def parse_cli_flag(flag: str) -> str:
-    if flag in sys.argv:
-        idx = sys.argv.index(flag)
-        if idx + 1 < len(sys.argv):
-            return sys.argv[idx + 1].strip()
-    for arg in sys.argv[1:]:
-        if arg.startswith(f"{flag}="):
-            return arg.split("=", 1)[1].strip()
+def parse_cli_flag(*flags: str) -> str:
+    for flag in flags:
+        if flag in sys.argv:
+            idx = sys.argv.index(flag)
+            if idx + 1 < len(sys.argv):
+                return sys.argv[idx + 1].strip()
+        for arg in sys.argv[1:]:
+            if arg.startswith(f"{flag}="):
+                return arg.split("=", 1)[1].strip()
     return ""
 
 
 def handle_install() -> int:
-    url_arg = parse_cli_flag("--url").rstrip("/")
+    url_arg = parse_cli_flag("--url", "--endpoint").rstrip("/")
     token_arg = parse_cli_flag("--token")
-    site_arg = parse_cli_flag("--site")
+    site_arg = parse_cli_flag("--site", "--site-name")
+    display_arg = parse_cli_flag("--display-name")
+    role_arg = parse_cli_flag("--role")
+    disks_arg = parse_cli_flag("--disks")
     nodes_arg = parse_cli_flag("--nodes")
     backups_arg = parse_cli_flag("--backups")
     if not url_arg or not token_arg:
-        sys.stderr.write("Usage: python3 private-probe.py --install --url <ORIGIN> --token <opls_token> [--site 'My Lab']\n")
+        sys.stderr.write(
+            "Usage: python3 private-probe.py --install --url <ORIGIN> --token <opls_token> "
+            "[--site '课题组计算资源池'] [--display-name 'GPU-01 (2x4090)'] [--role '深度学习训练节点'] [--disks '/data=共享数据盘']\n"
+        )
         return 2
 
     bin_path, env_path = resolve_install_paths()
@@ -690,19 +1005,29 @@ def handle_install() -> int:
                 existing[k.strip()] = v.strip().strip('"').strip("'")
 
     host_short = socket.gethostname().split(".")[0] or "private-node"
-    final_site = site_arg or existing.get("SPACE_SITE_NAME") or f"{host_short} 私有空间"
+    final_site = site_arg or existing.get("SPACE_SITE_NAME") or f"{host_short} 监控空间"
+    final_display = display_arg or existing.get("HOST_DISPLAY_NAME", "")
+    final_role = role_arg or existing.get("HOST_ROLE_LABEL", "")
+    final_disks = disks_arg or existing.get("PROBE_DISKS", "")
     final_nodes = nodes_arg or existing.get("PROBE_NODES", "")
     final_backups = backups_arg or existing.get("PROBE_BACKUPS", "")
     final_unifi = existing.get("UNIFI_API_KEY", "")
 
     env_content = "\n".join(
         [
-            "# OPL Status Private Space Probe Configuration (0600)",
+            "# OPL Status Shared & Private Space Probe Configuration (0600)",
             f'STATUS_INGEST_URL="{url_arg}"',
             f'STATUS_TENANT_TOKEN="{token_arg}"',
             f'SPACE_SITE_NAME="{final_site}"',
             "",
-            "# 可选：局域网其他设备或 HTTP 服务（逗号分隔：名称=IP[:端口][@类别] 或 名称=https://地址）",
+            "# 可选：自定义本机在大屏上显示的名称与角色（多台算力机联合上报至同一共享大屏时尤为直观）",
+            f'HOST_DISPLAY_NAME="{final_display}"',
+            f'HOST_ROLE_LABEL="{final_role}"',
+            "",
+            "# 可选：额外挂载的数据盘或高速暂存盘容量监控（逗号分隔：挂载路径=显示名）",
+            f'PROBE_DISKS="{final_disks}"',
+            "",
+            "# 可选：局域网其他设备或 HTTP 推理服务（逗号分隔：名称=IP[:端口][@类别] 或 名称=https://地址）",
             "# 类别支持：compute / nas / router / gateway / power / service",
             f'PROBE_NODES="{final_nodes}"',
             "",
@@ -835,7 +1160,7 @@ def run_default_push() -> int:
         headers={
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json; charset=utf-8",
-            "User-Agent": "opl-status-private-probe/1.0",
+            "User-Agent": "opl-status-private-probe/1.1",
         },
     )
     try:

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { handleHttpRequest } from "../src/api.ts";
 import { sha256Hex, signPayload } from "../src/auth/oidc.ts";
+import { mergeCollectorSnapshots } from "../src/routes/home-infra.ts";
 import type { Env, HomeInfraView, SharedSpaceSummaryItem } from "../src/types.ts";
 import { createTestD1 } from "./d1-mock.ts";
 import { makeEnv } from "./helpers.ts";
@@ -332,5 +333,213 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
     );
     expect(spaHtmlResp.status).toBe(200);
     expect(spaHtmlResp.headers.get("Content-Type")).toContain("text/html");
+  });
+
+  it("federates multiple GPU compute nodes into one shared cluster dashboard, marks individual stale hosts offline, and allows Space Admin retirement", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      TENANT_VAULT_KEY: "federated-gpu-vault-master-secret-32chars!",
+    });
+
+    const adminCookie = await issueSignedSession(env, {
+      sub: "10",
+      email: "pi@lab.example.org",
+      name: "Lab PI",
+      role: "admin",
+    });
+    const viewerCookie = await issueSignedSession(env, {
+      sub: "11",
+      email: "student@lab.example.org",
+      name: "Lab Student",
+      role: "user",
+    });
+
+    await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/spaces`, {
+        method: "POST",
+        headers: {
+          Origin: env.APP_ORIGIN,
+          Cookie: adminCookie,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          slug: "lab-compute",
+          name: "课题组计算资源",
+          visibilityMode: "internal_members",
+          viewerDomains: ["lab.example.org"],
+          hideIpForViewers: false,
+        }),
+      }),
+      env,
+    );
+
+    const { token } = (await (
+      await handleHttpRequest(
+        new Request(`${env.APP_ORIGIN}/api/spaces/lab-compute/tokens`, {
+          method: "POST",
+          headers: {
+            Origin: env.APP_ORIGIN,
+            Cookie: adminCookie,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ label: "lab-cluster-shared" }),
+        }),
+        env,
+      )
+    ).json()) as { token: string };
+
+    const push1 = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/ingest/home-infra`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          collectorHost: "gpu-4090-01",
+          collectedAt: new Date().toISOString(),
+          localNodes: [
+            { id: "lan-gateway", name: "局域网默认网关", category: "gateway", ip: "10.20.0.1", ok: true, state: "operational", summary: "GW" },
+            { id: "host-gpu-4090-01", name: "GPU-01 (2x4090)", category: "pve", ip: "10.20.0.11", ok: true, state: "operational", summary: "空闲 2/2" },
+          ],
+          sites: [{ id: "primary-home", name: "课题组计算资源池", model: "Linux", connected: true, state: "operational", deviceTotal: 2, deviceOnline: 2, coreDevices: [], devices: [] }],
+          backups: [],
+          pveHosts: [
+            {
+              id: "host-gpu-4090-01",
+              nodeId: "host-gpu-4090-01",
+              hostName: "gpu-4090-01",
+              displayName: "GPU-01 (2x4090)",
+              roleLabel: "训练节点",
+              ip: "10.20.0.11",
+              ok: true,
+              state: "operational",
+              load1: 1.1,
+              load5: 1.0,
+              load15: 0.9,
+              memAvailMib: 100000,
+              memTotalMib: 131072,
+              diskUsedPct: 35,
+              gpus: [{ index: 0, name: "RTX 4090", vendor: "nvidia", utilPct: 4, vramUsedMib: 512, vramTotalMib: 24564, tempC: 38, activeProcs: 0 }],
+            },
+          ],
+        }),
+      }),
+      env,
+    );
+    expect(push1.status).toBe(200);
+
+    const push2 = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/ingest/home-infra`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          collectorHost: "gpu-a100-02",
+          collectedAt: new Date().toISOString(),
+          localNodes: [
+            { id: "lan-gateway", name: "局域网默认网关", category: "gateway", ip: "10.20.0.1", ok: true, state: "operational", summary: "GW" },
+            { id: "host-gpu-a100-02", name: "GPU-02 (4xA100)", category: "pve", ip: "10.20.0.12", ok: true, state: "operational", summary: "高负载" },
+          ],
+          sites: [{ id: "primary-home", name: "课题组计算资源池", model: "Linux", connected: true, state: "operational", deviceTotal: 2, deviceOnline: 2, coreDevices: [], devices: [] }],
+          backups: [],
+          pveHosts: [
+            {
+              id: "host-gpu-a100-02",
+              nodeId: "host-gpu-a100-02",
+              hostName: "gpu-a100-02",
+              displayName: "GPU-02 (4xA100)",
+              roleLabel: "大模型预训练",
+              ip: "10.20.0.12",
+              ok: true,
+              state: "operational",
+              load1: 8.2,
+              load5: 7.5,
+              load15: 7.0,
+              memAvailMib: 120000,
+              memTotalMib: 524288,
+              diskUsedPct: 61,
+              gpus: [{ index: 0, name: "A100-SXM4-80GB", vendor: "nvidia", utilPct: 96, vramUsedMib: 76000, vramTotalMib: 81920, tempC: 71, activeProcs: 2 }],
+            },
+          ],
+        }),
+      }),
+      env,
+    );
+    expect(push2.status).toBe(200);
+    const push2Json = (await push2.json()) as { collectorCount: number };
+    expect(push2Json.collectorCount).toBe(2);
+
+    const clusterView = (await (
+      await handleHttpRequest(
+        new Request(`${env.APP_ORIGIN}/api/spaces/lab-compute`, { headers: { Cookie: viewerCookie } }),
+        env,
+      )
+    ).json()) as { spaceView: HomeInfraView };
+    expect(clusterView.spaceView.snapshot?.pveHosts?.map((h) => h.hostName)).toEqual([
+      "gpu-4090-01",
+      "gpu-a100-02",
+    ]);
+    expect(clusterView.spaceView.snapshot?.pveHosts?.[0]?.gpus?.[0]?.name).toBe("RTX 4090");
+    expect(clusterView.spaceView.snapshot?.pveHosts?.[1]?.gpus?.[0]?.name).toBe("A100-SXM4-80GB");
+    expect(clusterView.spaceView.snapshot?.localNodes.length).toBe(3);
+
+    const nowMs = Date.parse("2026-12-11T09:00:00Z");
+    const partialStale = mergeCollectorSnapshots(
+      {
+        "gpu-4090-01": {
+          collectorHost: "gpu-4090-01",
+          receivedAt: "2026-12-11T08:30:00Z",
+          payload: {
+            collectorHost: "gpu-4090-01",
+            collectedAt: "2026-12-11T08:30:00Z",
+            localNodes: [{ id: "host-gpu-4090-01", name: "GPU-01", category: "pve", ip: "10.20.0.11", ok: true, state: "operational", summary: "OK" }],
+            sites: [],
+            backups: [],
+            pveHosts: [{ id: "host-gpu-4090-01", nodeId: "host-gpu-4090-01", hostName: "gpu-4090-01", displayName: "GPU-01", roleLabel: "训练", ip: "10.20.0.11", ok: true, state: "operational", load1: 1, load5: 1, load15: 1, memAvailMib: 1000, memTotalMib: 2000, diskUsedPct: 20 }],
+          },
+        },
+        "gpu-a100-02": {
+          collectorHost: "gpu-a100-02",
+          receivedAt: "2026-12-11T08:58:00Z",
+          payload: {
+            collectorHost: "gpu-a100-02",
+            collectedAt: "2026-12-11T08:58:00Z",
+            localNodes: [{ id: "host-gpu-a100-02", name: "GPU-02", category: "pve", ip: "10.20.0.12", ok: true, state: "operational", summary: "OK" }],
+            sites: [],
+            backups: [],
+            pveHosts: [{ id: "host-gpu-a100-02", nodeId: "host-gpu-a100-02", hostName: "gpu-a100-02", displayName: "GPU-02", roleLabel: "训练", ip: "10.20.0.12", ok: true, state: "operational", load1: 1, load5: 1, load15: 1, memAvailMib: 1000, memTotalMib: 2000, diskUsedPct: 20 }],
+          },
+        },
+      },
+      15,
+      nowMs,
+    );
+    expect(partialStale?.derivedState).toBe("degraded");
+    expect(partialStale?.pveHosts?.find((h) => h.hostName === "gpu-4090-01")?.state).toBe("outage");
+    expect(partialStale?.pveHosts?.find((h) => h.hostName === "gpu-a100-02")?.state).toBe("operational");
+
+    const viewerDeleteDenied = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/spaces/lab-compute/collectors?host=gpu-4090-01`, {
+        method: "DELETE",
+        headers: { Origin: env.APP_ORIGIN, Cookie: viewerCookie },
+      }),
+      env,
+    );
+    expect(viewerDeleteDenied.status).toBe(403);
+
+    const adminDeleteOk = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/spaces/lab-compute/collectors?host=gpu-4090-01`, {
+        method: "DELETE",
+        headers: { Origin: env.APP_ORIGIN, Cookie: adminCookie },
+      }),
+      env,
+    );
+    expect(adminDeleteOk.status).toBe(200);
+    const afterRemove = (await adminDeleteOk.json()) as { remainingCollectors: number; spaceView: HomeInfraView };
+    expect(afterRemove.remainingCollectors).toBe(1);
+    expect(afterRemove.spaceView.snapshot?.pveHosts?.map((h) => h.hostName)).toEqual(["gpu-a100-02"]);
   });
 });

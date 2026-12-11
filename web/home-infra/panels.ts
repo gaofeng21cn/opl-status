@@ -59,17 +59,25 @@ export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageS
   const tokens = space?.tokens ?? [];
   const origin = typeof window !== "undefined" ? window.location.origin : "https://status.example.com";
   const probeDownloadHref = [origin, "agents", "private-probe.py"].join("/");
+  const installerHref = [origin, "agents", "install-private-probe.sh"].join("/");
   const savedSiteName = hi.cloudTargets?.siteName ?? (shared ? shared.name : "");
   const savedTargetsLines = (hi.cloudTargets?.targets ?? []).map((t) => `${t.name} = ${t.url}`).join("\n");
+  const safeSiteArg = (savedSiteName || (shared ? shared.name : "我的私人空间")).replace(/["`$\\]/g, "");
+  const oneLineInstallCmd = state.newTokenPlaintext
+    ? `curl -fsSL ${installerHref} | bash -s -- --url ${origin} --token ${state.newTokenPlaintext} --site "${safeSiteArg}"`
+    : "";
 
   const newTokenBanner = state.newTokenPlaintext
     ? `
       <div class="notice-bar" style="margin-bottom:12px;border-color:var(--ok);background:color-mix(in srgb,var(--ok) 10%,var(--bg-card))">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
-          <span style="font-weight:600">已签发新的${shared ? "共享大屏" : "私人空间"}上报令牌（明文仅展示一次，请立即复制保存）：</span>
-          <button type="button" id="copy-raw-token-btn" class="btn btn-sm btn-primary" data-copy-text="${esc(state.newTokenPlaintext)}">一键复制 Token</button>
+          <span style="font-weight:600">已签发新的${shared ? "共享大屏" : "私人空间"}上报令牌（明文仅展示一次，多台算力机可各自执行下方一键命令自动联邦汇聚）：</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" id="copy-raw-token-btn" class="btn btn-sm" data-copy-text="${esc(state.newTokenPlaintext)}">复制纯 Token</button>
+            <button type="button" id="copy-install-cmd-btn" class="btn btn-sm btn-primary" data-copy-text="${esc(oneLineInstallCmd)}">一键复制安装命令</button>
+          </div>
         </div>
-        <code class="mono" style="display:block;padding:8px 10px;border-radius:8px;background:var(--bg-subtle);user-select:all;word-break:break-all">${esc(state.newTokenPlaintext)}</code>
+        <code class="mono" style="display:block;padding:8px 10px;border-radius:8px;background:var(--bg-subtle);user-select:all;word-break:break-all">${esc(oneLineInstallCmd)}</code>
       </div>
     `
     : "";
@@ -707,7 +715,11 @@ function resolvePveHostCanonical(
   return { name: host.displayName, model: "" };
 }
 
-function renderPveHostCard(host: HomeInfraPveHostVitals, resolved: ResolvedTenantTopology): string {
+function renderPveHostCard(
+  host: HomeInfraPveHostVitals,
+  resolved: ResolvedTenantTopology,
+  opts: { canManage?: boolean } = {},
+): string {
   const canonHost = resolvePveHostCanonical(host, resolved);
   const hasMem = host.memTotalMib > 0;
   const memUsed = hasMem ? Math.max(0, host.memTotalMib - host.memAvailMib) : 0;
@@ -720,7 +732,43 @@ function renderPveHostCard(host: HomeInfraPveHostVitals, resolved: ResolvedTenan
     typeof host.tempC === "number" ? `${host.tempC.toFixed(1)}°C` : null,
     hasMem ? `1m 负载 ${host.load1.toFixed(2)}` : null,
     uptimeStr ? `已运行 ${uptimeStr}` : null,
+    typeof host.staleMinutes === "number" && !host.ok ? `失联 ${Math.round(host.staleMinutes)}m` : null,
   ].filter(Boolean);
+
+  const gpus = Array.isArray(host.gpus) ? host.gpus : [];
+  const gpuMetersHtml =
+    gpus.length > 0
+      ? gpus
+          .map((g) => {
+            const hasVram = typeof g.vramTotalMib === "number" && g.vramTotalMib > 0 && typeof g.vramUsedMib === "number";
+            const vramPct = hasVram ? Math.min(100, Math.round((g.vramUsedMib! / g.vramTotalMib!) * 100)) : 0;
+            if (g.vendor === "apple") {
+              return `
+                <div class="collector-meter-item">
+                  <div class="collector-meter-label"><span>统一内存 GPU · ${esc(g.name)}</span><span class="mono">${hasVram ? `${(g.vramUsedMib! / 1024).toFixed(1)} / ${(g.vramTotalMib! / 1024).toFixed(1)} GiB (${vramPct}%)` : "已启用"}</span></div>
+                  ${hasVram ? `<div class="budget-meter"><div class="budget-meter-fill ${vramPct >= 88 ? "warn" : ""}" style="width:${vramPct}%"></div></div>` : ""}
+                </div>`;
+            }
+            const util = typeof g.utilPct === "number" ? Math.max(0, Math.min(100, g.utilPct)) : 0;
+            const barPct = Math.max(util, vramPct);
+            const isIdle = util < 15 && vramPct < 20;
+            const isBusy = util >= 75 || vramPct >= 85;
+            const stateLabel = isIdle ? "空闲" : isBusy ? "高负载" : "运行中";
+            const rightBits = [
+              typeof g.utilPct === "number" ? `算力 ${g.utilPct.toFixed(0)}%` : null,
+              hasVram ? `显存 ${(g.vramUsedMib! / 1024).toFixed(1)}/${(g.vramTotalMib! / 1024).toFixed(1)} GiB` : null,
+              typeof g.tempC === "number" ? `${g.tempC.toFixed(0)}°C` : null,
+              typeof g.activeProcs === "number" && g.activeProcs > 0 ? `${g.activeProcs}进程` : null,
+              stateLabel,
+            ].filter(Boolean);
+            return `
+              <div class="collector-meter-item">
+                <div class="collector-meter-label"><span>GPU #${g.index} · ${esc(g.name)}</span><span class="mono">${esc(rightBits.join(" · "))}</span></div>
+                <div class="budget-meter"><div class="budget-meter-fill ${isBusy ? "warn" : ""}" style="width:${barPct}%"></div></div>
+              </div>`;
+          })
+          .join("")
+      : "";
 
   const guestsHtml =
     host.guests && host.guests.length > 0
@@ -732,13 +780,18 @@ function renderPveHostCard(host: HomeInfraPveHostVitals, resolved: ResolvedTenan
           .join("")}</div>`
       : "";
 
-  const metersHtml = hasMem
+  const metersHtml = hasMem || gpuMetersHtml
     ? `
       <div class="collector-meters">
-        <div class="collector-meter-item">
-          <div class="collector-meter-label"><span>内存占用</span><span class="mono">${Math.round(memUsed)} / ${Math.round(host.memTotalMib)} MiB (${memPct}%)</span></div>
-          <div class="budget-meter"><div class="budget-meter-fill ${memPct >= 88 ? "warn" : ""}" style="width:${memPct}%"></div></div>
-        </div>
+        ${gpuMetersHtml}
+        ${
+          hasMem
+            ? `<div class="collector-meter-item">
+                <div class="collector-meter-label"><span>内存占用</span><span class="mono">${Math.round(memUsed)} / ${Math.round(host.memTotalMib)} MiB (${memPct}%)</span></div>
+                <div class="budget-meter"><div class="budget-meter-fill ${memPct >= 88 ? "warn" : ""}" style="width:${memPct}%"></div></div>
+              </div>`
+            : ""
+        }
         ${
           hasDisk
             ? `<div class="collector-meter-item">
@@ -750,6 +803,11 @@ function renderPveHostCard(host: HomeInfraPveHostVitals, resolved: ResolvedTenan
       </div>`
     : `<p class="home-empty-hint">已通过 HTTPS 探活在线；配置只读 API 令牌后将自动展现内存与根磁盘指标。</p>`;
 
+  const removeCollectorBtn =
+    !host.ok && host.collectorHost && opts.canManage
+      ? `<button type="button" class="btn btn-sm" data-remove-collector="${esc(host.collectorHost)}" title="从该共享空间中移除已下线或退役的算力节点">移除离线节点</button>`
+      : "";
+
   return `
     <div class="pve-host-card" data-jump-tab="home" data-jump-node="${esc(host.nodeId)}" tabindex="0" role="button">
       <div class="pve-host-card-head">
@@ -757,11 +815,14 @@ function renderPveHostCard(host: HomeInfraPveHostVitals, resolved: ResolvedTenan
           <div class="pve-host-title-row">
             <span class="status-dot status-${esc(host.state)}"></span>
             <strong>${esc(canonHost.name)}</strong>
-            ${host.isCollector ? `<span class="badge badge-neutral">主采集节点</span>` : ""}
+            ${host.roleLabel ? `<span class="badge badge-neutral">${esc(host.roleLabel)}</span>` : host.isCollector ? `<span class="badge badge-neutral">主采集节点</span>` : ""}
           </div>
           <div class="resource-id-sub mono">${esc(host.id)}${canonHost.model ? ` · ${esc(canonHost.model)}` : ""} · ${esc(host.hostName)} · ${esc(host.ip)}</div>
         </div>
-        <span class="badge ${badgeClassForState(host.state)}">${esc(infraStateLabel(host.state))}</span>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+          ${removeCollectorBtn}
+          <span class="badge ${badgeClassForState(host.state)}">${esc(infraStateLabel(host.state))}</span>
+        </div>
       </div>
       ${statBits.length > 0 ? `<div class="pve-host-stats mono">${statBits.map((b) => `<span>${esc(b!)}</span>`).join("")}</div>` : ""}
       ${metersHtml}
@@ -815,11 +876,12 @@ export function renderOpsSplitSection(
 ): string {
   const resolved = resolveEffectiveTopology(snap.topologyConfig);
   let pveHostsHtml = "";
+  const canManageHosts = hi.sharedSpace ? hi.sharedSpace.canManage : true;
   if (snap.pveHosts && snap.pveHosts.length > 0) {
     pveHostsHtml = `
       <div class="collector-vitals" style="margin-top:0;padding-top:0;border-top:0">
         <div class="pve-hosts-grid">
-          ${snap.pveHosts.map((h) => renderPveHostCard(h, resolved)).join("")}
+          ${snap.pveHosts.map((h) => renderPveHostCard(h, resolved, { canManage: canManageHosts })).join("")}
         </div>
       </div>`;
   } else if (snap.collector) {
