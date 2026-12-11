@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { handleHttpRequest } from "../src/api.ts";
 import { sha256Hex, signPayload } from "../src/auth/oidc.ts";
 import { mergeCollectorSnapshots } from "../src/routes/home-infra.ts";
+import { ensureSharedSpacesSchema, getSharedSpaceRecord, seedPresetSharedSpaces } from "../src/tenant/shared-spaces.ts";
 import type { Env, HomeInfraView, SharedSpaceSummaryItem } from "../src/types.ts";
 import { createTestD1 } from "./d1-mock.ts";
 import { makeEnv } from "./helpers.ts";
@@ -541,5 +542,35 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
     const afterRemove = (await adminDeleteOk.json()) as { remainingCollectors: number; spaceView: HomeInfraView };
     expect(afterRemove.remainingCollectors).toBe(1);
     expect(afterRemove.spaceView.snapshot?.pveHosts?.map((h) => h.hostName)).toEqual(["gpu-a100-02"]);
+  });
+
+  it("seeds declarative presetSharedSpaces idempotently against real SQLite kv_cache schema without recreating deleted spaces", async () => {
+    const db = createTestD1();
+    await ensureSharedSpacesSchema(db);
+    await seedPresetSharedSpaces(db, [
+      {
+        slug: "lab-compute",
+        name: "课题组计算资源",
+        description: "课题组 GPU / CPU 算力工作站实时负载",
+        visibilityMode: "internal_members",
+        viewerDomains: ["fenggaolab.org", "medopl.com"],
+        hideIpForViewers: false,
+        ownerEmail: "gf@fenggaolab.org",
+      },
+    ]);
+    const seeded = await getSharedSpaceRecord(db, "lab-compute");
+    expect(seeded?.name).toBe("课题组计算资源");
+    expect(seeded?.hideIpForViewers).toBe(false);
+
+    // Deleting it and re-running seedPresetSharedSpaces respects the kv_cache marker
+    await db.prepare("DELETE FROM shared_spaces WHERE slug = 'lab-compute'").run();
+    await seedPresetSharedSpaces(db, [
+      {
+        slug: "lab-compute",
+        name: "课题组计算资源",
+      },
+    ]);
+    const afterDelete = await getSharedSpaceRecord(db, "lab-compute");
+    expect(afterDelete).toBeNull();
   });
 });
