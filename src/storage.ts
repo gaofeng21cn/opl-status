@@ -144,10 +144,13 @@ export async function recordChecksAndIncidents(
     prevOkByService.set(row.service_id, row.ok);
   }
 
-  const openIncidentByService = new Map<string, { id: number; fail_streak: number }>();
+  const openIncidentsByService = new Map<string, Array<{ id: number; fail_streak: number }>>();
   for (const row of openIncRes.results ?? []) {
-    if (!openIncidentByService.has(row.service_id)) {
-      openIncidentByService.set(row.service_id, { id: row.id, fail_streak: row.fail_streak });
+    const bucket = openIncidentsByService.get(row.service_id);
+    if (bucket) {
+      bucket.push({ id: row.id, fail_streak: row.fail_streak });
+    } else {
+      openIncidentsByService.set(row.service_id, [{ id: row.id, fail_streak: row.fail_streak }]);
     }
   }
 
@@ -155,9 +158,7 @@ export async function recordChecksAndIncidents(
   let hasHistoricalDay = false;
   const statements: D1PreparedStatement[] = [];
   const incidentStatements: D1PreparedStatement[] = [];
-  const updatedStreaks = new Map<number, number>();
-  const resolvedIds = new Set<number>();
-  const newlyOpenedServices = new Set<string>();
+  const updatedStreaksByService = new Map<string, number>();
 
   for (const rec of records) {
     const day = dayUtcOf(rec.checkedAt);
@@ -221,21 +222,35 @@ export async function recordChecksAndIncidents(
     // Hysteresis incident manager: open on 2 consecutive non-ok probes, resolve on 2 consecutive ok probes
     const svc = SERVICE_MAP.get(rec.serviceId);
     if (!svc) continue;
-    const openIncident = openIncidentByService.get(rec.serviceId);
+    const openBucket = openIncidentsByService.get(rec.serviceId);
+    const activeIncident = openBucket && openBucket.length > 0 ? openBucket[0] : undefined;
 
     if (!rec.ok) {
-      if (openIncident) {
-        openIncident.fail_streak += 1;
-        updatedStreaks.set(openIncident.id, openIncident.fail_streak);
-      } else if (prevOk === 0 && !newlyOpenedServices.has(rec.serviceId)) {
-        newlyOpenedServices.add(rec.serviceId);
+      if (activeIncident) {
+        activeIncident.fail_streak += 1;
+        updatedStreaksByService.set(rec.serviceId, activeIncident.fail_streak);
+        // Coalesce any legacy duplicate open rows for the same service so at most 1 open incident remains
+        if (openBucket && openBucket.length > 1 && activeIncident.id > 0) {
+          incidentStatements.push(
+            db
+              .prepare(
+                `UPDATE incidents SET status = 'resolved', resolved_at = ?1
+                 WHERE service_id = ?2 AND status = 'open' AND id != ?3`,
+              )
+              .bind(rec.checkedAt, rec.serviceId, activeIncident.id),
+          );
+          openIncidentsByService.set(rec.serviceId, [activeIncident]);
+        }
+      } else if (prevOk === 0) {
+        openIncidentsByService.set(rec.serviceId, [{ id: -1, fail_streak: 2 }]);
         const severity = rec.state === "outage" ? "major" : "minor";
         const detailCode = rec.statusCode > 0 ? `HTTP ${rec.statusCode}` : "连接异常或超时";
         incidentStatements.push(
           db
             .prepare(
               `INSERT INTO incidents (service_id, visibility, severity, status, started_at, title, summary, fail_streak)
-               VALUES (?1, ?2, ?3, 'open', ?4, ?5, ?6, 2)`,
+               SELECT ?1, ?2, ?3, 'open', ?4, ?5, ?6, 2
+               WHERE NOT EXISTS (SELECT 1 FROM incidents WHERE service_id = ?1 AND status = 'open')`,
             )
             .bind(
               rec.serviceId,
@@ -260,14 +275,13 @@ export async function recordChecksAndIncidents(
           occurredAt: rec.checkedAt,
         });
       }
-    } else if (openIncident && prevOk === 1) {
-      updatedStreaks.delete(openIncident.id);
-      resolvedIds.add(openIncident.id);
-      openIncidentByService.delete(rec.serviceId);
+    } else if (activeIncident && prevOk === 1) {
+      updatedStreaksByService.delete(rec.serviceId);
+      openIncidentsByService.delete(rec.serviceId);
       incidentStatements.push(
         db
-          .prepare(`UPDATE incidents SET status = 'resolved', resolved_at = ?1 WHERE id = ?2`)
-          .bind(rec.checkedAt, openIncident.id),
+          .prepare(`UPDATE incidents SET status = 'resolved', resolved_at = ?1 WHERE service_id = ?2 AND status = 'open'`)
+          .bind(rec.checkedAt, rec.serviceId),
       );
       transitions.push({
         eventType: "incident_resolved",
@@ -285,10 +299,12 @@ export async function recordChecksAndIncidents(
     }
   }
 
-  for (const [id, streak] of updatedStreaks) {
-    if (!resolvedIds.has(id)) {
+  for (const [serviceId, streak] of updatedStreaksByService) {
+    if (openIncidentsByService.has(serviceId)) {
       incidentStatements.push(
-        db.prepare(`UPDATE incidents SET fail_streak = ?1 WHERE id = ?2`).bind(streak, id),
+        db
+          .prepare(`UPDATE incidents SET fail_streak = ?1 WHERE service_id = ?2 AND status = 'open'`)
+          .bind(streak, serviceId),
       );
     }
   }
@@ -299,9 +315,10 @@ export async function recordChecksAndIncidents(
     );
   }
 
-  await db.batch(statements);
-  if (incidentStatements.length > 0) {
-    await db.batch(incidentStatements);
+  // Execute check persistence and incident state transitions in a single atomic D1 batch
+  const allStatements = [...statements, ...incidentStatements];
+  if (allStatements.length > 0) {
+    await db.batch(allStatements);
   }
   invalidateStatusCache(db);
   return transitions;

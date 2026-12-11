@@ -980,8 +980,8 @@ export async function syncOplCloudAccountPushDevices(
 ): Promise<{ ok: boolean; syncedCount: number; error?: string; settings: AlertSettings }> {
   const normTarget = targetEmail.trim().toLowerCase();
   const normActor = actorEmail.trim().toLowerCase();
-  const current = await getAlertSettings(env);
   if (!EMAIL_PATTERN.test(normTarget)) {
+    const current = await getAlertSettings(env);
     return { ok: false, syncedCount: 0, error: "邮箱格式无效", settings: current };
   }
 
@@ -1001,12 +1001,16 @@ export async function syncOplCloudAccountPushDevices(
     });
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : `请求 ${INSTANCE_CONFIG.brand.authProviderName} 失败`;
+    const latest = await getAlertSettings(env);
+    const existing = latest.oplLinkPush.boundAccounts.find((a) => a.email.toLowerCase() === normTarget);
     const nextSettings: AlertSettings = {
-      ...current,
+      ...latest,
       oplLinkPush: {
-        ...current.oplLinkPush,
-        boundAccounts: updateBoundAccountList(current.oplLinkPush.boundAccounts, {
+        ...latest.oplLinkPush,
+        boundAccounts: updateBoundAccountList(latest.oplLinkPush.boundAccounts, {
           email: normTarget,
+          actorId: existing?.actorId,
+          deviceCount: existing?.deviceCount,
           lastSyncedAt: nowIso,
           lastError: errMsg,
         }),
@@ -1026,12 +1030,13 @@ export async function syncOplCloudAccountPushDevices(
           : resp.status === 403
             ? `无权读取该 ${idpName} 账号的推送设备`
             : `${idpName} 返回 HTTP ${resp.status}`;
-    const existing = current.oplLinkPush.boundAccounts.find((a) => a.email.toLowerCase() === normTarget);
+    const latest = await getAlertSettings(env);
+    const existing = latest.oplLinkPush.boundAccounts.find((a) => a.email.toLowerCase() === normTarget);
     const nextSettings: AlertSettings = {
-      ...current,
+      ...latest,
       oplLinkPush: {
-        ...current.oplLinkPush,
-        boundAccounts: updateBoundAccountList(current.oplLinkPush.boundAccounts, {
+        ...latest.oplLinkPush,
+        boundAccounts: updateBoundAccountList(latest.oplLinkPush.boundAccounts, {
           email: normTarget,
           actorId: existing?.actorId,
           lastSyncedAt: existing?.lastSyncedAt ?? null,
@@ -1049,8 +1054,10 @@ export async function syncOplCloudAccountPushDevices(
     email?: string;
     devices?: CloudPushDevicePayload[];
   };
+  // Re-read fresh settings AFTER external OIDC network I/O so concurrent QR binds or admin edits are preserved
+  const latest = await getAlertSettings(env);
   const resolvedEmail = (body.email?.trim().toLowerCase() || normTarget).toLowerCase();
-  const existingEnabledById = new Map(current.oplLinkPush.targets.map((t) => [t.id, t.enabled]));
+  const existingEnabledById = new Map(latest.oplLinkPush.targets.map((t) => [t.id, t.enabled]));
   const syncedTargets: OplLinkPushTarget[] = [];
 
   for (const dev of Array.isArray(body.devices) ? body.devices : []) {
@@ -1077,14 +1084,14 @@ export async function syncOplCloudAccountPushDevices(
     });
   }
 
-  const retainedTargets = current.oplLinkPush.targets.filter(
+  const retainedTargets = latest.oplLinkPush.targets.filter(
     (t) => !(t.source === "opl_cloud" && (t.accountEmail?.toLowerCase() === resolvedEmail || t.accountEmail?.toLowerCase() === normTarget)),
   );
   const nextSettings: AlertSettings = {
-    ...current,
+    ...latest,
     oplLinkPush: {
-      enabled: current.oplLinkPush.enabled,
-      boundAccounts: updateBoundAccountList(current.oplLinkPush.boundAccounts, {
+      enabled: latest.oplLinkPush.enabled,
+      boundAccounts: updateBoundAccountList(latest.oplLinkPush.boundAccounts, {
         email: resolvedEmail,
         actorId: body.actor_id,
         lastSyncedAt: nowIso,

@@ -154,4 +154,137 @@ describe("Dual-Cloud Active-Passive Failover, Edge Federation, Email Fallback & 
     const openedBytes = await openOplLinkPush(sealed.enc, sealed.ct, recipientPriv);
     expect(new TextDecoder().decode(openedBytes)).toBe(message);
   });
+
+  it("atomically persists checks + incidents in one batch and coalesces duplicate open incidents (SM-017)", async () => {
+    const { recordChecksAndIncidents } = await import("../src/storage.ts");
+    const { SERVICES } = await import("../src/catalog.ts");
+    const svc = SERVICES[0]!;
+    const db = createTestD1();
+    const batchSpy = vi.spyOn(db, "batch");
+
+    // Seed two duplicate open incidents to verify self-healing & single-open invariant
+    await db
+      .prepare(
+        `INSERT INTO incidents (service_id, visibility, severity, status, started_at, title, summary, fail_streak)
+         VALUES (?1, ?2, 'major', 'open', '2026-12-11T00:00:00Z', 'dup-1', 's1', 2),
+                (?1, ?2, 'major', 'open', '2026-12-11T00:01:00Z', 'dup-2', 's2', 2)`,
+      )
+      .bind(svc.id, svc.visibility)
+      .run();
+
+    await recordChecksAndIncidents(
+      db,
+      [
+        {
+          serviceId: svc.id,
+          checkedAt: "2026-12-11T00:02:00Z",
+          ok: false,
+          state: "outage",
+          statusCode: 502,
+          latencyMs: 120,
+          detail: {},
+        },
+      ],
+      "2026-12-11T00:02:00Z",
+    );
+    expect(batchSpy).toHaveBeenCalledTimes(1);
+    const openAfterFail = await db
+      .prepare(`SELECT id, fail_streak FROM incidents WHERE service_id = ?1 AND status = 'open'`)
+      .bind(svc.id)
+      .all<{ id: number; fail_streak: number }>();
+    expect(openAfterFail.results?.length).toBe(1);
+    expect(openAfterFail.results?.[0]?.fail_streak).toBe(3);
+
+    // Two consecutive OK probes must resolve all open incidents for the service
+    await recordChecksAndIncidents(
+      db,
+      [
+        {
+          serviceId: svc.id,
+          checkedAt: "2026-12-11T00:03:00Z",
+          ok: true,
+          state: "operational",
+          statusCode: 200,
+          latencyMs: 20,
+          detail: {},
+        },
+        {
+          serviceId: svc.id,
+          checkedAt: "2026-12-11T00:04:00Z",
+          ok: true,
+          state: "operational",
+          statusCode: 200,
+          latencyMs: 18,
+          detail: {},
+        },
+      ],
+      "2026-12-11T00:04:00Z",
+    );
+    const openAfterRecover = await db
+      .prepare(`SELECT id FROM incidents WHERE service_id = ?1 AND status = 'open'`)
+      .bind(svc.id)
+      .all<{ id: number }>();
+    expect(openAfterRecover.results?.length).toBe(0);
+  });
+
+  it("preserves concurrent QR push bindings completed while OIDC device sync fetch is in flight (SM-027a)", async () => {
+    const { getAlertSettings, syncOplCloudAccountPushDevices, upsertPushBindTarget } = await import(
+      "../src/alerts/dispatcher.ts"
+    );
+    const db = createTestD1();
+    const env = makeEnv(db, { OIDC_ISSUER: "https://id.example.test" });
+    const pubA = encodeBase64UrlNoPad(x25519BasePoint(crypto.getRandomValues(new Uint8Array(32))));
+    const pubB = encodeBase64UrlNoPad(x25519BasePoint(crypto.getRandomValues(new Uint8Array(32))));
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        // Simulate a concurrent QR bind finishing while external OIDC fetch is awaiting response
+        await upsertPushBindTarget(
+          env,
+          {
+            id: "qr:iphone-pro",
+            name: "QR Bound iPhone",
+            apnsToken: "aa".repeat(32),
+            publicKey: pubA,
+            sandbox: false,
+            source: "qr_bind",
+          },
+          "qr-flow",
+          "2026-12-11T01:00:01Z",
+        );
+        return new Response(
+          JSON.stringify({
+            actor_id: "usr_1",
+            email: "owner@example.com",
+            devices: [
+              {
+                device_id: "dev1",
+                name: "Cloud iPad",
+                apns_token: "bb".repeat(32),
+                public_key: pubB,
+                sandbox: false,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }),
+    );
+
+    const res = await syncOplCloudAccountPushDevices(
+      env,
+      "oidc-token",
+      "owner@example.com",
+      "owner@example.com",
+      "2026-12-11T01:00:02Z",
+    );
+    expect(res.ok).toBe(true);
+    expect(res.syncedCount).toBe(1);
+    const persisted = await getAlertSettings(env);
+    expect(persisted.oplLinkPush.targets.map((t) => t.id).sort()).toEqual([
+      "cloud:owner@example.com:dev1",
+      "qr:iphone-pro",
+    ]);
+  });
 });
