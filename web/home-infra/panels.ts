@@ -822,30 +822,37 @@ export function renderClusterServicesStrip(
     return "";
   }
   const okCount = svcNodes.filter((n) => n.ok).length;
+  const roleKeySet = new Set(["\u89d2\u8272", "Role"]);
   const cardsHtml = svcNodes
     .map((n) => {
-      const pills = nodeMetricsFromRecord(n.metrics).slice(0, 3);
-      const pillsHtml =
-        pills.length > 0
-          ? `<div class="cluster-service-pills">${pills
+      const allMetrics = nodeMetricsFromRecord(n.metrics);
+      const roleMetric = allMetrics.find((m) => roleKeySet.has(m.label));
+      const detailMetrics = allMetrics.filter((m) => !roleKeySet.has(m.label)).slice(0, 3);
+      const specsToShow = detailMetrics.length > 0 ? detailMetrics : allMetrics.slice(0, 3);
+      const specsHtml =
+        specsToShow.length > 0
+          ? `<div class="cluster-service-specs">${specsToShow
               .map(
                 (m) =>
-                  `<span class="user-vol-pill mono"><span>${esc(m.label)}</span><strong>${esc(m.value)}</strong></span>`,
+                  `<div class="cluster-service-spec-row"><span class="cluster-service-spec-k">${esc(m.label)}</span><strong class="cluster-service-spec-v mono">${esc(m.value)}</strong></div>`,
               )
               .join("")}</div>`
           : "";
       return `
         <article class="cluster-service-card" data-jump-tab="home" data-jump-node="${esc(n.id)}" tabindex="0" role="button" title="${esc(tr("点击在下方拓扑图中查看此公共服务详情", "Click to inspect this shared service in the topology"))}">
           <div class="cluster-service-head">
-            <div class="inv-name-cell" style="min-width:0">
+            <div class="cluster-service-title-wrap">
               <span class="status-dot status-${esc(n.state)}"></span>
-              <strong style="font-size:0.84rem;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(localizeDynamicText(n.name))}</strong>
+              <strong class="cluster-service-title">${esc(localizeDynamicText(n.name))}</strong>
             </div>
             <span class="badge ${badgeClassForState(n.state)}">${esc(infraStateLabel(n.state))}</span>
           </div>
-          <div class="resource-id-sub mono">${esc(localizeDynamicText(n.ip))}</div>
+          <div class="cluster-service-meta">
+            <span class="resource-id-sub mono">${esc(localizeDynamicText(n.ip))}</span>
+            ${roleMetric ? `<span class="inv-kind-pill inv-kind-service">${esc(roleMetric.value)}</span>` : ""}
+          </div>
           <div class="cluster-service-summary">${esc(localizeDynamicText(n.summary))}</div>
-          ${pillsHtml}
+          ${specsHtml}
         </article>`;
     })
     .join("");

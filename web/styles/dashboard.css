@@ -247,6 +247,9 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   box-shadow: var(--shadow-card);
 }
 
@@ -257,6 +260,7 @@
   justify-content: space-between;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
 .kpi-value {
@@ -264,12 +268,16 @@
   font-weight: 680;
   letter-spacing: -0.025em;
   font-variant-numeric: tabular-nums;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .kpi-sub {
   font-size: 0.78rem;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .budget-meter {
@@ -300,6 +308,10 @@
   font-weight: 560;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   flex-shrink: 0;
 }
 
@@ -491,6 +503,8 @@
   font-size: 0.77rem;
   line-height: 1.25;
   max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .metric-pill-icon {
@@ -501,12 +515,18 @@
 .metric-pill-label {
   color: var(--text-muted);
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .metric-pill-value {
   color: var(--text-primary);
   font-weight: 600;
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .metric-pill-ok {
@@ -651,6 +671,8 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   font-variant-numeric: tabular-nums;
 }
 
@@ -942,6 +964,9 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .incident-head {
@@ -950,6 +975,7 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
   font-size: 0.88rem;
   font-weight: 600;
 }
@@ -957,6 +983,7 @@
 .incident-body {
   font-size: 0.81rem;
   color: var(--text-muted);
+  overflow-wrap: anywhere;
 }
 
 .table-wrapper {
@@ -1176,6 +1203,8 @@
   flex-direction: column;
   gap: 6px;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .pack-tile-degraded {
@@ -1202,6 +1231,7 @@
   gap: 7px;
   font-size: 0.86rem;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .pack-tile-meta {
@@ -1223,6 +1253,7 @@
   font-size: 0.76rem;
   color: var(--text-muted);
   line-height: 1.38;
+  overflow-wrap: anywhere;
 }
 
 .pack-tile-sub {
@@ -1298,6 +1329,8 @@
   font-weight: 400;
   color: var(--text-muted);
   margin-top: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .billing-summary-pills {
@@ -1337,6 +1370,10 @@
   font-size: 0.73rem;
   font-weight: 600;
   white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   border: 1px solid var(--border);
   background: var(--bg-subtle);
   color: var(--text-primary);
@@ -1364,6 +1401,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+  min-width: 0;
 }
 
 .billing-spec-chip {
@@ -1376,6 +1414,10 @@
   border: 1px solid var(--border);
   color: var(--text-primary);
   white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .billing-cost-cell {
@@ -1383,6 +1425,7 @@
   flex-direction: column;
   align-items: flex-start;
   gap: 4px;
+  min-width: 0;
 }
 
 .billing-model-pill {
@@ -1393,6 +1436,10 @@
   font-size: 0.72rem;
   font-weight: 640;
   white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   border: 1px solid var(--border);
 }
 

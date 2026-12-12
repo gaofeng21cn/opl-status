@@ -72,6 +72,8 @@
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   border-inline-end: 1px solid var(--border);
 }
 
@@ -84,6 +86,7 @@
   justify-content: space-between;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   font-size: 0.78rem;
   color: var(--text-muted);
 }
@@ -98,12 +101,15 @@
 .rail-head .badge,
 .rail-head .inv-kind-pill {
   flex-shrink: 0;
+  max-width: 62%;
 }
 
 .rail-val {
   font-size: 1.15rem;
   font-weight: 680;
   letter-spacing: -0.02em;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .rail-sub {
@@ -174,12 +180,28 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.coord-chip-list > .badge,
+.coord-chip-list > .inv-kind-pill {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  flex-shrink: 1;
+  text-align: left;
+  line-height: 1.36;
+  border-radius: 7px;
 }
 
 .inv-name-cell {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .inv-name-cell .status-dot {
@@ -311,6 +333,7 @@
   flex-direction: column;
   gap: 9px;
   min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   cursor: pointer;
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
@@ -345,6 +368,11 @@
   min-width: 0;
 }
 
+.pve-host-title-row strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .pve-host-title-row .status-dot {
   width: 8px;
   height: 8px;
@@ -357,6 +385,7 @@
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .pve-host-stats {
@@ -365,10 +394,15 @@
   gap: 4px 8px;
   font-size: 0.73rem;
   color: var(--text-muted);
+  min-width: 0;
 }
 
 .pve-host-stats span {
   white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 1px 7px;
   border-radius: 5px;
   background: var(--bg-subtle);
@@ -384,6 +418,9 @@
   border-radius: 8px;
   background: var(--bg-card);
   border: 1px solid var(--border);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .host-gpu-block-head {
@@ -393,12 +430,14 @@
   align-items: center;
   gap: 6px;
   font-size: 0.76rem;
+  min-width: 0;
 }
 
 .host-gpu-block-model {
   font-weight: 600;
   color: var(--text-primary);
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .gpu-slot-grid {
@@ -415,6 +454,8 @@
 
 .gpu-slot-tile {
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   padding: 6px 8px;
   border-radius: 7px;
   border: 1px solid var(--border);
@@ -515,6 +556,19 @@ html[data-theme="dark"] .gpu-slot-tile.is-service .gpu-slot-tag {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
+}
+
+.pve-host-guests > .badge {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  flex-shrink: 1;
+  text-align: left;
+  line-height: 1.36;
+  border-radius: 7px;
 }
 
 .collector-meter-item {
@@ -564,6 +618,13 @@ html[data-theme="dark"] .gpu-slot-tile.is-service .gpu-slot-tag {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+}
+
+.inv-name-line > span,
+.inv-name-line > strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .inv-kind-pill {
@@ -576,6 +637,10 @@ html[data-theme="dark"] .gpu-slot-tile.is-service .gpu-slot-tag {
   line-height: 1.4;
   border: 1px solid var(--border);
   white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .inv-kind-host {
@@ -649,18 +714,29 @@ html[data-theme="dark"] .inv-kind-lxc {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .home-backup-card-head {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
+}
+
+.home-backup-card-head strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .home-backup-meta {
   font-size: 0.78rem;
   color: var(--text-muted);
+  overflow-wrap: anywhere;
 }
 
 .home-backup-file {
@@ -696,6 +772,11 @@ html[data-theme="dark"] .inv-kind-service {
   color: var(--text-primary);
   font-size: 0.71rem;
   line-height: 1.35;
+  white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   cursor: pointer;
   transition: border-color 0.14s ease, background 0.14s ease;
 }
@@ -749,6 +830,8 @@ html[data-theme="dark"] .inv-kind-service {
   flex-direction: column;
   gap: 6px;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .storage-pool-card.is-primary {
@@ -767,6 +850,11 @@ html[data-theme="dark"] .inv-kind-service {
   min-width: 0;
 }
 
+.storage-pool-head strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .storage-pool-head .badge {
   flex-shrink: 0;
 }
@@ -775,12 +863,15 @@ html[data-theme="dark"] .inv-kind-service {
   font-size: 1.04rem;
   font-weight: 680;
   letter-spacing: -0.02em;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .storage-pool-guidance {
   font-size: 0.76rem;
   color: var(--text-muted);
   line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .scratch-alert-strip {
@@ -794,6 +885,21 @@ html[data-theme="dark"] .inv-kind-service {
   align-items: center;
   gap: 6px 8px;
   font-size: 0.76rem;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.scratch-alert-strip > .badge-neutral {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  flex-shrink: 1;
+  text-align: left;
+  line-height: 1.36;
+  border-radius: 7px;
 }
 
 /* Per-User Storage Breakdown Pills & Expand Toggle */
@@ -802,6 +908,8 @@ html[data-theme="dark"] .inv-kind-service {
   flex-wrap: wrap;
   gap: 4px;
   margin-top: 4px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .user-vol-pill {
@@ -815,11 +923,22 @@ html[data-theme="dark"] .inv-kind-service {
   border: 1px solid var(--border);
   color: var(--text-muted);
   white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.user-vol-pill > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .user-vol-pill strong {
   color: var(--text-primary);
   font-weight: 600;
+  flex-shrink: 0;
 }
 
 .user-storage-zero {
@@ -870,17 +989,11 @@ html[data-theme="dark"] .inv-kind-service {
 /* Cluster Control Plane & Shared Services Strip */
 .cluster-services-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 
-@media (max-width: 1080px) {
-  .cluster-services-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-@media (max-width: 560px) {
+@media (max-width: 760px) {
   .cluster-services-grid {
     grid-template-columns: 1fr;
   }
@@ -890,11 +1003,13 @@ html[data-theme="dark"] .inv-kind-service {
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--bg-page);
-  padding: 10px 12px;
+  padding: 11px 13px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   cursor: pointer;
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
 }
@@ -909,13 +1024,48 @@ html[data-theme="dark"] .inv-kind-service {
 .cluster-service-head {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   min-width: 0;
 }
 
+.cluster-service-title-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.cluster-service-title-wrap .status-dot {
+  width: 8px;
+  height: 8px;
+  margin-top: 5px;
+  flex-shrink: 0;
+}
+
+.cluster-service-title {
+  font-size: 0.87rem;
+  line-height: 1.34;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .cluster-service-head .badge {
   flex-shrink: 0;
+}
+
+.cluster-service-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cluster-service-meta .resource-id-sub {
+  margin-top: 0;
 }
 
 .cluster-service-summary {
@@ -923,11 +1073,48 @@ html[data-theme="dark"] .inv-kind-service {
   font-weight: 550;
   color: var(--text-primary);
   line-height: 1.38;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-.cluster-service-pills {
+.cluster-service-specs {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 4px;
   margin-top: 2px;
+  min-width: 0;
+}
+
+.cluster-service-spec-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 2px 10px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  font-size: 0.72rem;
+  line-height: 1.38;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.cluster-service-spec-k {
+  color: var(--text-muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cluster-service-spec-v {
+  color: var(--text-primary);
+  font-weight: 600;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  margin-inline-start: auto;
+  text-align: right;
 }

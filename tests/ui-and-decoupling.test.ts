@@ -6,11 +6,17 @@ import { CAPABILITIES_CONFIG } from "../config/capabilities.config.ts";
 import { INSTANCE_CONFIG } from "../config/instance.config.ts";
 import type { HomeInfraStoredSnapshot, HomeInfraView } from "../src/types.ts";
 import {
+  renderClusterServicesStrip,
   renderOpsSplitSection,
   renderStoragePoolsSection,
   renderUserResourcesSection,
 } from "../web/home-infra/panels.ts";
 import type { HomeInfraPageState } from "../web/home-infra/types.ts";
+import {
+  estimateSvgTextWidth,
+  renderTopologySvg,
+  truncateSvgText,
+} from "../web/shared/blueprint-topology.ts";
 import { buildDateSeries, fmtRelativeSync, stateLabel } from "../web/shared/format.ts";
 import { setUiLocale, toggleUiLocale, tr } from "../web/shared/i18n.ts";
 import { buildTopbarNavHtml } from "../web/shared/topbar-nav.ts";
@@ -365,6 +371,134 @@ describe("3-Axis Decoupling, Bilingual UI Localization, CLI Init & Zero-Disclosu
     expect(poolsHtmlEn).not.toMatch(/[\u4e00-\u9fff]/);
     expect(usersHtmlEn).not.toMatch(/[\u4e00-\u9fff]/);
     setUiLocale("zh-CN");
+  });
+
+  it("renders wrappable Cluster Control Plane service cards and clipped SVG topology nodes without nowrap overflow or English CJK leaks", () => {
+    const svcSnap: HomeInfraStoredSnapshot = {
+      receivedAt: "2026-12-12T08:30:00Z",
+      derivedState: "operational",
+      collectorHost: "ops-mgt-01",
+      collectedAt: "2026-12-12T08:30:00Z",
+      sites: [],
+      backups: [],
+      localNodes: [
+        {
+          id: "svc-slurm-ha",
+          name: "Slurm 统一调度与记账 (6节点 · 960核)",
+          category: "service",
+          ip: "ops-mgt VIP .86",
+          ok: true,
+          state: "operational",
+          summary: "空闲 960/960 核 (6 台) · 运行 0 / 排队 0",
+          metrics: {
+            角色: "统一作业调度",
+            纳管算力池: "6 台 · 960 核 (含 ext-share 384 核)",
+            "四级 QoS": "pi_urgent > member_norm > heavy_long > collab_ext",
+          },
+        },
+        {
+          id: "svc-freeipa-ha",
+          name: "FreeIPA 统一身份双主 HA (ipa-01/02)",
+          category: "service",
+          ip: "ops-mgt .82/.83",
+          ok: true,
+          state: "operational",
+          summary: "双主容器在线 · Kerberos / LDAP / HBAC 准入",
+          metrics: {
+            角色: "统一身份认证",
+            双主副本: "ipa-01 + ipa-02",
+          },
+        },
+        {
+          id: "svc-edge-hub",
+          name: "边界出网代理与内网云台 (svc-edge-01)",
+          category: "service",
+          ip: "10.20.0.29",
+          ok: true,
+          state: "operational",
+          summary: "代理 :7890 (4-IP SNAT) 与内网云台在线",
+          metrics: {
+            角色: "边界公共服务",
+            海外代理: "opl-net-hub:7890 (25 节点统一收口)",
+            公共应用: "opl-cloud + Dockge (:5001)",
+          },
+        },
+        {
+          id: "svc-llm-api",
+          name: "公共双模型推理 API (4+4 Blackwell)",
+          category: "service",
+          ip: "10.20.0.102",
+          ok: true,
+          state: "operational",
+          summary: "DeepSeek-V4.1 :8001 + GLM-5.3-Flash :8010 就绪",
+          metrics: {
+            角色: "公共推理网关",
+            "NUMA0 (GPU #0-3)": "DeepSeek-V4.1-Flash (:8001 · sub2api Tier-1)",
+            "NUMA1 (GPU #4-7)": "GLM-5.3-Flash (:8010 · 纯 NCCL MTP=3)",
+          },
+        },
+      ],
+    };
+
+    setUiLocale("zh-CN");
+    const stripZh = renderClusterServicesStrip(svcSnap, { isSharedCompute: true });
+    expect(stripZh).toContain("cluster-services-grid");
+    expect(stripZh).toContain("cluster-service-specs");
+    expect(stripZh).toContain("cluster-service-spec-row");
+    expect(stripZh).toContain("inv-kind-pill inv-kind-service");
+    expect(stripZh).toContain("pi_urgent &gt; member_norm &gt; heavy_long &gt; collab_ext");
+    expect(stripZh).toContain("DeepSeek-V4.1-Flash (:8001 · sub2api Tier-1)");
+    expect(stripZh).not.toContain("user-vol-pill");
+    expect(stripZh).not.toContain("white-space:nowrap");
+
+    setUiLocale("en");
+    const stripEn = renderClusterServicesStrip(svcSnap, { isSharedCompute: true });
+    expect(stripEn).toContain("Public Dual-Model Inference API (4+4 Blackwell)");
+    expect(stripEn).toContain("Slurm Unified Scheduler &amp; Accounting (6 Nodes · 960c)");
+    expect(stripEn).toContain("Pure NCCL MTP=3");
+    expect(stripEn).not.toMatch(/[\u4e00-\u9fff]/);
+    setUiLocale("zh-CN");
+
+    const truncated = truncateSvgText(
+      "DeepSeek-V4.1-Flash (:8001 · sub2api Tier-1) + GLM-5.3-Flash (:8010)",
+      188,
+      9.8,
+      true,
+    );
+    expect(truncated.endsWith("…")).toBe(true);
+    expect(estimateSvgTextWidth(truncated, 9.8, true)).toBeLessThanOrEqual(188.5);
+
+    const svgHtml = renderTopologySvg(
+      {
+        viewId: "home",
+        orientation: "vertical",
+        title: "Test Cluster",
+        subtitle: "",
+        width: 1200,
+        height: 400,
+        nodes: [
+          {
+            id: "svc-llm-api",
+            label: "公共双模型推理 API (4+4 Blackwell)",
+            sublabel: "DeepSeek-V4.1-Flash (:8001) + GLM-5.3-Flash (:8010)",
+            detailLine: "pi_urgent > member_norm > heavy_long > collab_ext",
+            kind: "service",
+            state: "operational",
+            badgeText: "在线",
+            x: 20,
+            y: 44,
+            w: 214,
+            h: 78,
+          },
+        ],
+        edges: [],
+        defaultSelectedId: "svc-llm-api",
+      },
+      "svc-llm-api",
+      "fit",
+    );
+    expect(svgHtml).toContain('<clipPath id="bp-home-node-clip-0">');
+    expect(svgHtml).toContain('clip-path="url(#bp-home-node-clip-0)"');
   });
 
   it("loads starter services from declarative config/endpoints.json and toggles zh-CN / en UI locale", () => {

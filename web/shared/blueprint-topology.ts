@@ -234,42 +234,38 @@ export function aggregateDeviceGroupState(devices: HomeInfraSiteDevice[]): Healt
   return "degraded";
 }
 
-export function estimateSvgTextWidth(text: string, fontSizePx: number): number {
+function estimateSvgCharWidth(code: number, fontSizePx: number, mono = false): number {
+  if (code > 0x2e80) return fontSizePx * 1.08;
+  if (mono) return fontSizePx * 0.65;
+  return code >= 65 && code <= 90 ? fontSizePx * 0.72 : fontSizePx * 0.62;
+}
+
+export function estimateSvgTextWidth(text: string, fontSizePx: number, mono = false): number {
   let used = 0;
   for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    used +=
-      code > 0x2e80
-        ? fontSizePx * 1.06
-        : code >= 65 && code <= 90
-          ? fontSizePx * 0.70
-          : fontSizePx * 0.60;
+    used += estimateSvgCharWidth(text.charCodeAt(i), fontSizePx, mono);
   }
   return used;
 }
 
-export function truncateSvgText(text: string, maxPx: number, fontSizePx: number): string {
-  if (!text) return "";
+export function truncateSvgText(text: string, maxPx: number, fontSizePx: number, mono = false): string {
+  if (!text || maxPx <= 0) return "";
+  if (estimateSvgTextWidth(text, fontSizePx, mono) <= maxPx) {
+    return text;
+  }
+  const ellipsisW = fontSizePx * 0.95;
+  const budget = Math.max(fontSizePx * 0.65, maxPx - ellipsisW);
   let used = 0;
-  let cutIdx = text.length;
+  let cutIdx = 0;
   for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    const charW =
-      code > 0x2e80
-        ? fontSizePx * 1.06
-        : code >= 65 && code <= 90
-          ? fontSizePx * 0.70
-          : fontSizePx * 0.60;
-    if (used + charW > maxPx) {
-      cutIdx = Math.max(1, i - 1);
+    const charW = estimateSvgCharWidth(text.charCodeAt(i), fontSizePx, mono);
+    if (used + charW > budget) {
       break;
     }
     used += charW;
+    cutIdx = i + 1;
   }
-  if (cutIdx < text.length) {
-    return `${text.slice(0, cutIdx)}…`;
-  }
-  return text;
+  return `${text.slice(0, Math.max(1, cutIdx))}…`;
 }
 
 export function nodeMetricsFromRecord(record?: Record<string, string | number | boolean | null>): TopoMetric[] {
@@ -913,6 +909,13 @@ export function renderTopologySvg(graph: TopoGraph, selectedId: string | null, z
     { key: "muted", cls: "bp-marker-muted" },
   ];
 
+  const nodeClipDefs = graph.nodes
+    .map(
+      (n, idx) =>
+        `<clipPath id="bp-${safeId}-node-clip-${idx}"><rect x="${n.x + 2}" y="${n.y + 1}" width="${Math.max(0, n.w - 4)}" height="${Math.max(0, n.h - 2)}" rx="8" /></clipPath>`,
+    )
+    .join("");
+
   const defsSvg = `
     <defs>
       <pattern id="${gridId}" width="24" height="24" patternUnits="userSpaceOnUse">
@@ -926,6 +929,7 @@ export function renderTopologySvg(graph: TopoGraph, selectedId: string | null, z
         </marker>`,
         )
         .join("")}
+      ${nodeClipDefs}
     </defs>
   `;
 
@@ -1131,8 +1135,8 @@ export function renderTopologySvg(graph: TopoGraph, selectedId: string | null, z
     edgePaths.push(`<path class="${classes}" d="${dPath}" marker-end="url(#bp-${safeId}-arrow-${markerKey})" />`);
 
     if (e.label) {
-      const labelDisplay = truncateSvgText(e.label, maxPill - 10, 9.5);
-      const pillW = Math.min(maxPill, Math.max(38, Math.round(estimateSvgTextWidth(labelDisplay, 9.5) + 12)));
+      const labelDisplay = truncateSvgText(e.label, maxPill - 10, 9.5, true);
+      const pillW = Math.min(maxPill, Math.max(38, Math.round(estimateSvgTextWidth(labelDisplay, 9.5, true) + 12)));
       edgePills.push(`
         <g class="topo-edge-pill-group ${isDim ? "is-dimmed" : ""} ${isActive ? "is-active" : ""}">
           <rect class="topo-edge-pill" x="${lx - pillW / 2}" y="${ly - 9.5}" width="${pillW}" height="19" rx="9.5" />
@@ -1144,10 +1148,11 @@ export function renderTopologySvg(graph: TopoGraph, selectedId: string | null, z
   const edgeSvg = `<g class="topo-edges-paths">${edgePaths.join("")}</g><g class="topo-edges-pills">${edgePills.join("")}</g>`;
 
   const nodeSvg = graph.nodes
-    .map((n) => {
+    .map((n, idx) => {
       const selected = n.id === selectedId;
       const dimmed = hasSelection && !activeNodes.has(n.id);
       const dotState = n.managedFriend ? "neutral" : n.state;
+      const clipId = `bp-${safeId}-node-clip-${idx}`;
       const alertRing =
         !n.managedFriend && (n.state === "outage" || n.state === "degraded")
           ? `<circle class="topo-status-halo topo-status-halo-${n.state}" cx="${n.x + 15}" cy="${n.y + 16}" r="7.2" />`
@@ -1168,13 +1173,13 @@ export function renderTopologySvg(graph: TopoGraph, selectedId: string | null, z
 
       const maxLabelPx = n.w - 44 - (badgeW > 0 ? badgeW + 14 : 12);
       const maxSubPx = n.w - 26;
-      const titleText = truncateSvgText(n.label, maxLabelPx, 12);
+      const titleText = truncateSvgText(n.label, maxLabelPx, 12.2);
       const line2Source =
         n.assetId && !n.sublabel.includes(n.assetId)
           ? `${n.assetId} · ${n.sublabel}`
           : n.sublabel;
-      const line2Text = truncateSvgText(line2Source, maxSubPx, n.detailLine ? 9.8 : 10.2);
-      const line3Text = n.detailLine ? truncateSvgText(n.detailLine, maxSubPx, 9.8) : "";
+      const line2Text = truncateSvgText(line2Source, maxSubPx, n.detailLine ? 9.8 : 10.6, true);
+      const line3Text = n.detailLine ? truncateSvgText(n.detailLine, maxSubPx, 9.8, true) : "";
 
       const headVariant =
         !n.managedFriend && (n.state === "outage" || n.state === "degraded")
@@ -1208,12 +1213,14 @@ export function renderTopologySvg(graph: TopoGraph, selectedId: string | null, z
           <rect class="bp-node-head bp-node-head-${headVariant}" x="${n.x + 1}" y="${n.y + 1}" width="${n.w - 2}" height="31" rx="9" />
           <rect class="bp-node-head bp-node-head-${headVariant}" x="${n.x + 1}" y="${n.y + 20}" width="${n.w - 2}" height="12" />
           <line class="bp-node-divider bp-node-divider-${headVariant}" x1="${n.x + 1}" y1="${n.y + 32}" x2="${n.x + n.w - 1}" y2="${n.y + 32}" />
-          ${alertRing}
-          <circle class="topo-status-dot topo-dot-${dotState}" cx="${n.x + 15}" cy="${n.y + 16}" r="4" />
-          <g class="topo-icon-fg bp-node-icon-${headVariant}">${renderNodeIconSvg(n.kind, n.x + 29, n.y + 16, 0.7)}</g>
-          <text class="topo-node-title bp-node-title-${headVariant}" x="${n.x + 41}" y="${n.y + 20.5}">${esc(titleText)}</text>
-          ${badgeSvg}
-          ${bodySvg}
+          <g clip-path="url(#${clipId})">
+            ${alertRing}
+            <circle class="topo-status-dot topo-dot-${dotState}" cx="${n.x + 15}" cy="${n.y + 16}" r="4" />
+            <g class="topo-icon-fg bp-node-icon-${headVariant}">${renderNodeIconSvg(n.kind, n.x + 29, n.y + 16, 0.7)}</g>
+            <text class="topo-node-title bp-node-title-${headVariant}" x="${n.x + 41}" y="${n.y + 20.5}">${esc(titleText)}</text>
+            ${badgeSvg}
+            ${bodySvg}
+          </g>
         </g>
       `;
     })
