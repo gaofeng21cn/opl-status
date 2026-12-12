@@ -120,8 +120,14 @@ const DYNAMIC_EXACT_MAP: Readonly<Record<string, string>> = {
   "已隐藏": "Hidden",
   "空间管理员": "Space Admin",
   "共享网络卷": "Shared Network Volume",
+  "共享存储池": "Shared Storage Pool",
+  "存储专网": "Storage Fabric",
+  "系统根盘": "Root Volume",
+  "系统与本地盘": "Root & Local Disk",
+  "科研计算节点": "Compute Node",
   "课题组计算资源": "Lab Compute Resources",
   "课题组算力内网交换网关": "Lab Compute Spine Gateway",
+  "机房 25GbE 核心交换网关": "25GbE Core Spine Gateway",
   "深度学习训练节点": "DL Training Node",
   "医学大模型推理": "Medical LLM Inference",
   "公共推理专机": "Public Inference Gateway",
@@ -160,6 +166,31 @@ function translatePlanningSuffix(raw: string): string {
     /\s*·\s*另有\s*(\d+)\s*季（(\d+)\s*集）在研规划中/g,
     (_, s, e) => ` · ${s} series (${e} eps) in active planning`,
   );
+}
+
+/**
+ * Compacts verbose storage volume labels inside per-user breakdown pills while
+ * remaining 100% locale-aware in both Chinese and English modes.
+ */
+export function compactStorageVolumeLabel(raw: string): string {
+  const s = (raw ?? "").trim();
+  if (!s) return "";
+  if (s.includes("ICFS#1")) {
+    return getOplLang() === "en" ? "ICFS#1 (2PB)" : "ICFS#1 (2PB)";
+  }
+  if (s.includes("ICFS#2")) {
+    return getOplLang() === "en" ? "ICFS#2 (ydcloud)" : "ICFS#2 (ydcloud)";
+  }
+  if (s.includes("stor-arch-z01") || s.includes("冷归档库 #1")) {
+    return getOplLang() === "en" ? "ZFS-Arch#1" : "ZFS归档#1";
+  }
+  if (s.includes("stor-arch-z02") || s.includes("冷归档库 #2")) {
+    return getOplLang() === "en" ? "ZFS-Arch#2" : "ZFS归档#2";
+  }
+  if (s.includes("Dell R740XD")) {
+    return getOplLang() === "en" ? "Dell-Arch" : "Dell归档池";
+  }
+  return localizeDynamicText(s);
 }
 
 /**
@@ -336,6 +367,15 @@ export function localizeDynamicText(raw: string | null | undefined, serviceNameE
     .replace(/\[已脱敏\]/g, "[redacted]")
     .replace(/\s*\[休眠待归档\]/g, " [Dormant]")
     .replace(/（示例预览）/g, " (Sample Preview)")
+    .replace(/高峰课题组知识城计算与存储集群/g, "FengGaoLab Compute & Storage Cluster")
+    .replace(/高峰课题组计算与存储集群/g, "FengGaoLab Compute & Storage Cluster")
+    .replace(/ICFS#2 AI 主工作池/g, "ICFS#2 AI Primary Pool")
+    .replace(/ICFS#1 基因\/ARGO 活跃池/g, "ICFS#1 Bio/ARGO Active Pool")
+    .replace(/ZFS 冷归档库/g, "ZFS Cold Archive")
+    .replace(/Dell R740XD 冷归档组/g, "Dell R740XD Cold Archive")
+    .replace(/\((\d+\/\d+)台在线\)/g, "($1 online)")
+    .replace(/标准池\s*/g, "Std Pool ")
+    .replace(/系统与本地盘/g, "Root & Local Disk")
     .replace(/深度学习训练节点/g, "DL Training Node")
     .replace(/医学大模型推理/g, "Medical LLM Inference")
     .replace(/公共推理专机/g, "Public Inference Gateway")
@@ -360,8 +400,17 @@ export function localizeDynamicText(raw: string | null | undefined, serviceNameE
     .replace(/^上联延迟$/, "Uplink Latency")
     .replace(/^角色$/, "Role")
     .replace(/^服务$/, "Service")
+    .replace(/^常驻服务$/, "Resident Service")
+    .replace(/^SSH 直连$/, "SSH Login")
+    .replace(/^CPU 负载$/, "CPU Load")
     .replace(/^CPU负载$/, "CPU Load")
     .replace(/^内存$/, "Memory")
+    .replace(/^根分区$/, "Root Disk")
+    .replace(/^网络平面$/, "Network Fabric")
+    .replace(/^总容量$/, "Total Capacity")
+    .replace(/^剩余可用$/, "Free Capacity")
+    .replace(/^使用率$/, "Utilization")
+    .replace(/^准入指引$/, "Write Policy")
     .replace(/^服务协议$/, "Protocols")
     .replace(/^容量状态$/, "Capacity")
     .replace(/AI 卡 #/g, "AI Card #")

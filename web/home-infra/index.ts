@@ -1209,6 +1209,11 @@ export function renderHomeInfraPage(
     });
   });
 
+  root.querySelector<HTMLButtonElement>("[data-toggle-all-users]")?.addEventListener("click", () => {
+    state.showAllUsers = !state.showAllUsers;
+    callbacks.onStateChange();
+  });
+
   document.getElementById("toggle-friend-devices")?.addEventListener("change", (ev) => {
     state.showFriendDevices = Boolean((ev.currentTarget as HTMLInputElement).checked);
     callbacks.onStateChange();

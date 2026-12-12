@@ -18,7 +18,7 @@ import {
   guestStatusLabel,
   infraStateLabel,
 } from "../shared/format.ts";
-import { localizeDynamicText, tr } from "../shared/i18n.ts";
+import { compactStorageVolumeLabel, localizeDynamicText, tr } from "../shared/i18n.ts";
 import { deviceStatusToHealth, isGatewayDevice, nodeMetricsFromRecord, unifiStatusZh } from "./layout.ts";
 import {
   HOME_DEDUP_LOCAL_SHORTNAMES,
@@ -787,6 +787,23 @@ export function fmtStorageGib(gib: number): string {
   return `${gib.toFixed(1)} GiB`;
 }
 
+function stripRedundantHostPrefix(rawLabel: string, hostName?: string): string {
+  const s = (rawLabel ?? "").trim();
+  if (!hostName) return s;
+  if (s.startsWith(`${hostName}:`)) {
+    return s.slice(hostName.length + 1).trim() || s;
+  }
+  if (s.startsWith(`${hostName} `)) {
+    return s.slice(hostName.length + 1).trim() || s;
+  }
+  return s;
+}
+
+function formatScratchVolChipLabel(vol: HomeInfraStorageVolume): string {
+  const cleanInner = localizeDynamicText(stripRedundantHostPrefix(vol.label, vol.hostName));
+  return vol.hostName ? `${vol.hostName}:${cleanInner}` : cleanInner;
+}
+
 function parseOwnerToken(raw: string): { user: string; gib: number } {
   const m = /^([^\s(]+)(?:\s*\(([\d.]+)G\))?/.exec(raw.trim());
   if (!m) return { user: raw.trim(), gib: 0 };
@@ -918,14 +935,12 @@ export function renderClusterCoordinationSection(
       const svcText = localizeDynamicText(
         h.serviceSummary || tr("公共大模型推理服务常驻", "Dedicated Public LLM Inference Service"),
       );
-      occupantChips.push(
-        `<span class="inv-kind-pill inv-kind-service mono" style="margin:1px 4px 1px 0">${esc(svcText)}</span>`,
-      );
+      occupantChips.push(`<span class="inv-kind-pill inv-kind-service mono">${esc(svcText)}</span>`);
     }
     for (const [uname, info] of holdByOwner.entries()) {
       const dispUser = localizeDynamicText(uname);
       occupantChips.push(
-        `<span class="badge badge-warn mono" style="margin:1px 4px 1px 0" title="${esc(tr("显存已占用但算力利用率 ≤5%，可联系该成员确认是否释放", "VRAM allocated with <=5% compute utilization; contact owner to coordinate release"))}">${esc(
+        `<span class="badge badge-warn mono" title="${esc(tr("显存已占用但算力利用率 ≤5%，可联系该成员确认是否释放", "VRAM allocated with <=5% compute utilization; contact owner to coordinate release"))}">${esc(
           tr(
             `${dispUser} · 占${info.cards}卡 ${info.gib.toFixed(1)}G (算力${info.util.toFixed(0)}%·可协调)`,
             `${dispUser} · ${info.cards} GPU ${info.gib.toFixed(1)}G (util ${info.util.toFixed(0)}% · idle hold)`,
@@ -936,7 +951,7 @@ export function renderClusterCoordinationSection(
     for (const [uname, info] of activeByOwner.entries()) {
       const dispUser = localizeDynamicText(uname);
       occupantChips.push(
-        `<span class="badge badge-neutral mono" style="margin:1px 4px 1px 0">${esc(
+        `<span class="badge badge-neutral mono">${esc(
           tr(
             `${dispUser} · ${info.cards}卡 ${info.gib.toFixed(1)}G (算力${info.maxUtil.toFixed(0)}%)`,
             `${dispUser} · ${info.cards} GPU ${info.gib.toFixed(1)}G (util ${info.maxUtil.toFixed(0)}%)`,
@@ -947,7 +962,7 @@ export function renderClusterCoordinationSection(
     for (const u of cpuHeavyUsers) {
       const dispUser = localizeDynamicText(u.user);
       occupantChips.push(
-        `<span class="badge badge-neutral mono" style="margin:1px 4px 1px 0">${esc(
+        `<span class="badge badge-neutral mono">${esc(
           tr(
             `${dispUser} · ${u.cpuCoresUsed.toFixed(1)}核/${u.memUsedGib.toFixed(0)}G${u.topCommand ? ` (${u.topCommand})` : ""}`,
             `${dispUser} · ${u.cpuCoresUsed.toFixed(1)}c/${u.memUsedGib.toFixed(0)}G${u.topCommand ? ` (${u.topCommand})` : ""}`,
@@ -956,13 +971,14 @@ export function renderClusterCoordinationSection(
       );
     }
 
-    const aiFreeCell = isInferenceService && discrete.length > 0
-      ? `<strong>${esc(tr(`常驻服务 (${discrete.length} 卡)`, `Service (${discrete.length} GPUs)`))}</strong><div class="resource-id-sub mono">${esc(tr(`均载 ${avgUtil.toFixed(0)}% · 显存 ${(usedVramMib / 1024).toFixed(0)}/${(totalVramMib / 1024).toFixed(0)} GiB`, `Avg ${avgUtil.toFixed(0)}% · VRAM ${(usedVramMib / 1024).toFixed(0)}/${(totalVramMib / 1024).toFixed(0)} GiB`))}</div>`
-      : discrete.length > 0
-        ? `<strong>${esc(tr(`空闲 ${freeCards} / ${discrete.length} 卡`, `${freeCards} / ${discrete.length} Free`))}</strong><div class="resource-id-sub mono">${esc(tr(`余 ${(freeVramMib / 1024).toFixed(1)} / ${(totalVramMib / 1024).toFixed(0)} GiB 显存`, `${(freeVramMib / 1024).toFixed(1)} / ${(totalVramMib / 1024).toFixed(0)} GiB VRAM free`))}</div>`
-        : appleGpu && typeof appleGpu.vramTotalMib === "number" && typeof appleGpu.vramUsedMib === "number"
-          ? `<span>${esc(tr(`统一内存余 ${Math.max(0, (appleGpu.vramTotalMib - appleGpu.vramUsedMib) / 1024).toFixed(0)} GiB`, `${Math.max(0, (appleGpu.vramTotalMib - appleGpu.vramUsedMib) / 1024).toFixed(0)} GiB Unified Free`))}</span>`
-          : `<span style="color:var(--text-muted)">${esc(tr("纯 CPU 节点", "CPU Only"))}</span>`;
+    const aiFreeCell =
+      isInferenceService && discrete.length > 0
+        ? `<strong>${esc(tr(`常驻服务 (${discrete.length} 卡)`, `Service (${discrete.length} GPUs)`))}</strong><div class="resource-id-sub mono">${esc(tr(`均载 ${avgUtil.toFixed(0)}% · 显存 ${(usedVramMib / 1024).toFixed(0)}/${(totalVramMib / 1024).toFixed(0)} GiB`, `Avg ${avgUtil.toFixed(0)}% · VRAM ${(usedVramMib / 1024).toFixed(0)}/${(totalVramMib / 1024).toFixed(0)} GiB`))}</div>`
+        : discrete.length > 0
+          ? `<strong>${esc(tr(`空闲 ${freeCards} / ${discrete.length} 卡`, `${freeCards} / ${discrete.length} Free`))}</strong><div class="resource-id-sub mono">${esc(tr(`余 ${(freeVramMib / 1024).toFixed(1)} / ${(totalVramMib / 1024).toFixed(0)} GiB 显存`, `${(freeVramMib / 1024).toFixed(1)} / ${(totalVramMib / 1024).toFixed(0)} GiB VRAM free`))}</div>`
+          : appleGpu && typeof appleGpu.vramTotalMib === "number" && typeof appleGpu.vramUsedMib === "number"
+            ? `<span>${esc(tr(`统一内存余 ${Math.max(0, (appleGpu.vramTotalMib - appleGpu.vramUsedMib) / 1024).toFixed(0)} GiB`, `${Math.max(0, (appleGpu.vramTotalMib - appleGpu.vramUsedMib) / 1024).toFixed(0)} GiB Unified Free`))}</span>`
+            : `<span style="color:var(--text-muted)">${esc(tr("纯 CPU 节点", "CPU Only"))}</span>`;
 
     const cpuFreeCell =
       totalCores > 0
@@ -985,7 +1001,7 @@ export function renderClusterCoordinationSection(
       cpuFreeCell,
       occupantsHtml:
         occupantChips.length > 0
-          ? occupantChips.join("")
+          ? `<div class="coord-chip-list">${occupantChips.join("")}</div>`
           : h.ok
             ? `<span style="color:var(--text-muted)">${esc(tr("当前无重度占用进程", "No heavy processes running"))}</span>`
             : `<span style="color:var(--text-muted)">${esc(tr("心跳超时", "Heartbeat stale"))}</span>`,
@@ -1028,9 +1044,9 @@ export function renderClusterCoordinationSection(
             </div>
           </div>
         </th>
-        <td data-label="${esc(tr("可投递状态", "Availability"))}">${row.statusBadgeHtml}</td>
-        <td data-label="${esc(tr("空闲加速卡", "Free GPUs"))}" class="mono">${row.aiFreeCell}</td>
-        <td data-label="${esc(tr("空闲 CPU / 内存", "Free CPU / RAM"))}" class="mono">${row.cpuFreeCell}</td>
+        <td data-label="${esc(tr("可投递状态", "Availability"))}" class="coord-metric-col">${row.statusBadgeHtml}</td>
+        <td data-label="${esc(tr("空闲加速卡", "Free GPUs"))}" class="mono coord-metric-col">${row.aiFreeCell}</td>
+        <td data-label="${esc(tr("空闲 CPU / 内存", "Free CPU / RAM"))}" class="mono coord-metric-col">${row.cpuFreeCell}</td>
         <td data-label="${esc(tr("当前占用人与协调线索", "Active Owners & Coordination"))}">${row.occupantsHtml}</td>
       </tr>`;
     })
@@ -1050,7 +1066,7 @@ export function renderClusterCoordinationSection(
         </div>
       </div>
       <div class="table-wrapper" tabindex="0">
-        <table class="billing-table home-inventory-table">
+        <table class="billing-table home-inventory-table compute-coord-table">
           <thead>
             <tr>
               <th>${esc(tr("算力节点与 SSH 直连", "Compute Node & SSH"))}</th>
@@ -1118,54 +1134,75 @@ export function renderStoragePoolsSection(
   };
   poolVols.sort((a, b) => roleRank(a) - roleRank(b) || b.totalGib - a.totalGib);
 
-  const poolCardsHtml = poolVols
-    .map((v) => {
-      const freeGib = Math.max(0, v.totalGib - v.usedGib);
-      const isReadOnly = Boolean(v.readOnly || v.poolRole === "cold_archive");
-      const isHighActive = !isReadOnly && (v.poolRole === "bio_active" || v.usedPct >= 85);
+  const renderPoolCard = (v: HomeInfraStorageVolume): string => {
+    const freeGib = Math.max(0, v.totalGib - v.usedGib);
+    const isReadOnly = Boolean(v.readOnly || v.poolRole === "cold_archive");
+    const isHighActive = !isReadOnly && (v.poolRole === "bio_active" || v.usedPct >= 85);
+    const cardToneCls = v.poolRole === "ai_primary" ? "is-primary" : isHighActive ? "is-restricted" : "";
 
-      const roleBadgeHtml =
-        v.poolRole === "ai_primary"
-          ? `<span class="badge badge-ok">${esc(tr("AI 主池 · 推荐写入", "AI Primary · Write Recommended"))}</span>`
-          : isReadOnly
-            ? `<span class="badge badge-neutral">${esc(tr("只读冷归档", "Read-Only Cold Archive"))}</span>`
-            : isHighActive
-              ? `<span class="badge badge-warn">${esc(tr("活跃池 · 高水位限写", "Active Pool · High-Watermark Restricted"))}</span>`
-              : `<span class="badge badge-ok">${esc(tr("共享读写池", "Shared Read/Write"))}</span>`;
+    const rawLabel = v.label || v.id;
+    const healthBracketMatch = /^(.*?)\s*\[([^\]]+)\]\s*$/.exec(rawLabel);
+    const cleanTitle = localizeDynamicText(healthBracketMatch ? healthBracketMatch[1]!.trim() : rawLabel);
+    const healthAlertTag = healthBracketMatch ? healthBracketMatch[2]!.trim() : "";
 
-      const freeHeadline = isReadOnly
-        ? tr(`归档余量 ${fmtStorageGib(freeGib)}`, `Archive Free ${fmtStorageGib(freeGib)}`)
-        : tr(`可写余量 ${fmtStorageGib(freeGib)}`, `Writable Free ${fmtStorageGib(freeGib)}`);
+    const roleBadgeHtml =
+      v.poolRole === "ai_primary"
+        ? `<span class="badge badge-ok">${esc(tr("AI 主池 · 推荐写入", "AI Primary · Write Recommended"))}</span>`
+        : isReadOnly
+          ? `<span class="badge badge-neutral">${esc(tr("只读冷归档", "Read-Only Cold Archive"))}</span>`
+          : isHighActive
+            ? `<span class="badge badge-warn">${esc(tr("活跃池 · 高水位限写", "Active Pool · High-Watermark Restricted"))}</span>`
+            : `<span class="badge badge-ok">${esc(tr("共享读写池", "Shared Read/Write"))}</span>`;
 
-      const defaultGuidance = isReadOnly
-        ? tr("全网只读挂载归档卷，新数据请联系管理员统一归档入库", "Cluster-wide read-only archive; coordinate with admins for archival ingest")
-        : isHighActive
-          ? tr("容量接近上限，仅限在研活跃中间文件，大体积数据请写主工作池", "High watermark; active intermediate files only—write bulk datasets to primary pool")
-          : tr("多节点共享数据池，适合存放共享数据集与训练权重", "Shared multi-node dataset pool for datasets and model checkpoints");
+    const freeHeadline = isReadOnly
+      ? tr(`归档余量 ${fmtStorageGib(freeGib)}`, `Archive Free ${fmtStorageGib(freeGib)}`)
+      : tr(`可写余量 ${fmtStorageGib(freeGib)}`, `Writable Free ${fmtStorageGib(freeGib)}`);
 
-      const guidanceText = v.guidance ? localizeDynamicText(v.guidance) : defaultGuidance;
-      const meterWarn = (!isReadOnly && v.usedPct >= 85) || v.usedPct >= 95;
+    const defaultGuidance = isReadOnly
+      ? tr("全网只读挂载归档卷，新数据请联系管理员统一归档入库", "Cluster-wide read-only archive; coordinate with admins for archival ingest")
+      : isHighActive
+        ? tr("容量接近上限，仅限在研活跃中间文件，大体积数据请写主工作池", "High watermark; active intermediate files only—write bulk datasets to primary pool")
+        : tr("多节点共享数据池，适合存放共享数据集与训练权重", "Shared multi-node dataset pool for datasets and model checkpoints");
 
-      return `
-        <article class="storage-pool-card">
-          <div class="storage-pool-head">
-            <div style="min-width:0">
-              <strong>${esc(localizeDynamicText(v.label))}</strong>
-              <div class="resource-id-sub mono">${esc(v.mount)}</div>
+    const guidanceText = v.guidance ? localizeDynamicText(v.guidance) : defaultGuidance;
+    const meterWarn = (!isReadOnly && v.usedPct >= 85) || v.usedPct >= 95 || Boolean(healthAlertTag);
+
+    return `
+      <article class="storage-pool-card ${cardToneCls}">
+        <div class="storage-pool-head">
+          <div style="min-width:0">
+            <strong>${esc(cleanTitle)}</strong>
+            <div class="resource-id-sub mono" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <span>${esc(v.mount)}</span>
+              ${healthAlertTag ? `<span class="badge badge-warn mono">${esc(healthAlertTag)}</span>` : ""}
             </div>
-            ${roleBadgeHtml}
           </div>
-          <div class="storage-pool-free tabular">${esc(freeHeadline)}</div>
-          <div class="collector-meter-label mono" style="margin-bottom:2px">
-            <span>${esc(tr(`已用 ${fmtStorageGib(v.usedGib)} / ${fmtStorageGib(v.totalGib)}`, `Used ${fmtStorageGib(v.usedGib)} / ${fmtStorageGib(v.totalGib)}`))}</span>
-            <span>${v.usedPct.toFixed(1)}%</span>
-          </div>
-          <div class="budget-meter"><div class="budget-meter-fill ${meterWarn ? "warn" : ""}" style="width:${Math.min(100, v.usedPct)}%"></div></div>
-          <div class="storage-pool-guidance">${esc(guidanceText)}</div>
-        </article>
-      `;
-    })
-    .join("");
+          ${roleBadgeHtml}
+        </div>
+        <div class="storage-pool-free tabular">${esc(freeHeadline)}</div>
+        <div class="collector-meter-label mono" style="margin-bottom:2px">
+          <span>${esc(tr(`已用 ${fmtStorageGib(v.usedGib)} / ${fmtStorageGib(v.totalGib)}`, `Used ${fmtStorageGib(v.usedGib)} / ${fmtStorageGib(v.totalGib)}`))}</span>
+          <span>${v.usedPct.toFixed(1)}%</span>
+        </div>
+        <div class="budget-meter"><div class="budget-meter-fill ${meterWarn ? "warn" : ""}" style="width:${Math.min(100, v.usedPct)}%"></div></div>
+        <div class="storage-pool-guidance">${esc(guidanceText)}</div>
+      </article>
+    `;
+  };
+
+  const writablePools = poolVols.filter((v) => !v.readOnly && v.poolRole !== "cold_archive");
+  const archivePools = poolVols.filter((v) => Boolean(v.readOnly || v.poolRole === "cold_archive"));
+
+  let poolsLayoutHtml = "";
+  if (writablePools.length === 2 && archivePools.length === 3) {
+    poolsLayoutHtml = `
+      <div class="storage-pools-stack">
+        <div class="storage-pools-grid-writable">${writablePools.map(renderPoolCard).join("")}</div>
+        <div class="storage-pools-grid-archive">${archivePools.map(renderPoolCard).join("")}</div>
+      </div>`;
+  } else if (poolVols.length > 0) {
+    poolsLayoutHtml = `<div class="storage-pools-grid">${poolVols.map(renderPoolCard).join("")}</div>`;
+  }
 
   const scratchStripHtml =
     highScratch.length > 0
@@ -1175,17 +1212,14 @@ export function renderStoragePoolsSection(
         ${highScratch
           .map((v) => {
             const freeGib = Math.max(0, v.totalGib - v.usedGib);
-            const prefix = v.hostName ? `${v.hostName}:` : "";
-            return `<span class="badge badge-neutral mono">${esc(`${prefix}${localizeDynamicText(v.label)} · ${v.usedPct.toFixed(0)}% (`)}${esc(tr(`余 ${fmtStorageGib(freeGib)}`, `${fmtStorageGib(freeGib)} free`))})</span>`;
+            return `<span class="badge badge-neutral mono">${esc(`${formatScratchVolChipLabel(v)} · ${v.usedPct.toFixed(0)}% (`)}${esc(tr(`余 ${fmtStorageGib(freeGib)}`, `${fmtStorageGib(freeGib)} free`))})</span>`;
           })
           .join("")}
         <span style="color:var(--text-muted)">${esc(tr("请及时将冷 Checkpoint 与结题中间文件迁入主工作池，避免满盘中断训练任务", "Migrate cold checkpoints and finished intermediates to primary storage to prevent disk-full job crashes"))}</span>
       </div>`
       : "";
 
-  const writableFreeTotalGib = poolVols
-    .filter((v) => !v.readOnly && v.poolRole !== "cold_archive")
-    .reduce((s, v) => s + Math.max(0, v.totalGib - v.usedGib), 0);
+  const writableFreeTotalGib = writablePools.reduce((s, v) => s + Math.max(0, v.totalGib - v.usedGib), 0);
 
   return `
     <section class="section-card" aria-label="${esc(tr("分层存储池准入指引与本地暂存盘水位", "Tiered Storage Admission Guidance & Local Scratch Watermarks"))}">
@@ -1200,7 +1234,7 @@ export function renderStoragePoolsSection(
             : ""
         }
       </div>
-      ${poolCardsHtml ? `<div class="storage-pools-grid">${poolCardsHtml}</div>` : ""}
+      ${poolsLayoutHtml}
       ${scratchStripHtml}
     </section>
   `;
@@ -1259,6 +1293,7 @@ export function renderUserResourcesSection(
   const maxVram = Math.max(1, ...users.map((u) => u.aiVramUsedGib));
   const maxCpu = Math.max(1, ...users.map((u) => u.cpuCoresUsed));
   const maxStorage = Math.max(1, ...users.map((u) => u.storageUsedGib ?? 0));
+  const trackedStorageUsers = users.filter((u) => typeof u.storageUsedGib === "number" && u.storageUsedGib > 0).length;
 
   const sortPills: Array<{ id: UserResourceSortBy; label: string }> = [
     { id: "ai", label: tr("按 AI 显存", "By VRAM") },
@@ -1266,31 +1301,56 @@ export function renderUserResourcesSection(
     { id: "storage", label: tr("按存储空间", "By Storage") },
   ];
 
-  const rowsHtml = sorted
+  const DEFAULT_VISIBLE_LIMIT = 16;
+  const canCollapseList = sorted.length > 18;
+  const visibleRows = canCollapseList && !state.showAllUsers ? sorted.slice(0, DEFAULT_VISIBLE_LIMIT) : sorted;
+
+  const rowsHtml = visibleRows
     .map((u) => {
       const hasAi = u.aiCardCount > 0 || u.aiVramUsedGib > 0;
       const hasCpu = u.cpuCoresUsed >= 0.05 || u.memUsedGib >= 0.2;
-      const hasStorage = typeof u.storageUsedGib === "number" && u.storageUsedGib > 0;
+      const hasPositiveStorage = typeof u.storageUsedGib === "number" && u.storageUsedGib > 0;
+      const isZeroScannedStorage = u.storageUsedGib === 0;
       const vramBarPct = hasAi ? Math.max(4, Math.min(100, Math.round((u.aiVramUsedGib / maxVram) * 100))) : 0;
       const cpuBarPct = hasCpu ? Math.max(4, Math.min(100, Math.round((u.cpuCoresUsed / maxCpu) * 100))) : 0;
-      const storageBarPct = hasStorage
+      const storageBarPct = hasPositiveStorage
         ? Math.max(4, Math.min(100, Math.round(((u.storageUsedGib ?? 0) / maxStorage) * 100)))
         : 0;
 
-      const breakdownStr =
-        u.storageBreakdown && u.storageBreakdown.length > 0
-          ? u.storageBreakdown
-              .slice(0, 3)
-              .map((item) => `${localizeDynamicText(item.label)} ${fmtStorageGib(item.usedGib)}`)
-              .join(" · ")
+      const breakdownItems = Array.isArray(u.storageBreakdown) ? u.storageBreakdown : [];
+      const shownBreakdown = breakdownItems.slice(0, 3);
+      const hiddenBreakdown = breakdownItems.slice(3);
+      const hiddenTooltip = hiddenBreakdown
+        .map((item) => `${compactStorageVolumeLabel(item.label)} ${fmtStorageGib(item.usedGib)}`)
+        .join(" · ");
+      const breakdownPillsHtml =
+        shownBreakdown.length > 0
+          ? `<div class="user-vol-pills">${shownBreakdown
+              .map(
+                (item) =>
+                  `<span class="user-vol-pill mono" title="${esc(localizeDynamicText(item.label))}"><span>${esc(compactStorageVolumeLabel(item.label))}</span><strong>${esc(fmtStorageGib(item.usedGib))}</strong></span>`,
+              )
+              .join("")}${
+              hiddenBreakdown.length > 0
+                ? `<span class="user-vol-pill mono" title="${esc(hiddenTooltip)}">+${hiddenBreakdown.length}</span>`
+                : ""
+            }</div>`
           : "";
 
       const hostsHtml =
         u.activeHosts && u.activeHosts.length > 0
-          ? u.activeHosts
-              .map((h) => `<span class="badge badge-ok mono" style="margin:1px 3px 1px 0">${esc(h)}</span>`)
-              .join("")
+          ? `<div class="coord-chip-list">${u.activeHosts
+              .map((h) => `<span class="badge badge-ok mono">${esc(h)}</span>`)
+              .join("")}</div>`
           : `<span class="badge badge-neutral">${esc(tr("算力空闲 · 仅占存储", "Compute Idle · Storage Only"))}</span>`;
+
+      const storageCellHtml = hasPositiveStorage
+        ? `<div class="mono"><strong>${esc(fmtStorageGib(u.storageUsedGib!))}</strong></div>
+           ${breakdownPillsHtml}
+           <div class="budget-meter" style="margin-top:5px;height:5px"><div class="budget-meter-fill" style="width:${storageBarPct}%"></div></div>`
+        : isZeroScannedStorage
+          ? `<span class="user-storage-zero mono">${esc(tr("< 0.1 GiB · 无独立占盘", "< 0.1 GiB"))}</span>`
+          : `<span style="color:var(--text-muted)">${esc(tr("待统计", "Pending"))}</span>`;
 
       return `
         <tr>
@@ -1306,7 +1366,7 @@ export function renderUserResourcesSection(
               </div>
             </div>
           </th>
-          <td data-label="${esc(tr("AI 算力与显存", "AI & VRAM"))}" class="mono">
+          <td data-label="${esc(tr("AI 算力与显存", "AI & VRAM"))}" class="mono coord-metric-col">
             ${
               hasAi
                 ? `<div><strong>${esc(tr(`${u.aiCardCount} 卡`, `${u.aiCardCount} GPU`))}</strong> · ${esc(tr(`${u.aiVramUsedGib.toFixed(1)} GiB 显存`, `${u.aiVramUsedGib.toFixed(1)} GiB VRAM`))}</div>
@@ -1314,7 +1374,7 @@ export function renderUserResourcesSection(
                 : `<span style="color:var(--text-muted)">${esc(tr("0 卡", "0 GPU"))}</span>`
             }
           </td>
-          <td data-label="${esc(tr("CPU 与内存", "CPU & RAM"))}" class="mono">
+          <td data-label="${esc(tr("CPU 与内存", "CPU & RAM"))}" class="mono coord-metric-col">
             ${
               hasCpu
                 ? `<div><strong>${esc(tr(`${u.cpuCoresUsed.toFixed(1)} 核`, `${u.cpuCoresUsed.toFixed(1)} Cores`))}</strong> · ${esc(tr(`${u.memUsedGib.toFixed(1)} GiB 内存`, `${u.memUsedGib.toFixed(1)} GiB RAM`))}</div>
@@ -1322,29 +1382,32 @@ export function renderUserResourcesSection(
                 : `<span style="color:var(--text-muted)">${esc(tr("空闲", "Idle"))}</span>`
             }
           </td>
-          <td data-label="${esc(tr("存储占用", "Storage"))}">
-            ${
-              hasStorage
-                ? `<div class="mono"><strong>${esc(fmtStorageGib(u.storageUsedGib!))}</strong></div>
-                   ${breakdownStr ? `<div class="resource-id-sub mono">${esc(breakdownStr)}</div>` : ""}
-                   <div class="budget-meter" style="margin-top:4px;height:5px"><div class="budget-meter-fill" style="width:${storageBarPct}%"></div></div>`
-                : `<span style="color:var(--text-muted)">${esc(tr("待统计", "Pending"))}</span>`
-            }
-          </td>
+          <td data-label="${esc(tr("存储占用", "Storage"))}">${storageCellHtml}</td>
           <td data-label="${esc(tr("在跑节点", "Active Nodes"))}">${hostsHtml}</td>
         </tr>
       `;
     })
     .join("");
 
+  const expandFooterHtml = canCollapseList
+    ? `<div class="user-ledger-footer">
+        <button type="button" class="btn btn-sm" data-toggle-all-users="1">${esc(
+          state.showAllUsers
+            ? tr(`收起至前 ${DEFAULT_VISIBLE_LIMIT} 位成员 ▴`, `Collapse to top ${DEFAULT_VISIBLE_LIMIT} members ▴`)
+            : tr(`展开全部 ${sorted.length} 位在册成员（含休眠占盘台账）▾`, `Show all ${sorted.length} tracked members (incl. dormant storage) ▾`),
+        )}</button>
+      </div>`
+    : "";
+
   return `
     <section class="section-card" aria-label="${esc(tr("用户级算力与存储占用台账", "Per-User Compute & Storage Ledger"))}">
       <div class="inv-header">
         <div>
           <h2>${esc(tr("用户级算力与存储占用台账", "Per-User Compute & Storage Ledger"))}</h2>
-          <p class="region-subtitle">${esc(tr("跨节点实时汇总每位用户的 AI 加速卡与显存、CPU 核数与内存、以及本地/共享存储空间占用（NFS 共享目录自动去重）", "Live cross-node summary of each user's GPU & VRAM, CPU cores & RAM, and local/shared volume consumption (NFS deduplicated)"))}</p>
+          <p class="region-subtitle">${esc(tr("跨节点实时汇总每位用户的 AI 加速卡与显存、CPU 核数与内存、以及共享/本地存储空间占用（共享卷自动去重）", "Live cross-node summary of each user's GPU & VRAM, CPU cores & RAM, and shared/local volume consumption (deduplicated)"))}</p>
         </div>
         <div class="inv-controls">
+          ${trackedStorageUsers > 0 ? `<span class="badge badge-neutral">${esc(tr(`已归因存储 ${trackedStorageUsers} 人`, `${trackedStorageUsers} storage-attributed`))}</span>` : ""}
           <div class="inv-filters" role="group" aria-label="${esc(tr("用户资源排序维度", "Sort user resources by"))}">
             ${sortPills
               .map(
@@ -1369,6 +1432,7 @@ export function renderUserResourcesSection(
           <tbody>${rowsHtml}</tbody>
         </table>
       </div>
+      ${expandFooterHtml}
     </section>
   `;
 }
@@ -1376,7 +1440,7 @@ export function renderUserResourcesSection(
 function renderPveHostCard(
   host: HomeInfraPveHostVitals,
   resolved: ResolvedTenantTopology,
-  opts: { canManage?: boolean } = {},
+  opts: { canManage?: boolean; computeClusterLayout?: boolean } = {},
 ): string {
   const canonHost = resolvePveHostCanonical(host, resolved);
   const isInferenceService = host.nodeMode === "inference_service";
@@ -1400,73 +1464,198 @@ function renderPveHostCard(
   ].filter(Boolean);
 
   const gpus = Array.isArray(host.gpus) ? host.gpus : [];
-  const gpuMetersHtml =
-    gpus.length > 0
-      ? gpus
+  const discreteGpus = gpus.filter((g) => g.vendor !== "apple");
+  const appleGpus = gpus.filter((g) => g.vendor === "apple");
+
+  let gpuBlockHtml = "";
+  let legacyGpuMetersHtml = "";
+
+  if (opts.computeClusterLayout && discreteGpus.length > 0) {
+    let freeCount = 0;
+    let holdCount = 0;
+    let usedVramMib = 0;
+    let totalVramMib = 0;
+    let utilSum = 0;
+    for (const g of discreteGpus) {
+      const util = typeof g.utilPct === "number" ? Math.max(0, Math.min(100, g.utilPct)) : 0;
+      const vu = typeof g.vramUsedMib === "number" ? g.vramUsedMib : 0;
+      const vt = typeof g.vramTotalMib === "number" ? g.vramTotalMib : 0;
+      const vpct = vt > 0 ? (vu / vt) * 100 : 0;
+      usedVramMib += vu;
+      totalVramMib += vt;
+      utilSum += util;
+      if (!isInferenceService) {
+        if (util < 15 && vpct < 15) freeCount += 1;
+        else if (util <= 5 && (vpct >= 15 || vu >= 2048)) holdCount += 1;
+      }
+    }
+    const avgUtil = discreteGpus.length > 0 ? utilSum / discreteGpus.length : 0;
+    const firstModel = discreteGpus[0]?.name ?? "GPU";
+    const modelHeader = `${discreteGpus.length}× ${firstModel}${
+      totalVramMib > 0
+        ? ` · ${tr(`显存 ${(usedVramMib / 1024).toFixed(0)}/${(totalVramMib / 1024).toFixed(0)} GiB`, `VRAM ${(usedVramMib / 1024).toFixed(0)}/${(totalVramMib / 1024).toFixed(0)} GiB`)}`
+        : ""
+    }`;
+    const groupSummaryBadge = isInferenceService
+      ? `<span class="inv-kind-pill inv-kind-service">${esc(tr(`公共推理常驻 · 均载 ${avgUtil.toFixed(0)}%`, `Inference Service · Avg ${avgUtil.toFixed(0)}%`))}</span>`
+      : freeCount > 0
+        ? `<span class="badge badge-ok">${esc(tr(`空闲 ${freeCount}/${discreteGpus.length} 卡`, `${freeCount}/${discreteGpus.length} Free`))}</span>`
+        : holdCount > 0
+          ? `<span class="badge badge-warn">${esc(tr(`${holdCount} 卡可协调`, `${holdCount} Coordinatable`))}</span>`
+          : `<span class="badge badge-neutral">${esc(tr("全部在跑", "All Active"))}</span>`;
+
+    const slotTilesHtml = discreteGpus
+      .map((g) => {
+        const hasVram = typeof g.vramTotalMib === "number" && g.vramTotalMib > 0 && typeof g.vramUsedMib === "number";
+        const vramPct = hasVram ? Math.min(100, Math.round((g.vramUsedMib! / g.vramTotalMib!) * 100)) : 0;
+        const util = typeof g.utilPct === "number" ? Math.max(0, Math.min(100, g.utilPct)) : 0;
+        const barPct = Math.max(util, vramPct);
+        const isIdle = !isInferenceService && util < 15 && vramPct < 15;
+        const isLowUtilHold =
+          !isInferenceService &&
+          !isIdle &&
+          util <= 5 &&
+          (vramPct >= 15 || (typeof g.vramUsedMib === "number" && g.vramUsedMib >= 2048));
+        const isBusy = !isInferenceService && (util >= 75 || vramPct >= 85);
+
+        const tileCls = [
+          "gpu-slot-tile",
+          isInferenceService ? "is-service" : isIdle ? "is-free" : isLowUtilHold ? "is-hold" : "",
+        ]
+          .filter(Boolean)
+          .join(" ");
+
+        const cardPrefix =
+          g.vendor === "ppu"
+            ? `PPU #${g.index}`
+            : g.vendor === "ascend"
+              ? `NPU #${g.index}`
+              : `GPU #${g.index}`;
+
+        const rawFirstOwner = !isInferenceService && Array.isArray(g.owners) && g.owners.length > 0 ? g.owners[0]! : "";
+        const parsedOwner = rawFirstOwner ? parseOwnerToken(rawFirstOwner) : null;
+        const ownerShort = parsedOwner ? localizeDynamicText(parsedOwner.user) : "";
+
+        const tagText = isInferenceService
+          ? tr("推理常驻", "Service")
+          : isIdle
+            ? tr("空闲可用", "Free")
+            : isLowUtilHold
+              ? ownerShort
+                ? tr(`${ownerShort} · 可协调`, `${ownerShort} · Hold`)
+                : tr("低算力可协调", "Idle Hold")
+              : ownerShort
+                ? ownerShort
+                : isBusy
+                  ? tr("高负载", "High Load")
+                  : tr("运行中", "Active");
+
+        const metricBits = [
+          typeof g.utilPct === "number" ? tr(`算力 ${g.utilPct.toFixed(0)}%`, `Util ${g.utilPct.toFixed(0)}%`) : null,
+          hasVram
+            ? `${(g.vramUsedMib! / 1024).toFixed(1)}/${(g.vramTotalMib! / 1024).toFixed(0)}G`
+            : null,
+          typeof g.tempC === "number" ? `${g.tempC.toFixed(0)}°C` : null,
+        ].filter(Boolean);
+
+        const fullTooltip = [
+          `${cardPrefix} · ${g.name}`,
+          metricBits.join(" · "),
+          !isInferenceService && Array.isArray(g.owners) && g.owners.length > 0
+            ? `${tr("占用", "Owner")}: ${g.owners.map((o) => localizeDynamicText(o)).join(", ")}`
+            : tagText,
+        ].join(" | ");
+
+        return `
+          <div class="${tileCls}" title="${esc(fullTooltip)}">
+            <div class="gpu-slot-top">
+              <span class="gpu-slot-id mono">${esc(cardPrefix)}</span>
+              <span class="gpu-slot-tag mono">${esc(tagText)}</span>
+            </div>
+            <div class="gpu-slot-metrics mono">${esc(metricBits.join(" · "))}</div>
+            <div class="budget-meter" style="height:4px"><div class="budget-meter-fill ${isBusy || isLowUtilHold ? "warn" : ""}" style="width:${barPct}%"></div></div>
+          </div>`;
+      })
+      .join("");
+
+    gpuBlockHtml = `
+      <div class="host-gpu-block">
+        <div class="host-gpu-block-head">
+          <span class="host-gpu-block-model mono">${esc(modelHeader)}</span>
+          ${groupSummaryBadge}
+        </div>
+        <div class="gpu-slot-grid">${slotTilesHtml}</div>
+      </div>`;
+  } else if (gpus.length > 0) {
+    legacyGpuMetersHtml = gpus
+      .map((g) => {
+        const hasVram = typeof g.vramTotalMib === "number" && g.vramTotalMib > 0 && typeof g.vramUsedMib === "number";
+        const vramPct = hasVram ? Math.min(100, Math.round((g.vramUsedMib! / g.vramTotalMib!) * 100)) : 0;
+        if (g.vendor === "apple") {
+          return `
+            <div class="collector-meter-item">
+              <div class="collector-meter-label"><span>${esc(tr("统一内存 GPU", "Unified GPU"))} · ${esc(g.name)}</span><span class="mono">${esc(hasVram ? `${(g.vramUsedMib! / 1024).toFixed(1)} / ${(g.vramTotalMib! / 1024).toFixed(1)} GiB (${vramPct}%)` : tr("已启用", "Active"))}</span></div>
+              ${hasVram ? `<div class="budget-meter"><div class="budget-meter-fill ${vramPct >= 88 ? "warn" : ""}" style="width:${vramPct}%"></div></div>` : ""}
+            </div>`;
+        }
+        const util = typeof g.utilPct === "number" ? Math.max(0, Math.min(100, g.utilPct)) : 0;
+        const barPct = Math.max(util, vramPct);
+        const isBusy = !isInferenceService && (util >= 75 || vramPct >= 85);
+        const cardPrefix = g.vendor === "ppu" ? `PPU #${g.index}` : g.vendor === "ascend" ? `NPU #${g.index}` : `GPU #${g.index}`;
+        const rightBits = [
+          typeof g.utilPct === "number" ? tr(`算力 ${g.utilPct.toFixed(0)}%`, `Util ${g.utilPct.toFixed(0)}%`) : null,
+          hasVram ? `${(g.vramUsedMib! / 1024).toFixed(1)}/${(g.vramTotalMib! / 1024).toFixed(0)} GiB` : null,
+          typeof g.tempC === "number" ? `${g.tempC.toFixed(0)}°C` : null,
+        ].filter(Boolean);
+        return `
+          <div class="collector-meter-item">
+            <div class="collector-meter-label"><span>${esc(cardPrefix)} · ${esc(g.name)}</span><span class="mono">${esc(rightBits.join(" · "))}</span></div>
+            <div class="budget-meter"><div class="budget-meter-fill ${isBusy ? "warn" : ""}" style="width:${barPct}%"></div></div>
+          </div>`;
+      })
+      .join("");
+  }
+
+  const appleMetersHtml =
+    opts.computeClusterLayout && appleGpus.length > 0
+      ? appleGpus
           .map((g) => {
             const hasVram = typeof g.vramTotalMib === "number" && g.vramTotalMib > 0 && typeof g.vramUsedMib === "number";
             const vramPct = hasVram ? Math.min(100, Math.round((g.vramUsedMib! / g.vramTotalMib!) * 100)) : 0;
-            if (g.vendor === "apple") {
-              return `
-                <div class="collector-meter-item">
-                  <div class="collector-meter-label"><span>${esc(tr("统一内存 GPU", "Unified GPU"))} · ${esc(g.name)}</span><span class="mono">${esc(hasVram ? `${(g.vramUsedMib! / 1024).toFixed(1)} / ${(g.vramTotalMib! / 1024).toFixed(1)} GiB (${vramPct}%)` : tr("已启用", "Active"))}</span></div>
-                  ${hasVram ? `<div class="budget-meter"><div class="budget-meter-fill ${vramPct >= 88 ? "warn" : ""}" style="width:${vramPct}%"></div></div>` : ""}
-                </div>`;
-            }
-            const util = typeof g.utilPct === "number" ? Math.max(0, Math.min(100, g.utilPct)) : 0;
-            const barPct = Math.max(util, vramPct);
-            const isIdle = !isInferenceService && util < 15 && vramPct < 15;
-            const isLowUtilHold =
-              !isInferenceService &&
-              !isIdle &&
-              util <= 5 &&
-              (vramPct >= 15 || (typeof g.vramUsedMib === "number" && g.vramUsedMib >= 2048));
-            const isBusy = !isInferenceService && (util >= 75 || vramPct >= 85);
-            const gpuStateText = isInferenceService
-              ? tr("公共推理常驻", "Inference Service")
-              : isIdle
-                ? tr("空闲可用", "Free")
-                : isLowUtilHold
-                  ? tr("占显存低算力（可协调）", "Idle VRAM Hold")
-                  : isBusy
-                    ? tr("高负载", "High Load")
-                    : tr("运行中", "Active");
-            const cardPrefix =
-              g.vendor === "ppu"
-                ? `PPU #${g.index}`
-                : g.vendor === "ascend"
-                  ? `NPU #${g.index}`
-                  : `GPU #${g.index}`;
-            const ownersTag =
-              !isInferenceService && Array.isArray(g.owners) && g.owners.length > 0
-                ? tr(`占用: ${g.owners.join(", ")}`, `Owner: ${g.owners.join(", ")}`)
-                : null;
-            const rightBits = [
-              typeof g.utilPct === "number" ? tr(`算力 ${g.utilPct.toFixed(0)}%`, `Util ${g.utilPct.toFixed(0)}%`) : null,
-              hasVram ? tr(`显存 ${(g.vramUsedMib! / 1024).toFixed(1)}/${(g.vramTotalMib! / 1024).toFixed(1)} GiB`, `VRAM ${(g.vramUsedMib! / 1024).toFixed(1)}/${(g.vramTotalMib! / 1024).toFixed(1)} GiB`) : null,
-              typeof g.tempC === "number" ? `${g.tempC.toFixed(0)}°C` : null,
-              ownersTag || (typeof g.activeProcs === "number" && g.activeProcs > 0 ? tr(`${g.activeProcs}进程`, `${g.activeProcs} procs`) : null),
-              gpuStateText,
-            ].filter(Boolean);
             return `
-              <div class="collector-meter-item">
-                <div class="collector-meter-label"><span>${esc(cardPrefix)} · ${esc(g.name)}</span><span class="mono">${esc(rightBits.join(" · "))}</span></div>
-                <div class="budget-meter"><div class="budget-meter-fill ${isBusy ? "warn" : ""}" style="width:${barPct}%"></div></div>
+              <div class="collector-meter-item span-full">
+                <div class="collector-meter-label"><span>${esc(tr("统一内存 GPU", "Unified GPU"))} · ${esc(g.name)}</span><span class="mono">${esc(hasVram ? `${(g.vramUsedMib! / 1024).toFixed(1)} / ${(g.vramTotalMib! / 1024).toFixed(1)} GiB (${vramPct}%)` : tr("已启用", "Active"))}</span></div>
+                ${hasVram ? `<div class="budget-meter"><div class="budget-meter-fill ${vramPct >= 88 ? "warn" : ""}" style="width:${vramPct}%"></div></div>` : ""}
               </div>`;
           })
           .join("")
       : "";
 
+  const rootVolumeObj = (host.storageVolumes ?? []).find((v) => v.mount === "/" || v.label === ROOT_VOLUME_CN);
   const extraVolumes = (host.storageVolumes ?? []).filter((v) => v.mount !== "/" && v.label !== ROOT_VOLUME_CN);
   const extraVolumeMetersHtml = extraVolumes
-    .map(
-      (v) => `
+    .map((v) => {
+      const cleanVolName = localizeDynamicText(stripRedundantHostPrefix(v.label, host.hostName));
+      return `
         <div class="collector-meter-item">
-          <div class="collector-meter-label"><span>${esc(tr("存储", "Volume"))} · ${esc(localizeDynamicText(v.label))}</span><span class="mono">${esc(fmtStorageGib(v.usedGib))} / ${esc(fmtStorageGib(v.totalGib))} (${v.usedPct.toFixed(1)}%)</span></div>
+          <div class="collector-meter-label"><span title="${esc(`${v.mount} (${cleanVolName})`)}">${esc(tr("本地卷", "Volume"))} · ${esc(cleanVolName)}</span><span class="mono">${esc(fmtStorageGib(v.usedGib))} / ${esc(fmtStorageGib(v.totalGib))} (${v.usedPct.toFixed(0)}%)</span></div>
           <div class="budget-meter"><div class="budget-meter-fill ${v.usedPct >= 88 ? "warn" : ""}" style="width:${Math.min(100, v.usedPct)}%"></div></div>
-        </div>`,
-    )
+        </div>`;
+    })
     .join("");
+
+  const cpuPctNum = typeof host.cpuPct === "number" ? Math.max(0, Math.min(100, host.cpuPct)) : null;
+  const cpuMeterHtml =
+    opts.computeClusterLayout && cpuPctNum !== null
+      ? `<div class="collector-meter-item">
+          <div class="collector-meter-label"><span>${esc(tr("CPU 负载", "CPU Load"))}</span><span class="mono">${esc(typeof host.cpuCoresTotal === "number" && host.cpuCoresTotal > 0 ? `${host.load1.toFixed(1)} / ${host.cpuCoresTotal}c (${cpuPctNum.toFixed(0)}%)` : `${cpuPctNum.toFixed(1)}%`)}</span></div>
+          <div class="budget-meter"><div class="budget-meter-fill ${cpuPctNum >= 88 ? "warn" : ""}" style="width:${cpuPctNum}%"></div></div>
+        </div>`
+      : "";
+
+  const rootRightLabel = rootVolumeObj
+    ? `${fmtStorageGib(rootVolumeObj.usedGib)} / ${fmtStorageGib(rootVolumeObj.totalGib)} (${host.diskUsedPct.toFixed(0)}%)`
+    : `${host.diskUsedPct.toFixed(1)}%`;
 
   const guestsHtml =
     host.guests && host.guests.length > 0
@@ -1478,14 +1667,19 @@ function renderPveHostCard(
           .join("")}</div>`
       : "";
 
-  const metersHtml = hasMem || gpuMetersHtml || extraVolumeMetersHtml
-    ? `
-      <div class="collector-meters">
-        ${gpuMetersHtml}
+  const metersGridCls = opts.computeClusterLayout ? "host-sys-grid" : "collector-meters";
+  const metersHtml =
+    hasMem || gpuBlockHtml || legacyGpuMetersHtml || extraVolumeMetersHtml
+      ? `
+      ${gpuBlockHtml}
+      <div class="${metersGridCls}">
+        ${legacyGpuMetersHtml}
+        ${appleMetersHtml}
+        ${cpuMeterHtml}
         ${
           hasMem
             ? `<div class="collector-meter-item">
-                <div class="collector-meter-label"><span>${esc(tr("内存占用", "RAM Usage"))}</span><span class="mono">${(memUsed / 1024).toFixed(1)} / ${(host.memTotalMib / 1024).toFixed(1)} GiB (${memPct}%)</span></div>
+                <div class="collector-meter-label"><span>${esc(tr("内存占用", "RAM Usage"))}</span><span class="mono">${(memUsed / 1024).toFixed(0)} / ${(host.memTotalMib / 1024).toFixed(0)} GiB (${memPct}%)</span></div>
                 <div class="budget-meter"><div class="budget-meter-fill ${memPct >= 88 ? "warn" : ""}" style="width:${memPct}%"></div></div>
               </div>`
             : ""
@@ -1493,19 +1687,33 @@ function renderPveHostCard(
         ${
           hasDisk
             ? `<div class="collector-meter-item">
-                <div class="collector-meter-label"><span>${esc(tr("根分区占用", "Root Disk Usage"))}</span><span class="mono">${host.diskUsedPct.toFixed(1)}%</span></div>
+                <div class="collector-meter-label"><span>${esc(tr("根分区占用", "Root Disk"))}</span><span class="mono">${esc(rootRightLabel)}</span></div>
                 <div class="budget-meter"><div class="budget-meter-fill ${host.diskUsedPct >= 85 ? "warn" : ""}" style="width:${Math.min(100, host.diskUsedPct)}%"></div></div>
               </div>`
             : ""
         }
         ${extraVolumeMetersHtml}
       </div>`
-    : `<p class="home-empty-hint">${esc(tr("已通过 HTTPS 探活在线；配置只读 API 令牌后将自动展现内存与根磁盘指标。", "Online via HTTPS probe; configure a read-only API token to display RAM and root disk vitals."))}</p>`;
+      : `<p class="home-empty-hint">${esc(tr("已通过 HTTPS 探活在线；配置只读 API 令牌后将自动展现内存与根磁盘指标。", "Online via HTTPS probe; configure a read-only API token to display RAM and root disk vitals."))}</p>`;
 
   const removeCollectorBtn =
     !host.ok && host.collectorHost && opts.canManage
       ? `<button type="button" class="btn btn-sm" data-remove-collector="${esc(host.collectorHost)}" title="${esc(tr("从该共享空间中移除已下线或退役的算力节点", "Remove decommissioned or offline compute node from this shared space"))}">${esc(tr("移除离线节点", "Remove Offline Node"))}</button>`
       : "";
+
+  const idSegments = [
+    host.id,
+    canonHost.model || null,
+    host.hostName && host.hostName !== host.id ? host.hostName : null,
+    localizeDynamicText(host.ip),
+  ].filter(Boolean);
+
+  const showCardSsh = Boolean(
+    opts.computeClusterLayout && host.sshCommand && host.ip !== MASKED_IP_CN && host.ok,
+  );
+  const cardSshBtn = showCardSsh
+    ? `<button type="button" class="btn-copy-ssh mono" data-copy-text="${esc(host.sshCommand!)}" title="${esc(tr("一键复制 SSH 登录命令", "Copy SSH login command"))}">${esc(host.sshCommand!)}</button>`
+    : "";
 
   return `
     <div class="pve-host-card" data-jump-tab="home" data-jump-node="${esc(host.nodeId)}" tabindex="0" role="button">
@@ -1516,9 +1724,12 @@ function renderPveHostCard(
             <strong>${esc(localizeDynamicText(canonHost.name))}</strong>
             ${host.roleLabel ? `<span class="badge ${isInferenceService ? "inv-kind-service" : "badge-neutral"}">${esc(localizeDynamicText(host.roleLabel))}</span>` : host.isCollector ? `<span class="badge badge-neutral">${esc(tr("主采集节点", "Primary Collector"))}</span>` : ""}
           </div>
-          <div class="resource-id-sub mono">${esc(host.id)}${canonHost.model ? ` · ${esc(canonHost.model)}` : ""} · ${esc(host.hostName)} · ${esc(localizeDynamicText(host.ip))}</div>
+          <div class="pve-host-sub-row">
+            <span class="resource-id-sub mono">${esc(idSegments.join(" · "))}</span>
+            ${cardSshBtn}
+          </div>
         </div>
-        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;flex-shrink:0">
           ${removeCollectorBtn}
           <span class="badge ${badgeClassForState(host.state)}">${esc(infraStateLabel(host.state))}</span>
         </div>
@@ -1580,43 +1791,12 @@ export function renderOpsSplitSection(
   buildDateSeriesFn: (days: number, endIso: string) => string[],
 ): string {
   const resolved = resolveEffectiveTopology(snap.topologyConfig);
-  let pveHostsHtml = "";
   const canManageHosts = hi.sharedSpace ? hi.sharedSpace.canManage : true;
-  if (snap.pveHosts && snap.pveHosts.length > 0) {
-    pveHostsHtml = `
-      <div class="collector-vitals" style="margin-top:0;padding-top:0;border-top:0">
-        <div class="pve-hosts-grid">
-          ${snap.pveHosts.map((h) => renderPveHostCard(h, resolved, { canManage: canManageHosts })).join("")}
-        </div>
-      </div>`;
-  } else if (snap.collector) {
-    const collectorMemPct =
-      snap.collector.memTotalMib > 0
-        ? Math.round(((snap.collector.memTotalMib - snap.collector.memAvailMib) / snap.collector.memTotalMib) * 100)
-        : 0;
-    pveHostsHtml = `
-      <div class="collector-vitals" style="margin-top:0;padding-top:0;border-top:0">
-        <div class="collector-vitals-head">
-          <strong>${esc(snap.collectorHost)}</strong>
-          <span class="mono">${snap.collector.tempC ? `${snap.collector.tempC.toFixed(1)}°C · ` : ""}${esc(tr(`负载 ${snap.collector.load1.toFixed(2)} / ${snap.collector.load5.toFixed(2)} / ${snap.collector.load15.toFixed(2)}`, `Load ${snap.collector.load1.toFixed(2)} / ${snap.collector.load5.toFixed(2)} / ${snap.collector.load15.toFixed(2)}`))}</span>
-        </div>
-        <div class="collector-meters">
-          <div class="collector-meter-item">
-            <div class="collector-meter-label"><span>${esc(tr(`内存占用 (${collectorMemPct}%)`, `RAM Usage (${collectorMemPct}%)`))}</span><span class="mono">${Math.round(snap.collector.memTotalMib - snap.collector.memAvailMib)} / ${Math.round(snap.collector.memTotalMib)} MiB</span></div>
-            <div class="budget-meter"><div class="budget-meter-fill ${collectorMemPct >= 88 ? "warn" : ""}" style="width:${collectorMemPct}%"></div></div>
-          </div>
-          <div class="collector-meter-item">
-            <div class="collector-meter-label"><span>${esc(tr(`根分区占用 (${snap.collector.diskUsedPct.toFixed(1)}%)`, `Root Disk (${snap.collector.diskUsedPct.toFixed(1)}%)`))}</span><span class="mono">${snap.collector.diskUsedPct.toFixed(1)}%</span></div>
-            <div class="budget-meter"><div class="budget-meter-fill ${snap.collector.diskUsedPct >= 85 ? "warn" : ""}" style="width:${Math.min(100, snap.collector.diskUsedPct)}%"></div></div>
-          </div>
-        </div>
-      </div>`;
-  } else {
-    pveHostsHtml = `<p class="home-empty-hint">${tr(
-      `采集节点 <code>${esc(snap.collectorHost)}</code> 在线，未上报虚拟化宿主机细分指标。`,
-      `Collector <code>${esc(snap.collectorHost)}</code> is online without detailed hypervisor host vitals.`,
-    )}</p>`;
-  }
+  const hosts = Array.isArray(snap.pveHosts) ? snap.pveHosts : [];
+  const isComputeCluster =
+    Boolean(hi.sharedSpace) ||
+    hosts.some((h) => (h.gpus?.length ?? 0) > 0) ||
+    hosts.length > 3;
 
   const dates30 = buildDateSeriesFn(30, generatedAt || snap.receivedAt);
   const histMap = new Map(hi.history.map((h) => [h.dayUtc, h]));
@@ -1653,11 +1833,124 @@ export function renderOpsSplitSection(
     )
     .join("");
 
-  const healthyHosts = snap.pveHosts ? snap.pveHosts.filter((h) => h.ok).length : 0;
+  const healthyHosts = hosts.filter((h) => h.ok).length;
   const hostBadge =
-    snap.pveHosts && snap.pveHosts.length > 0
-      ? `<span class="badge ${healthyHosts === snap.pveHosts.length ? "badge-ok" : "badge-warn"}">${healthyHosts}/${snap.pveHosts.length} ${esc(tr("正常", "Healthy"))}</span>`
+    hosts.length > 0
+      ? `<span class="badge ${healthyHosts === hosts.length ? "badge-ok" : "badge-warn"}">${healthyHosts}/${hosts.length} ${esc(tr("正常", "Healthy"))}</span>`
       : "";
+
+  if (isComputeCluster && hosts.length > 0) {
+    const aiHosts = hosts.filter((h) => (h.gpus ?? []).some((g) => g.vendor !== "apple"));
+    const cpuHosts = hosts.filter((h) => !(h.gpus ?? []).some((g) => g.vendor !== "apple"));
+
+    const aiTierHtml =
+      aiHosts.length > 0
+        ? `
+        <div class="compute-host-tier">
+          <div class="compute-host-tier-head">
+            <h3 class="compute-host-tier-title">
+              <span>${esc(tr(`AI 训练与推理宿主机（${aiHosts.length} 台）`, `AI Training & Inference Hosts (${aiHosts.length})`))}</span>
+            </h3>
+            <span class="resource-id-sub">${esc(tr("悬停任意卡槽可查看完整显存归属与进程详情", "Hover any accelerator slot to inspect full VRAM attribution"))}</span>
+          </div>
+          <div class="compute-ai-hosts-grid">
+            ${aiHosts
+              .map((h) => renderPveHostCard(h, resolved, { canManage: canManageHosts, computeClusterLayout: true }))
+              .join("")}
+          </div>
+        </div>`
+        : "";
+
+    const cpuTierHtml =
+      cpuHosts.length > 0
+        ? `
+        <div class="compute-host-tier">
+          <div class="compute-host-tier-head">
+            <h3 class="compute-host-tier-title">
+              <span>${esc(tr(`通用与大内存 CPU 宿主机（${cpuHosts.length} 台）`, `General & High-Memory CPU Hosts (${cpuHosts.length})`))}</span>
+            </h3>
+            <span class="resource-id-sub">${esc(tr("面向生信管线、数据预处理与多核并行计算", "For bioinformatics pipelines, preprocessing, and multi-core jobs"))}</span>
+          </div>
+          <div class="compute-cpu-hosts-grid">
+            ${cpuHosts
+              .map((h) => renderPveHostCard(h, resolved, { canManage: canManageHosts, computeClusterLayout: true }))
+              .join("")}
+          </div>
+        </div>`
+        : "";
+
+    return `
+      <div class="compute-ops-stack">
+        <section class="section-card" aria-label="${esc(tr("算力与存储宿主机负载", "Compute & Storage Host Vitals"))}">
+          <div class="inv-header">
+            <div>
+              <h2>${esc(tr("算力与存储宿主机负载", "Compute & Storage Host Vitals"))}</h2>
+              <p class="region-subtitle">${esc(tr("按 AI 加速节点与通用 CPU 节点分区平铺，清晰展示每张加速卡槽位状态、系统负载与本地暂存盘水位", "Grouped into AI accelerator hosts and general CPU hosts with per-slot GPU matrices, system load, and local scratch watermarks"))}</p>
+            </div>
+            ${hostBadge}
+          </div>
+          ${aiTierHtml}
+          ${cpuTierHtml}
+        </section>
+        <section class="section-card" aria-label="${esc(tr("失联看门狗与 30 天心跳", "Heartbeat Watchdog & 30-Day History"))}">
+          <div class="subpack-header" style="padding:0;border:0;background:transparent;margin-bottom:10px">
+            <h2 style="margin:0">${esc(tr("失联看门狗与 30 天心跳", "Heartbeat Watchdog & 30-Day History"))}</h2>
+            ${deadmanStatusBadge}
+          </div>
+          <div class="compute-watchdog-grid">
+            <div>
+              <div class="bars-wrap" style="--bar-count:30">${barCells}</div>
+              <div class="bars-legend">
+                <span>${esc(tr("30 天前", "30d ago"))}</span>
+                <span>${esc(tr(`连续 ${hi.staleThresholdMinutes} 分钟无心跳自动告警`, `Alerts automatically after ${hi.staleThresholdMinutes}m without heartbeat`))}</span>
+                <span>${esc(tr("今天 (UTC)", "Today (UTC)"))}</span>
+              </div>
+            </div>
+            <div class="home-details-stack">
+              ${eventRows || `<div class="mini-item"><span>${esc(tr("近期无失联告警触发记录", "No recent stale heartbeat alerts triggered"))}</span></div>`}
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  let pveHostsHtml = "";
+  if (hosts.length > 0) {
+    pveHostsHtml = `
+      <div class="collector-vitals" style="margin-top:0;padding-top:0;border-top:0">
+        <div class="pve-hosts-grid">
+          ${hosts.map((h) => renderPveHostCard(h, resolved, { canManage: canManageHosts })).join("")}
+        </div>
+      </div>`;
+  } else if (snap.collector) {
+    const collectorMemPct =
+      snap.collector.memTotalMib > 0
+        ? Math.round(((snap.collector.memTotalMib - snap.collector.memAvailMib) / snap.collector.memTotalMib) * 100)
+        : 0;
+    pveHostsHtml = `
+      <div class="collector-vitals" style="margin-top:0;padding-top:0;border-top:0">
+        <div class="collector-vitals-head">
+          <strong>${esc(snap.collectorHost)}</strong>
+          <span class="mono">${snap.collector.tempC ? `${snap.collector.tempC.toFixed(1)}°C · ` : ""}${esc(tr(`负载 ${snap.collector.load1.toFixed(2)} / ${snap.collector.load5.toFixed(2)} / ${snap.collector.load15.toFixed(2)}`, `Load ${snap.collector.load1.toFixed(2)} / ${snap.collector.load5.toFixed(2)} / ${snap.collector.load15.toFixed(2)}`))}</span>
+        </div>
+        <div class="collector-meters">
+          <div class="collector-meter-item">
+            <div class="collector-meter-label"><span>${esc(tr(`内存占用 (${collectorMemPct}%)`, `RAM Usage (${collectorMemPct}%)`))}</span><span class="mono">${Math.round(snap.collector.memTotalMib - snap.collector.memAvailMib)} / ${Math.round(snap.collector.memTotalMib)} MiB</span></div>
+            <div class="budget-meter"><div class="budget-meter-fill ${collectorMemPct >= 88 ? "warn" : ""}" style="width:${collectorMemPct}%"></div></div>
+          </div>
+          <div class="collector-meter-item">
+            <div class="collector-meter-label"><span>${esc(tr(`根分区占用 (${snap.collector.diskUsedPct.toFixed(1)}%)`, `Root Disk (${snap.collector.diskUsedPct.toFixed(1)}%)`))}</span><span class="mono">${snap.collector.diskUsedPct.toFixed(1)}%</span></div>
+            <div class="budget-meter"><div class="budget-meter-fill ${snap.collector.diskUsedPct >= 85 ? "warn" : ""}" style="width:${Math.min(100, snap.collector.diskUsedPct)}%"></div></div>
+          </div>
+        </div>
+      </div>`;
+  } else {
+    pveHostsHtml = `<p class="home-empty-hint">${tr(
+      `采集节点 <code>${esc(snap.collectorHost)}</code> 在线，未上报虚拟化宿主机细分指标。`,
+      `Collector <code>${esc(snap.collectorHost)}</code> is online without detailed hypervisor host vitals.`,
+    )}</p>`;
+  }
 
   return `
     <div class="home-ops-split">

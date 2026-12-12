@@ -63,6 +63,7 @@ export interface HomeInfraPageState {
   zoom: TopoZoom;
   domainFilter: InventoryDomainFilter;
   userSortBy?: UserResourceSortBy;
+  showAllUsers?: boolean;
   showFriendDevices: boolean;
   showTenantAccess?: boolean;
   newTokenPlaintext?: string | null;

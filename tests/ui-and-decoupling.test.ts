@@ -4,7 +4,14 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { CAPABILITIES_CONFIG } from "../config/capabilities.config.ts";
 import { INSTANCE_CONFIG } from "../config/instance.config.ts";
-import { fmtRelativeSync, stateLabel } from "../web/shared/format.ts";
+import type { HomeInfraStoredSnapshot, HomeInfraView } from "../src/types.ts";
+import {
+  renderOpsSplitSection,
+  renderStoragePoolsSection,
+  renderUserResourcesSection,
+} from "../web/home-infra/panels.ts";
+import type { HomeInfraPageState } from "../web/home-infra/types.ts";
+import { buildDateSeries, fmtRelativeSync, stateLabel } from "../web/shared/format.ts";
 import { setUiLocale, toggleUiLocale, tr } from "../web/shared/i18n.ts";
 import { buildTopbarNavHtml } from "../web/shared/topbar-nav.ts";
 import type { StatusResponse } from "../web/shared/types.ts";
@@ -107,6 +114,256 @@ describe("3-Axis Decoupling, Bilingual UI Localization, CLI Init & Zero-Disclosu
     const htmlEn = buildTopbarNavHtml(authStatus, "home-infra");
     expect(htmlEn).toContain("Private · Home &amp; Infra");
     expect(htmlEn).not.toMatch(/[\u4e00-\u9fff]/);
+    setUiLocale("zh-CN");
+  });
+
+  it("renders full-width AI/CPU tiered host cards, compact GPU slot matrices, 2+3 storage pools, and per-volume user storage pills without overflow or CJK leaks", () => {
+    const snap: HomeInfraStoredSnapshot = {
+      receivedAt: "2026-12-12T08:00:00Z",
+      derivedState: "operational",
+      collectorHost: "ops-node-01",
+      collectedAt: "2026-12-12T08:00:00Z",
+      localNodes: [],
+      sites: [],
+      backups: [],
+      storageVolumes: [
+        {
+          id: "vol-ai",
+          mount: "/pool/icfs1p",
+          label: "ICFS#2 AI 主工作池",
+          usedGib: 240000,
+          totalGib: 700000,
+          usedPct: 34.3,
+          sharedKey: "nfs:ydcloud",
+          poolRole: "ai_primary",
+        },
+        {
+          id: "vol-bio",
+          mount: "/pool/icfs2p",
+          label: "ICFS#1 基因/ARGO 活跃池",
+          usedGib: 1700000,
+          totalGib: 1800000,
+          usedPct: 94.4,
+          sharedKey: "icfs:as13000",
+          poolRole: "bio_active",
+        },
+        {
+          id: "vol-z1",
+          mount: "arch-z01",
+          label: "ZFS 冷归档库 #1 [dg6:DEGRADED]",
+          usedGib: 14000,
+          totalGib: 680000,
+          usedPct: 2.1,
+          sharedKey: "zfs:z01",
+          poolRole: "cold_archive",
+          readOnly: true,
+        },
+        {
+          id: "vol-z2",
+          mount: "arch-z02",
+          label: "ZFS 冷归档库 #2",
+          usedGib: 350000,
+          totalGib: 680000,
+          usedPct: 51.5,
+          sharedKey: "zfs:z02",
+          poolRole: "cold_archive",
+          readOnly: true,
+        },
+        {
+          id: "vol-dell",
+          mount: "/data",
+          label: "Dell R740XD 冷归档组 (6/6台在线)",
+          usedGib: 1360000,
+          totalGib: 1400000,
+          usedPct: 97.1,
+          sharedKey: "nfs:dell",
+          poolRole: "cold_archive",
+          readOnly: true,
+        },
+        {
+          id: "vol-a100-cache",
+          mount: "/cache",
+          label: "gpu-a100-01:cache",
+          hostName: "gpu-a100-01",
+          usedGib: 59000,
+          totalGib: 62000,
+          usedPct: 95.2,
+          poolRole: "local_scratch",
+        },
+      ],
+      pveHosts: [
+        {
+          id: "gpu-a100-01",
+          nodeId: "gpu-a100-01",
+          hostName: "gpu-a100-01",
+          displayName: "核心训练机 gpu-a100-01",
+          roleLabel: "AI 训练与微调",
+          sshCommand: "ssh 10.20.0.9",
+          ip: "10.20.0.9",
+          ok: true,
+          state: "operational",
+          cpuCoresTotal: 256,
+          cpuPct: 12.5,
+          load1: 32.0,
+          load5: 28.0,
+          load15: 24.0,
+          memAvailMib: 655360,
+          memTotalMib: 1048576,
+          diskUsedPct: 68.0,
+          storageVolumes: [
+            {
+              id: "vol-a100-cache",
+              mount: "/cache",
+              label: "gpu-a100-01:cache",
+              hostName: "gpu-a100-01",
+              usedGib: 59000,
+              totalGib: 62000,
+              usedPct: 95.2,
+            },
+          ],
+          gpus: [
+            {
+              index: 0,
+              name: "A100-SXM4-40GB",
+              vendor: "nvidia",
+              utilPct: 92,
+              vramUsedMib: 38000,
+              vramTotalMib: 40960,
+              tempC: 66,
+              owners: ["alice (37.1G)"],
+            },
+            {
+              index: 1,
+              name: "A100-SXM4-40GB",
+              vendor: "nvidia",
+              utilPct: 0,
+              vramUsedMib: 10,
+              vramTotalMib: 40960,
+              tempC: 36,
+            },
+          ],
+        },
+        {
+          id: "cpu-std-01",
+          nodeId: "cpu-std-01",
+          hostName: "cpu-std-01",
+          displayName: "通用 CPU 节点 cpu-std-01",
+          roleLabel: "通用 CPU 计算",
+          sshCommand: "ssh 10.20.0.1",
+          ip: "10.20.0.1",
+          ok: true,
+          state: "operational",
+          cpuCoresTotal: 96,
+          cpuPct: 4.0,
+          load1: 3.8,
+          load5: 3.2,
+          load15: 2.9,
+          memAvailMib: 200000,
+          memTotalMib: 257024,
+          diskUsedPct: 39.0,
+        },
+      ],
+      userResources: [
+        {
+          user: "alice",
+          cpuCoresUsed: 8.0,
+          cpuPct: 800,
+          memUsedGib: 64.0,
+          aiCardCount: 1,
+          aiVramUsedGib: 37.1,
+          storageUsedGib: 1974.3,
+          storageBreakdown: [
+            { label: "ICFS#1 基因/ARGO 活跃池 (2PB)", usedGib: 1602.1 },
+            { label: "gpu-a100-01:/cache", usedGib: 372.2 },
+          ],
+          procCount: 4,
+          activeHosts: ["gpu-a100-01"],
+          topCommand: "python3",
+        },
+        {
+          user: "bob_container",
+          cpuCoresUsed: 2.0,
+          cpuPct: 200,
+          memUsedGib: 4.0,
+          aiCardCount: 0,
+          aiVramUsedGib: 0,
+          storageUsedGib: 0,
+          procCount: 1,
+          activeHosts: ["cpu-std-01"],
+          topCommand: "docker:eval",
+        },
+      ],
+    };
+
+    const view: HomeInfraView = {
+      ownerEmail: "pi@lab.example.org",
+      overallState: "operational",
+      staleMinutes: 0.8,
+      staleThresholdMinutes: 15,
+      isStale: false,
+      sharedSpace: {
+        slug: "lab-compute",
+        name: "课题组计算资源",
+        description: "",
+        visibilityMode: "internal_members",
+        viewerDomains: [],
+        hideIpForViewers: false,
+        myRole: "viewer",
+        canManage: false,
+        canDelete: false,
+        createdByEmail: "pi@lab.example.org",
+      },
+      snapshot: snap,
+      history: [],
+      deadman: { status: "ok", staleSince: null, lastAlertAt: null, lastRecoveryAt: null, recentEvents: [] },
+    };
+
+    const pageState: HomeInfraPageState = {
+      activeTab: "home",
+      tabOrder: [],
+      tabReorderMode: false,
+      selectedNodeId: null,
+      expandedGroups: new Set(),
+      layoutMode: "vertical",
+      inspectorOpen: false,
+      fullscreen: false,
+      zoom: "fit",
+      domainFilter: "all",
+      userSortBy: "ai",
+      showFriendDevices: false,
+      notice: "",
+    };
+
+    setUiLocale("zh-CN");
+    const opsHtmlZh = renderOpsSplitSection(view, snap, "2026-12-12T08:01:00Z", buildDateSeries);
+    expect(opsHtmlZh).toContain("compute-ops-stack");
+    expect(opsHtmlZh).toContain("compute-ai-hosts-grid");
+    expect(opsHtmlZh).toContain("gpu-slot-grid");
+    expect(opsHtmlZh).toContain("compute-cpu-hosts-grid");
+    expect(opsHtmlZh).not.toContain("gpu-a100-01 · gpu-a100-01");
+    expect(opsHtmlZh).not.toContain("本地卷 · gpu-a100-01:cache");
+    expect(opsHtmlZh).toContain("本地卷 · cache");
+
+    const poolsHtmlZh = renderStoragePoolsSection(snap, { isSharedCompute: true });
+    expect(poolsHtmlZh).toContain("storage-pools-grid-writable");
+    expect(poolsHtmlZh).toContain("storage-pools-grid-archive");
+    expect(poolsHtmlZh).toContain("dg6:DEGRADED");
+    expect(poolsHtmlZh).not.toContain("gpu-a100-01:gpu-a100-01:cache");
+    expect(poolsHtmlZh).toContain("gpu-a100-01:cache");
+
+    const usersHtmlZh = renderUserResourcesSection(snap, pageState, { isSharedCompute: true });
+    expect(usersHtmlZh).toContain("user-vol-pills");
+    expect(usersHtmlZh).toContain("ICFS#1 (2PB)");
+    expect(usersHtmlZh).toContain("&lt; 0.1 GiB · 无独立占盘");
+    expect(usersHtmlZh).not.toContain("待统计");
+
+    setUiLocale("en");
+    const opsHtmlEn = renderOpsSplitSection(view, snap, "2026-12-12T08:01:00Z", buildDateSeries);
+    const poolsHtmlEn = renderStoragePoolsSection(snap, { isSharedCompute: true });
+    const usersHtmlEn = renderUserResourcesSection(snap, pageState, { isSharedCompute: true });
+    expect(opsHtmlEn).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(poolsHtmlEn).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(usersHtmlEn).not.toMatch(/[\u4e00-\u9fff]/);
     setUiLocale("zh-CN");
   });
 
