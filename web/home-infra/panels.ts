@@ -39,6 +39,7 @@ import type {
 const DEMO_PREVIEW_MARKER = "\u793a\u4f8b\u9884\u89c8";
 const ROOT_VOLUME_CN = "\u7cfb\u7edf\u6839\u76d8";
 const MASKED_IP_CN = "\u5df2\u9690\u85cf";
+const GENERIC_SVC_OWNERS = new Set(["\u516c\u5171\u63a8\u7406\u7f51\u5173", "\u516c\u5171\u63a8\u7406\u670d\u52a1"]);
 
 export function renderInspectorPanel(
   node: TopoNode | undefined,
@@ -464,7 +465,9 @@ function resolveLocalNodeCanonical(
             ? tr("存储与 NAS", "Storage & NAS")
             : category === "power"
               ? tr("电源保护", "Power Protection")
-              : tr("算力与服务", "Compute & Services"),
+              : category === "service"
+                ? tr("公共底座服务", "Control & Shared Service")
+                : tr("算力与服务", "Compute & Services"),
         entityKind: "physical",
       };
   }
@@ -810,6 +813,57 @@ function parseOwnerToken(raw: string): { user: string; gib: number } {
   return { user: m[1]!, gib: m[2] ? Number(m[2]) || 0 : 0 };
 }
 
+export function renderClusterServicesStrip(
+  snap: HomeInfraStoredSnapshot,
+  opts: { isSharedCompute?: boolean } = {},
+): string {
+  const svcNodes = (snap.localNodes ?? []).filter((n) => n.category === "service");
+  if (svcNodes.length === 0 || (!opts.isSharedCompute && svcNodes.length < 2)) {
+    return "";
+  }
+  const okCount = svcNodes.filter((n) => n.ok).length;
+  const cardsHtml = svcNodes
+    .map((n) => {
+      const pills = nodeMetricsFromRecord(n.metrics).slice(0, 3);
+      const pillsHtml =
+        pills.length > 0
+          ? `<div class="cluster-service-pills">${pills
+              .map(
+                (m) =>
+                  `<span class="user-vol-pill mono"><span>${esc(m.label)}</span><strong>${esc(m.value)}</strong></span>`,
+              )
+              .join("")}</div>`
+          : "";
+      return `
+        <article class="cluster-service-card" data-jump-tab="home" data-jump-node="${esc(n.id)}" tabindex="0" role="button" title="${esc(tr("点击在下方拓扑图中查看此公共服务详情", "Click to inspect this shared service in the topology"))}">
+          <div class="cluster-service-head">
+            <div class="inv-name-cell" style="min-width:0">
+              <span class="status-dot status-${esc(n.state)}"></span>
+              <strong style="font-size:0.84rem;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(localizeDynamicText(n.name))}</strong>
+            </div>
+            <span class="badge ${badgeClassForState(n.state)}">${esc(infraStateLabel(n.state))}</span>
+          </div>
+          <div class="resource-id-sub mono">${esc(localizeDynamicText(n.ip))}</div>
+          <div class="cluster-service-summary">${esc(localizeDynamicText(n.summary))}</div>
+          ${pillsHtml}
+        </article>`;
+    })
+    .join("");
+
+  return `
+    <section class="section-card" aria-label="${esc(tr("集群公共底座与统一调度状态", "Cluster Control Plane & Shared Services"))}">
+      <div class="inv-header" style="margin-bottom:10px">
+        <div>
+          <h2>${esc(tr("集群公共底座与统一调度状态", "Cluster Control Plane & Shared Services"))}</h2>
+          <p class="region-subtitle">${esc(tr("Slurm 统一作业调度与记账、FreeIPA 双主统一身份、边界出网代理及双模型公共推理网关实时健康", "Live health of Slurm unified scheduling, dual-master FreeIPA identity, edge proxy, and dual-model public inference gateway"))}</p>
+        </div>
+        <span class="badge ${okCount === svcNodes.length ? "badge-ok" : "badge-warn"}">${okCount}/${svcNodes.length} ${esc(tr("在线", "Online"))}</span>
+      </div>
+      <div class="cluster-services-grid">${cardsHtml}</div>
+    </section>
+  `;
+}
+
 export function renderClusterCoordinationSection(
   snap: HomeInfraStoredSnapshot,
   opts: { isSharedCompute?: boolean } = {},
@@ -1026,6 +1080,10 @@ export function renderClusterCoordinationSection(
       const sshBtnHtml = showSshBtn
         ? `<button type="button" class="btn-copy-ssh mono" data-copy-text="${esc(row.host.sshCommand!)}" title="${esc(tr("一键复制 SSH 登录命令", "Copy SSH login command"))}">${esc(row.host.sshCommand!)}</button>`
         : "";
+      const isSlurmHost = /slurm/i.test(row.host.roleLabel ?? "");
+      const slurmPillHtml = isSlurmHost
+        ? `<span class="inv-kind-pill inv-kind-lxc mono" title="${esc(tr("已纳管至 Slurm 统一作业队列，推荐通过 sbatch / srun 投递多核任务", "Managed by Slurm unified scheduler; submit multi-core jobs via sbatch / srun"))}">sbatch / srun</span>`
+        : "";
       const roleCls = row.isInferenceService ? "inv-kind-service" : "inv-kind-host";
       return `
       <tr class="inventory-row" data-jump-tab="home" data-jump-node="${esc(row.host.nodeId)}" tabindex="0" title="${esc(tr("点击定位至该节点详情", "Click to locate node details"))}">
@@ -1040,6 +1098,7 @@ export function renderClusterCoordinationSection(
               <div class="resource-id-sub mono" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                 <span>${esc(row.host.hostName)} · ${esc(localizeDynamicText(row.host.ip))}</span>
                 ${sshBtnHtml}
+                ${slurmPillHtml}
               </div>
             </div>
           </div>
@@ -1532,12 +1591,16 @@ function renderPveHostCard(
               ? `NPU #${g.index}`
               : `GPU #${g.index}`;
 
+        const rawSvcSlot =
+          isInferenceService && Array.isArray(g.owners) && g.owners.length > 0 ? g.owners[0]!.trim() : "";
+        const specificSvcSlot =
+          rawSvcSlot && !GENERIC_SVC_OWNERS.has(rawSvcSlot) ? localizeDynamicText(rawSvcSlot) : "";
         const rawFirstOwner = !isInferenceService && Array.isArray(g.owners) && g.owners.length > 0 ? g.owners[0]! : "";
         const parsedOwner = rawFirstOwner ? parseOwnerToken(rawFirstOwner) : null;
         const ownerShort = parsedOwner ? localizeDynamicText(parsedOwner.user) : "";
 
         const tagText = isInferenceService
-          ? tr("推理常驻", "Service")
+          ? specificSvcSlot || tr("推理常驻", "Service")
           : isIdle
             ? tr("空闲可用", "Free")
             : isLowUtilHold

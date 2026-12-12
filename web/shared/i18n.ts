@@ -138,14 +138,42 @@ const DYNAMIC_EXACT_MAP: Readonly<Record<string, string>> = {
   "生信与大内存 CPU": "Bioinfo & High-Memory CPU",
   "通用计算与中转": "General Compute & Staging",
   "并行 CPU 计算": "Parallel CPU Compute",
+  "Slurm 并行 CPU": "Slurm Parallel CPU",
+  "标准 CPU 池": "Standard CPU Pool",
   "通用 CPU 计算": "General CPU Compute",
   "生信专项计算": "Bioinformatics Compute",
+  "边界与公共服务": "Edge & Shared Services",
+  "边界服务主机": "Edge Service Host",
   "共享数据集 NAS": "Shared Dataset NAS",
   "NVMe 暂存盘": "NVMe Scratch",
   "生信高速盘": "Bioinfo Fast Scratch",
   "AI 主工作池 (NFSv4)": "AI Primary Workspace Pool (NFSv4)",
   "生信活跃分析池 (ICFS)": "Bioinfo Active Analysis Pool (ICFS)",
   "只读冷归档存储池 (ZFS)": "Read-Only Cold Archive Pool (ZFS)",
+  "Slurm 统一调度与记账 (6节点 · 960核)": "Slurm Unified Scheduler & Accounting (6 Nodes · 960c)",
+  "FreeIPA 统一身份双主 HA (ipa-01/02)": "FreeIPA Unified Identity Dual-Master HA (ipa-01/02)",
+  "边界出网代理与内网云台 (svc-edge-01)": "Edge Outbound Proxy & Intranet Cloud (svc-edge-01)",
+  "公共双模型推理 API (4+4 Blackwell)": "Public Dual-Model Inference API (4+4 Blackwell)",
+  "双主容器在线 · Kerberos / LDAP / HBAC 准入": "Dual-master containers online · Kerberos / LDAP / HBAC",
+  "身份容器状态待核验": "Identity container status pending check",
+  "代理 :7890 (4-IP SNAT) 与内网云台在线": "Proxy :7890 (4-IP SNAT) & intranet cloud online",
+  "边界节点状态待核验": "Edge node status pending check",
+  "slurmctld 状态待核验": "slurmctld status pending check",
+  "统一作业调度": "Unified Job Scheduling",
+  "统一身份认证": "Unified Identity & Auth",
+  "边界公共服务": "Edge Shared Services",
+  "公共推理网关": "Public Inference Gateway",
+  "公共推理服务": "Public Inference Service",
+  "纳管算力池": "Managed Pool",
+  "四级 QoS": "4-Tier QoS",
+  "双主副本": "Dual-Master Replicas",
+  "海外代理": "Outbound Proxy",
+  "公共应用": "Shared Apps",
+  "Slurm 调度": "Slurm",
+  "已纳管 · 支持 sbatch / srun": "Managed · sbatch / srun ready",
+  "207.0/24 科研计算与存储高速平面": "207.0/24 High-Speed Compute & Storage Fabric",
+  "由 ops-mgt-01/02 HA (VIP 207.86) 集中只读清洗上报（已过滤底层存储控面与带外网）":
+    "Centralized read-only telemetry via ops-mgt-01/02 HA (VIP 207.86; storage control plane & OOB filtered)",
   "课题组代码与实验结果每日冷备（示例）": "Daily Lab Code & Results Cold Backup (Sample)",
   "推荐写入：多模态影像、大模型权重与活跃 AI 工作区":
     "Recommended write target: multimodal imaging, LLM weights, and active AI workspaces",
@@ -375,7 +403,36 @@ export function localizeDynamicText(raw: string | null | undefined, serviceNameE
     .replace(/Dell R740XD 冷归档组/g, "Dell R740XD Cold Archive")
     .replace(/\((\d+\/\d+)台在线\)/g, "($1 online)")
     .replace(/标准池\s*/g, "Std Pool ")
+    .replace(/标准 CPU 池/g, "Standard CPU Pool")
+    .replace(/Slurm 并行 CPU/g, "Slurm Parallel CPU")
+    .replace(/边界与公共服务/g, "Edge & Shared Services")
+    .replace(/边界服务主机/g, "Edge Service Host")
     .replace(/系统与本地盘/g, "Root & Local Disk")
+    .replace(
+      /空闲 (\d+\/\d+) 核 \((\d+) 台\) · 运行 (\d+) \/ 排队 (\d+)(?: · 可抢占 (\d+))?/g,
+      (_, c, n, r, p, pr) =>
+        `Idle ${c} cores (${n} nodes) · Running ${r} / Queued ${p}${pr ? ` · Preemptible ${pr}` : ""}`,
+    )
+    .replace(/(\d+) 台 · (\d+) 核 \(含 ext-share (\d+) 核\)/g, "$1 nodes · $2 cores (incl. ext-share $3c)")
+    .replace(/opl-net-hub:7890 \((\d+) 节点统一收口\)/g, "opl-net-hub:7890 ($1 nodes unified)")
+    .replace(/纯 NCCL/g, "Pure NCCL")
+    .replace(/\s+就绪$/g, " Ready")
+    .replace(/已分配 (\d+\/\d+) 核/g, "$1 cores allocated")
+    .replace(/Slurm\(([^)]+?) (\d+\/\d+)核已分配\)/g, "Slurm($1 $2c alloc)")
+    .replace(/Slurm 统一调度/g, "Slurm Managed")
+    .replace(/公共推理常驻 · 平均算力/g, "Inference Service · Avg Util")
+    .replace(/公共推理常驻/g, "Inference Service")
+    .replace(/(\d+)张占显存低算力/g, "$1 idle VRAM hold")
+    .replace(/空闲 ~(\d+\/\d+) 核/g, "Free ~$1 Cores")
+    .replace(/空闲 (\d+\/\d+)/g, "Free $1")
+    .replace(/内存余 /g, "RAM Free ")
+    .replace(/内存 /g, "RAM ")
+    .replace(/根盘 /g, "Root ")
+    .replace(/余 ([\d.]+ \/ [\d.]+ TiB) \(已用 ([\d.]+%)\)/g, "Free $1 ($2 used)")
+    .replace(/(\d+) 台计算节点 · (\d+) 个存储卷/g, "$1 Compute Nodes · $2 Storage Volumes")
+    .replace(/采集超时或不可达：/g, "Collection timeout or unreachable: ")
+    .replace(/共享号@/g, "shared@")
+    .replace(/容器:/g, "container:")
     .replace(/深度学习训练节点/g, "DL Training Node")
     .replace(/医学大模型推理/g, "Medical LLM Inference")
     .replace(/公共推理专机/g, "Public Inference Gateway")
@@ -401,6 +458,7 @@ export function localizeDynamicText(raw: string | null | undefined, serviceNameE
     .replace(/^角色$/, "Role")
     .replace(/^服务$/, "Service")
     .replace(/^常驻服务$/, "Resident Service")
+    .replace(/^Slurm 调度$/, "Slurm")
     .replace(/^SSH 直连$/, "SSH Login")
     .replace(/^CPU 负载$/, "CPU Load")
     .replace(/^CPU负载$/, "CPU Load")
@@ -416,6 +474,7 @@ export function localizeDynamicText(raw: string | null | undefined, serviceNameE
     .replace(/AI 卡 #/g, "AI Card #")
     .replace(/算力 /g, "Util ")
     .replace(/显存 /g, "VRAM ")
+    .replace(/常驻: /g, "Service: ")
     .replace(/占用: /g, "Owner: ")
     .replace(/(\d+)\s*核/g, "$1 Cores");
 }

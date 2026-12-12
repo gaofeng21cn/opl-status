@@ -17,6 +17,7 @@ import {
   fmtStorageGib,
   renderBackupsSection,
   renderClusterCoordinationSection,
+  renderClusterServicesStrip,
   renderInspectorPanel,
   renderInventorySection,
   renderOpsSplitSection,
@@ -913,6 +914,7 @@ export function renderHomeInfraPage(
     </section>
   `;
 
+  const servicesStripHtml = renderClusterServicesStrip(snap, { isSharedCompute: Boolean(shared) });
   const coordinationHtml = renderClusterCoordinationSection(snap, { isSharedCompute: Boolean(shared) });
   const storagePoolsHtml = renderStoragePoolsSection(snap, { isSharedCompute: Boolean(shared) });
   const userResourcesHtml = renderUserResourcesSection(snap, state, { isSharedCompute: Boolean(shared) });
@@ -939,6 +941,7 @@ export function renderHomeInfraPage(
         noticeHtml,
         state.showTenantAccess ? renderTenantAccessPanel(hi, state) : "",
         metricRailHtml,
+        servicesStripHtml,
         coordinationHtml,
         storagePoolsHtml,
         userResourcesHtml,

@@ -866,3 +866,68 @@ html[data-theme="dark"] .inv-kind-service {
   gap: 16px;
   border-top: 1px solid var(--border);
 }
+
+/* Cluster Control Plane & Shared Services Strip */
+.cluster-services-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 1080px) {
+  .cluster-services-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .cluster-services-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.cluster-service-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-page);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  cursor: pointer;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.cluster-service-card:hover,
+.cluster-service-card:focus-visible {
+  border-color: var(--bp-accent);
+  outline: none;
+  box-shadow: 0 0 0 2px var(--bp-accent-border);
+}
+
+.cluster-service-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cluster-service-head .badge {
+  flex-shrink: 0;
+}
+
+.cluster-service-summary {
+  font-size: 0.78rem;
+  font-weight: 550;
+  color: var(--text-primary);
+  line-height: 1.38;
+}
+
+.cluster-service-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}

@@ -308,29 +308,73 @@ function buildDynamicGenericHomeGraph(
     metrics: gwLocal?.metrics ? nodeMetricsFromRecord(gwLocal.metrics) : [],
   };
 
-  const columns: VerticalColumnSpec[] = [];
-  for (const n of otherLocals) {
+  const makeLocalTopoNode = (n: HomeInfraLocalNode): NodeWithoutBox => {
     const dispIp = localizeDynamicText(n.ip);
-    columns.push({
-      primaryEdgeLabel: n.category.toUpperCase(),
-      primaryEdgeStyle: "solid",
-      primary: {
-        id: n.id,
-        assetId: n.id,
-        label: localizeDynamicText(n.name),
-        sublabel: n.category.toUpperCase(),
-        detailLine: `${dispIp}${typeof n.latencyMs === "number" ? ` · ${n.latencyMs}ms` : ""}`,
-        kind: mapCategoryToNodeKind(n.category),
-        state: n.state,
-        ip: dispIp,
-        latencyMs: n.latencyMs,
-        roleBadge: `LOCAL · ${n.category.toUpperCase()}`,
-        badgeText: statusBadgeText({ latencyMs: n.latencyMs, state: n.state }),
-        summary: localizeDynamicText(n.summary),
-        metrics: nodeMetricsFromRecord(n.metrics),
-      },
-    });
+    return {
+      id: n.id,
+      assetId: n.id,
+      label: localizeDynamicText(n.name),
+      sublabel: n.category.toUpperCase(),
+      detailLine: `${dispIp}${typeof n.latencyMs === "number" ? ` · ${n.latencyMs}ms` : ""}`,
+      kind: mapCategoryToNodeKind(n.category),
+      state: n.state,
+      ip: dispIp,
+      latencyMs: n.latencyMs,
+      roleBadge: `LOCAL · ${n.category.toUpperCase()}`,
+      badgeText: statusBadgeText({ latencyMs: n.latencyMs, state: n.state }),
+      summary: localizeDynamicText(n.summary),
+      metrics: nodeMetricsFromRecord(n.metrics),
+    };
+  };
+
+  const columns: VerticalColumnSpec[] = [];
+  const pveById = new Map((snap.pveHosts ?? []).map((h) => [h.nodeId || h.id, h]));
+  const useClusterLaneGrouping = otherLocals.length >= 10 && (snap.pveHosts?.length ?? 0) >= 6;
+
+  if (useClusterLaneGrouping) {
+    const svcLocals = otherLocals.filter((n) => n.category === "service");
+    const nasLocals = otherLocals.filter((n) => n.category === "nas");
+    const hostLocals = otherLocals.filter((n) => n.category !== "service" && n.category !== "nas");
+    const aiHostLocals = hostLocals.filter((n) =>
+      (pveById.get(n.id)?.gpus ?? []).some((g) => g.vendor !== "apple"),
+    );
+    const cpuHostLocals = hostLocals.filter(
+      (n) => !(pveById.get(n.id)?.gpus ?? []).some((g) => g.vendor !== "apple"),
+    );
+    const cpuMid = Math.ceil(cpuHostLocals.length / 2);
+    const cpuLaneA = cpuHostLocals.slice(0, cpuMid);
+    const cpuLaneB = cpuHostLocals.slice(cpuMid);
+
+    const pushLane = (items: HomeInfraLocalNode[], edgeLbl: string) => {
+      if (items.length === 0) return;
+      const [head, ...rest] = items;
+      columns.push({
+        primaryEdgeLabel: edgeLbl,
+        primaryEdgeStyle: "solid",
+        primary: makeLocalTopoNode(head!),
+        children: rest.map((ch) => ({
+          edgeLabel: edgeLbl,
+          edgeStyle: "solid" as const,
+          node: makeLocalTopoNode(ch),
+        })),
+      });
+    };
+
+    pushLane(svcLocals, "CONTROL");
+    pushLane(aiHostLocals, "25G AI");
+    pushLane(cpuLaneA, "CPU POOL A");
+    pushLane(cpuLaneB, "CPU POOL B");
+    pushLane(nasLocals, "STORAGE");
+  } else {
+    for (const n of otherLocals) {
+      columns.push({
+        primaryEdgeLabel: n.category.toUpperCase(),
+        primaryEdgeStyle: "solid",
+        primary: makeLocalTopoNode(n),
+      });
+    }
   }
+
   for (const dev of siteDevs) {
     const st = deviceStatusToHealth(dev.status);
     columns.push({
@@ -412,7 +456,12 @@ function buildDynamicGenericHomeGraph(
         t1: tr("广域网接入边界 (WAN)", "WAN Boundary"),
         t2: routerLocal ? tr("边界路由层", "Border Routing Layer") : undefined,
         t3: tr("核心安全网关", "Core Security Gateway"),
-        t4: tr("内网算力 · 存储 · 接入设备", "LAN Compute · Storage · Access Devices"),
+        t4: useClusterLaneGrouping
+          ? tr("五大分区主干（控制面 · AI 算力 · CPU 池 · 分层存储）", "5 Functional Lanes (Control · AI · CPU Pools · Storage)")
+          : tr("内网算力 · 存储 · 接入设备", "LAN Compute · Storage · Access Devices"),
+        t5: useClusterLaneGrouping
+          ? tr("分区下挂节点与共享存储池明细", "Grouped Cluster Nodes & Shared Storage Pools")
+          : undefined,
       },
       columns,
     });
@@ -435,6 +484,13 @@ function buildDynamicGenericHomeGraph(
           edgeLabel: c.primaryEdgeLabel,
           edgeStyle: c.primaryEdgeStyle,
           node: c.primary,
+          children: (c.children ?? []).map((ch) => ({
+            id: ch.node.id,
+            col: 3,
+            edgeLabel: ch.edgeLabel,
+            edgeStyle: ch.edgeStyle,
+            node: ch.node,
+          })),
         })),
       },
     ],
