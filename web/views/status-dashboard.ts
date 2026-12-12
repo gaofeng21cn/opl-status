@@ -1656,7 +1656,7 @@ export function renderStatusDashboardView(
   appRoot.querySelectorAll<HTMLButtonElement>(".seg-btn[data-days]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const days = Number(btn.dataset.days);
-      if ((days === 30 || days === 90) && days !== opts.currentDays) {
+      if (days === 30 || days === 90) {
         opts.onDaysChange(days);
       }
     });

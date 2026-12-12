@@ -1090,6 +1090,7 @@ function renderDashboard(data: StatusResponse, opts: { preserveWindowScroll?: bo
     cloudTopoState,
     dashboardNotice,
     onDaysChange: (nextDays) => {
+      if (nextDays === currentDays) return;
       currentDays = nextDays;
       void loadStatus({ preserveWindowScroll: true });
     },
