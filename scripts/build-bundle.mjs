@@ -10,33 +10,7 @@ const distDir = path.join(rootDir, "dist");
 const localBrandKitDir = path.join(webDir, "brand-kit");
 const localBrandAssetsDir = path.join(localBrandKitDir, "assets");
 fs.mkdirSync(distDir, { recursive: true });
-fs.mkdirSync(localBrandAssetsDir, { recursive: true });
-
-// Sync canonical ops/opl-brand-kit into web/brand-kit when building inside the monorepo
-// so standalone Docker builds (gcloud builds submit ops/opl-status) stay 100% self-contained.
-const upstreamBrandKitDir = path.resolve(rootDir, "..", "opl-brand-kit");
-const siblingPortalAssetsDir = path.resolve(rootDir, "..", "opl-portal", "web", "assets");
-
-if (fs.existsSync(upstreamBrandKitDir)) {
-  for (const file of ["opl-brand-tokens.css", "opl-lang.ts", "opl-switcher.css", "opl-switcher.ts", "opl-theme.ts", "theme-boot.js"]) {
-    const src = path.join(upstreamBrandKitDir, file);
-    if (fs.existsSync(src)) {
-      fs.copyFileSync(src, path.join(localBrandKitDir, file));
-    }
-  }
-  for (const icon of ["opl-app-icon.webp", "opl-app-icon-dark.webp", "apple-touch-icon.png", "opl-og-card.png"]) {
-    const brandSrc = path.join(upstreamBrandKitDir, "assets", icon);
-    const portalSrc = path.join(siblingPortalAssetsDir, icon);
-    const dest = path.join(localBrandAssetsDir, icon);
-    if (fs.existsSync(brandSrc)) {
-      fs.copyFileSync(brandSrc, dest);
-    } else if (fs.existsSync(portalSrc)) {
-      fs.mkdirSync(path.join(upstreamBrandKitDir, "assets"), { recursive: true });
-      fs.copyFileSync(portalSrc, brandSrc);
-      fs.copyFileSync(portalSrc, dest);
-    }
-  }
-}
+// Instance overlays stage their own kit. Standalone builds only read this checkout.
 
 const deployConfigJson = JSON.parse(
   fs.readFileSync(path.join(rootDir, "config", "deploy.config.json"), "utf8"),

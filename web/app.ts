@@ -8,6 +8,7 @@ import { initOplLangToggle, pickLocale, tr } from "./shared/i18n.ts";
 import { initThemeToggle } from "./shared/theme.ts";
 import { initTooltipController } from "./shared/tooltip.ts";
 import { buildTopbarNavHtml, NAV_LOCK_ICON_SVG } from "./shared/topbar-nav.ts";
+import { createStatusLoader } from "./shared/status-loader.ts";
 import type { ActiveView, StatusResponse } from "./shared/types.ts";
 import { createAlertsController } from "./views/alerts-config.ts";
 import { renderAutoCastPage, type AutoCastPageState } from "./views/autocast.ts";
@@ -40,6 +41,7 @@ let currentView: ActiveView = parseViewFromLocation();
 let currentData: StatusResponse | null = null;
 let dashboardNotice = "";
 let lastStatusFetchAt = 0;
+const statusLoader = createStatusLoader();
 
 const expandedPanels = new Set<string>();
 const cloudTopoState: CloudTopologyState = {
@@ -182,6 +184,7 @@ function navigateToView(view: ActiveView, opts: { replace?: boolean; skipDirtyCh
   if (currentView === "alerts" && view !== "alerts") {
     alertsController.stopPolling();
   }
+  if (currentView !== view) statusLoader.cancel();
   currentView = view;
   const targetPath = pathForView(view);
   if (window.location.pathname !== targetPath || window.location.hash) {
@@ -200,7 +203,7 @@ function navigateToView(view: ActiveView, opts: { replace?: boolean; skipDirtyCh
   if (isSharedSpaceView(view) && currentData?.authenticated) {
     const slug = view.slice(6);
     if (!sharedSpaceViews.has(slug)) {
-      void loadSharedSpace(slug);
+      void loadStatus();
       return;
     }
   }
@@ -289,6 +292,7 @@ function renderAuthControls(data: StatusResponse): void {
         return;
       }
       dashboardNotice = "";
+      statusLoader.cancel();
       await loadStatus({ preserveWindowScroll: true });
     } finally {
       btn.disabled = false;
@@ -298,12 +302,23 @@ function renderAuthControls(data: StatusResponse): void {
 
   document.getElementById("logout-btn")?.addEventListener("click", async () => {
     if (!confirmLeaveAlertsIfDirty()) return;
+    statusLoader.cancel();
+    const result = await fetch("/auth/logout", { method: "POST", signal: AbortSignal.timeout(15_000) })
+      .catch(() => null);
+    if (!result?.ok) {
+      window.alert(tr("未能确认退出，请重试。", "Could not confirm sign-out. Please retry."));
+      return;
+    }
+    statusLoader.cancel();
     alertsController.reset();
+    currentData = null;
+    dashboardNotice = "";
     sharedSpaceViews.clear();
     sharedSpaceErrors.clear();
-    await fetch("/auth/logout", { method: "POST" });
+    sharedSpaceStates.clear();
+    appRoot.replaceChildren();
+    authControls.replaceChildren();
     navigateToView("status", { replace: true, skipDirtyCheck: true });
-    void loadStatus();
   });
 }
 
@@ -469,27 +484,6 @@ function renderNewSharedSpaceView(data: StatusResponse): void {
   });
 }
 
-async function loadSharedSpace(slug: string, opts: { preserveWindowScroll?: boolean } = {}): Promise<void> {
-  const resp = await fetch(`/api/spaces/${encodeURIComponent(slug)}`, { cache: "no-store" });
-  if (!resp.ok) {
-    const err = (await resp.json().catch(() => null)) as { message?: string } | null;
-    sharedSpaceViews.delete(slug);
-    sharedSpaceErrors.set(slug, {
-      status: resp.status,
-      message:
-        err?.message ||
-        (resp.status === 404
-          ? tr("未找到该多人共享大屏。", "Shared space not found.")
-          : tr("当前账号无权查看此多人共享大屏。", "Your account does not have access to this shared space.")),
-    });
-  } else {
-    const body = (await resp.json()) as { spaceView: HomeInfraView };
-    sharedSpaceErrors.delete(slug);
-    sharedSpaceViews.set(slug, body.spaceView);
-  }
-  if (currentData) renderDashboard(currentData, opts);
-}
-
 function renderSharedSpaceDedicatedView(data: StatusResponse, slug: string): void {
   const baseTitle = pickLocale(INSTANCE_CONFIG.brand.siteTitle, INSTANCE_CONFIG.brand.siteTitleEn);
   if (!data.authenticated) {
@@ -525,7 +519,7 @@ function renderSharedSpaceDedicatedView(data: StatusResponse, slug: string): voi
   const spaceView = sharedSpaceViews.get(slug);
   if (!spaceView) {
     appRoot.innerHTML = `<section class="section-card"><p class="banner-sub" style="margin:0">${esc(tr("正在加载共享大屏", "Loading shared space"))} <code>/spaces/${esc(slug)}</code> …</p></section>`;
-    void loadSharedSpace(slug);
+    void loadStatus();
     return;
   }
 
@@ -539,6 +533,7 @@ function renderSharedSpaceDedicatedView(data: StatusResponse, slug: string): voi
   document.title = `${spaceView.sharedSpace?.name ?? slug} · ${baseTitle}`;
 
   const applyUpdatedSpace = (res: { spaceView?: HomeInfraView; sharedSpaces?: SharedSpaceSummaryItem[] }) => {
+    if (currentView === `space:${slug}`) statusLoader.cancel();
     if (res.spaceView) sharedSpaceViews.set(slug, res.spaceView);
     if (currentData && res.sharedSpaces) {
       currentData.sharedSpaces = res.sharedSpaces;
@@ -1104,7 +1099,10 @@ function renderDashboard(data: StatusResponse, opts: { preserveWindowScroll?: bo
     onRerender: () => {
       if (currentData) renderDashboard(currentData, { preserveWindowScroll: true });
     },
-    onReloadStatus: () => loadStatus({ preserveWindowScroll: true }),
+    onReloadStatus: () => {
+      statusLoader.cancel();
+      return loadStatus({ preserveWindowScroll: true });
+    },
   });
 
   if (prevScrollY !== null) {
@@ -1140,20 +1138,30 @@ function hydrateServiceBars(data: StatusResponse): StatusResponse {
   };
 }
 
-async function loadStatus(opts: { preserveWindowScroll?: boolean } = {}): Promise<void> {
-  const viewQuery = currentView === "autocast" ? "&view=autocast" : "";
-  const resp = await fetch(`/api/status?days=${currentDays}${viewQuery}`, { cache: "no-store" });
-  if (!resp.ok) {
-    appRoot.innerHTML = `<section class="banner banner-outage"><div class="banner-left"><span class="status-dot-wrap status-dot-wrap-outage"><span class="status-dot status-outage"></span></span><div><h1>${esc(tr("服务状态读取失败", "Failed to Load Service Status"))} (HTTP ${resp.status})</h1><p class="banner-sub">${esc(tr("网络异常或边缘网关繁忙，请稍后刷新页面重试", "Network error or edge gateway busy; please refresh shortly"))}</p></div></div></section>`;
-    return;
-  }
-  lastStatusFetchAt = Date.now();
-  const data = hydrateServiceBars((await resp.json()) as StatusResponse);
-  if (data.authenticated && isSharedSpaceView(currentView)) {
-    const slug = currentView.slice(6);
-    await loadSharedSpace(slug, opts);
-  }
-  renderDashboard(data, opts);
+function loadStatus(opts: { preserveWindowScroll?: boolean } = {}): Promise<void> {
+  return statusLoader.load(currentView, currentDays, (data, space) => {
+    if (!data.authenticated) {
+      sharedSpaceViews.clear();
+      sharedSpaceErrors.clear();
+      sharedSpaceStates.clear();
+    }
+    if (space && "view" in space) {
+      sharedSpaceErrors.delete(space.slug);
+      sharedSpaceViews.set(space.slug, space.view);
+    } else if (space) {
+      sharedSpaceViews.delete(space.slug);
+      sharedSpaceErrors.set(space.slug, {
+        status: space.status,
+        message: space.message || (space.status === 404
+          ? tr("未找到该多人共享大屏。", "Shared space not found.")
+          : tr("当前账号无权查看此多人共享大屏。", "Your account does not have access to this shared space.")),
+      });
+    }
+    lastStatusFetchAt = Date.now();
+    renderDashboard(hydrateServiceBars(data), opts);
+  }, (status) => {
+    appRoot.innerHTML = `<section class="banner banner-outage"><div class="banner-left"><span class="status-dot-wrap status-dot-wrap-outage"><span class="status-dot status-outage"></span></span><div><h1>${esc(tr("服务状态读取失败", "Failed to Load Service Status"))}${status ? ` (HTTP ${status})` : ""}</h1><p class="banner-sub">${esc(tr("网络异常或边缘网关繁忙，请稍后刷新页面重试", "Network error or edge gateway busy; please refresh shortly"))}</p></div></div></section>`;
+  });
 }
 
 syncInitialSkeletonCopy();
@@ -1220,6 +1228,7 @@ window.addEventListener("popstate", () => {
     return;
   }
   if (currentView === "alerts" && next !== "alerts") alertsController.stopPolling();
+  if (currentView !== next) statusLoader.cancel();
   currentView = next;
   syncChromeForView();
   if (currentData) renderDashboard(currentData);
