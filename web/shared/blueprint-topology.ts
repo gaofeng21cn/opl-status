@@ -1,6 +1,6 @@
 import type { HealthState, HomeInfraSiteDevice } from "../../src/types.ts";
 import { badgeClassForState, esc, infraStateLabel } from "./format.ts";
-import { tr } from "./i18n.ts";
+import { localizeDynamicText, tr } from "./i18n.ts";
 
 export type TopoNodeKind =
   | "internet"
@@ -277,8 +277,11 @@ export function nodeMetricsFromRecord(record?: Record<string, string | number | 
   return Object.entries(record)
     .filter(([, v]) => v !== null && v !== undefined && v !== "")
     .map(([label, v]) => ({
-      label,
-      value: typeof v === "string" && (v === "online" || v === "offline") ? unifiStatusZh(v) : String(v),
+      label: localizeDynamicText(label),
+      value:
+        typeof v === "string" && (v === "online" || v === "offline")
+          ? unifiStatusZh(v)
+          : localizeDynamicText(String(v)),
     }));
 }
 

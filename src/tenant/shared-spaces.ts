@@ -517,6 +517,12 @@ export function sanitizeHomeInfraViewForSharedSpace(
             pveHosts: snapshot.pveHosts.map((h) => ({
               ...h,
               ip: "已隐藏",
+              sshCommand: undefined,
+              ...(h.serviceSummary
+                ? {
+                    serviceSummary: h.serviceSummary.replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, "已隐藏"),
+                  }
+                : {}),
             })),
           }
         : {}),

@@ -364,3 +364,124 @@ html[data-theme="dark"] .inv-kind-lxc {
   color: var(--text-primary);
   overflow-wrap: anywhere;
 }
+
+.inv-kind-service {
+  background: color-mix(in srgb, #7c3aed 13%, var(--bg-card));
+  color: #6d28d9;
+  border-color: color-mix(in srgb, #7c3aed 36%, var(--border));
+}
+
+@media (prefers-color-scheme: dark) {
+  .inv-kind-service {
+    color: #c4b5fd;
+  }
+}
+
+html[data-theme="dark"] .inv-kind-service {
+  color: #c4b5fd;
+}
+
+.btn-copy-ssh {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-size: 0.71rem;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.btn-copy-ssh:hover,
+.btn-copy-ssh:focus-visible {
+  border-color: var(--bp-accent);
+  background: var(--bp-accent-soft);
+  color: var(--bp-accent);
+  outline: none;
+}
+
+.storage-pools-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 10px;
+}
+
+.storage-pool-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-page);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.storage-pool-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.storage-pool-free {
+  font-size: 1.04rem;
+  font-weight: 680;
+  letter-spacing: -0.02em;
+}
+
+.storage-pool-guidance {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+.scratch-alert-strip {
+  margin-top: 10px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  font-size: 0.76rem;
+}
+
+.compute-secondary-fold {
+  padding: 0;
+  overflow: hidden;
+}
+
+.compute-secondary-fold > summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 12px 16px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+  font-size: 0.9rem;
+  user-select: none;
+}
+
+.compute-secondary-fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+.compute-secondary-fold > summary:hover {
+  background: var(--bg-subtle);
+}
+
+.compute-secondary-fold-body {
+  padding: 12px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  border-top: 1px solid var(--border);
+}

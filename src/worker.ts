@@ -7,6 +7,12 @@ import { persistAutoCastProductionSnapshot, persistAutoCastPublishSnapshot } fro
 import { persistTenantHomeInfraSnapshot } from "./routes/home-infra.ts";
 import { getBillingSnapshot, upsertBillingSnapshot } from "./storage.ts";
 import {
+  ensureSharedSpacesSchema,
+  getSharedSpaceRecord,
+  normalizeSharedSpaceSlug,
+  sharedSpaceVaultSub,
+} from "./tenant/shared-spaces.ts";
+import {
   authenticateTenantIngestRequest,
   createTenantIngestToken,
   ensureTenantSpace,
@@ -234,6 +240,64 @@ async function mirrorTenantMutationToStandbyD1(
   }
 }
 
+async function mirrorSharedSpaceMutationToStandbyD1(
+  request: Request,
+  path: string,
+  method: string,
+  reqBodyBytes: ArrayBuffer | undefined,
+  respClone: Response | null,
+  env: Env,
+): Promise<void> {
+  const match = /^\/api\/spaces\/([a-zA-Z0-9_-]+)(?:\/([a-z-]+))?$/.exec(path.replace(/\/+$/, ""));
+  if (!match) return;
+  const slug = normalizeSharedSpaceSlug(match[1]);
+  const subRoute = match[2] ?? "";
+  if (!slug) return;
+
+  const session = await getActiveSession(request, env);
+  if (!session) return;
+  await ensureSharedSpacesSchema(env.DB);
+  const space = await getSharedSpaceRecord(env.DB, slug);
+  const vaultSub = sharedSpaceVaultSub(slug);
+  const ownerEmail = space?.createdByEmail || session.email;
+  const nowIso = new Date().toISOString();
+
+  if (method === "POST" && subRoute === "tokens" && respClone) {
+    const data = (await respClone.json().catch(() => null)) as {
+      ok?: boolean;
+      token?: string;
+      tokenInfo?: { id?: string; label?: string; scopes?: string[] };
+    } | null;
+    if (data?.ok && data.token) {
+      await createTenantIngestToken(
+        env,
+        {
+          tenantSub: vaultSub,
+          tenantEmail: ownerEmail,
+          label: data.tokenInfo?.label,
+          scopes: data.tokenInfo?.scopes,
+          explicitRawToken: data.token,
+          explicitTokenId: data.tokenInfo?.id,
+        },
+        nowIso,
+      );
+    }
+    return;
+  }
+
+  if (method === "DELETE" && subRoute === "tokens") {
+    const url = new URL(request.url);
+    let tokenId = url.searchParams.get("id")?.trim() ?? "";
+    if (!tokenId && reqBodyBytes && reqBodyBytes.byteLength > 0) {
+      const parsed = JSON.parse(new TextDecoder().decode(reqBodyBytes)) as { id?: string };
+      tokenId = String(parsed.id ?? "").trim();
+    }
+    if (tokenId) {
+      await revokeTenantIngestToken(env.DB, vaultSub, tokenId);
+    }
+  }
+}
+
 export async function handleWorkerFetch(
   request: Request,
   env: Env,
@@ -360,6 +424,22 @@ export async function handleWorkerFetch(
             const respCopy = method === "POST" && path === "/api/tenant/tokens" ? upstreamResp.clone() : null;
             ctx.waitUntil(
               mirrorTenantMutationToStandbyD1(
+                request,
+                path,
+                method,
+                bodyBuffer ? bodyBuffer.slice(0) : undefined,
+                respCopy,
+                env,
+              ).catch(() => undefined),
+            );
+          } else if (
+            path.startsWith("/api/spaces/") &&
+            (method === "POST" || method === "DELETE") &&
+            path.replace(/\/+$/, "").endsWith("/tokens")
+          ) {
+            const respCopy = method === "POST" ? upstreamResp.clone() : null;
+            ctx.waitUntil(
+              mirrorSharedSpaceMutationToStandbyD1(
                 request,
                 path,
                 method,

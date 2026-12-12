@@ -7,6 +7,7 @@ import { CAPABILITIES_CONFIG } from "../config/capabilities.config.ts";
 import { INSTANCE_CONFIG } from "../config/instance.config.ts";
 import { handleHttpRequest } from "../src/api.ts";
 import { signPayload } from "../src/auth/oidc.ts";
+import { buildSharedSpaceComputeDemoPayload } from "../src/routes/shared-spaces.ts";
 import type { AutoCastView, HomeInfraView } from "../src/types.ts";
 import { resolveOplCookieDomain } from "../web/brand-kit/opl-lang.ts";
 import { renderHomeInfraPage } from "../web/home-infra/index.ts";
@@ -437,6 +438,65 @@ describe("i18n Anti-Drift Gate: OS-Language Detection, Chinese-First Fallback, 1
     );
     expect(homeRoot.innerHTML.length).toBeGreaterThan(800);
     expect(homeRoot.innerHTML).not.toMatch(CJK_RE);
+
+    // Shared Compute Cluster view (populated demo snapshot with inference gateway & 3-tier storage pools)
+    const computeRoot = new MockElement() as unknown as HTMLElement;
+    const demoPayload = buildSharedSpaceComputeDemoPayload(
+      "课题组计算资源",
+      "lab-compute",
+      "2026-12-11T00:00:00Z",
+    );
+    const sampleComputeView: HomeInfraView = {
+      ...sampleHome,
+      sharedSpace: {
+        slug: "lab-compute",
+        name: "课题组计算资源",
+        description: "",
+        visibilityMode: "internal_members",
+        viewerDomains: ["lab.example.org"],
+        hideIpForViewers: false,
+        myRole: "viewer",
+        canManage: false,
+        canDelete: false,
+        createdByEmail: "pi@lab.example.org",
+      },
+      snapshot: {
+        ...demoPayload,
+        receivedAt: "2026-12-11T00:00:00Z",
+        derivedState: "operational",
+      },
+    };
+    renderHomeInfraPage(
+      computeRoot,
+      { generatedAt: "2026-12-11T00:01:00Z", homeInfra: sampleComputeView },
+      {
+        activeTab: "home",
+        tabOrder: [],
+        tabReorderMode: false,
+        layoutMode: "vertical",
+        expandedGroups: new Set(),
+        selectedNodeId: null,
+        inspectorOpen: false,
+        fullscreen: false,
+        zoom: "fit",
+        domainFilter: "all",
+        userSortBy: "ai",
+        showFriendDevices: true,
+        showTenantAccess: false,
+        newTokenPlaintext: null,
+        notice: "",
+      },
+      buildDateSeries,
+      {
+        onStateChange: () => {},
+        onTestAlert: async () => {},
+      },
+    );
+    expect(computeRoot.innerHTML).toContain("Public Inference Service");
+    expect(computeRoot.innerHTML).toContain("Writable Free");
+    expect(computeRoot.innerHTML).toContain("Local Scratch High-Watermark");
+    expect(computeRoot.innerHTML).toContain("ssh lab-compute-gpu-01");
+    expect(computeRoot.innerHTML).not.toMatch(CJK_RE);
 
     // AutoCast view (populated)
     const acRoot = new MockElement() as unknown as HTMLElement;

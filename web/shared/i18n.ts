@@ -116,6 +116,43 @@ const DYNAMIC_EXACT_MAP: Readonly<Record<string, string>> = {
   "告警通道未启用": "Alert channel disabled",
   "租户已关闭产线告警": "Pipeline alerts disabled by tenant",
   "正在刷新 OPL Cloud 同步令牌…": "Refreshing OPL Cloud device sync token…",
+  // Shared compute & storage dynamic labels / redactions
+  "已隐藏": "Hidden",
+  "空间管理员": "Space Admin",
+  "共享网络卷": "Shared Network Volume",
+  "课题组计算资源": "Lab Compute Resources",
+  "课题组算力内网交换网关": "Lab Compute Spine Gateway",
+  "深度学习训练节点": "DL Training Node",
+  "医学大模型推理": "Medical LLM Inference",
+  "公共推理专机": "Public Inference Gateway",
+  "高通量 CPU 计算": "High-Throughput CPU",
+  "大模型训练核心": "LLM Training Core",
+  "AI 训练与微调": "AI Training & Fine-Tuning",
+  "视觉与模型评估": "Vision & Evaluation",
+  "生信与大内存 CPU": "Bioinfo & High-Memory CPU",
+  "通用计算与中转": "General Compute & Staging",
+  "并行 CPU 计算": "Parallel CPU Compute",
+  "通用 CPU 计算": "General CPU Compute",
+  "生信专项计算": "Bioinformatics Compute",
+  "共享数据集 NAS": "Shared Dataset NAS",
+  "NVMe 暂存盘": "NVMe Scratch",
+  "生信高速盘": "Bioinfo Fast Scratch",
+  "AI 主工作池 (NFSv4)": "AI Primary Workspace Pool (NFSv4)",
+  "生信活跃分析池 (ICFS)": "Bioinfo Active Analysis Pool (ICFS)",
+  "只读冷归档存储池 (ZFS)": "Read-Only Cold Archive Pool (ZFS)",
+  "课题组代码与实验结果每日冷备（示例）": "Daily Lab Code & Results Cold Backup (Sample)",
+  "推荐写入：多模态影像、大模型权重与活跃 AI 工作区":
+    "Recommended write target: multimodal imaging, LLM weights, and active AI workspaces",
+  "高水位限写：仅限在研生信中间结果，严禁写入 Raw FASTQ":
+    "High-watermark restricted: active bioinfo intermediates only; no Raw FASTQ writes",
+  "全网只读挂载 (/pool/archive-z01) · Raw Data 与结题归档":
+    "Cluster-wide read-only mount (/pool/archive-z01) · Raw Data & completed project archive",
+  "全网只读挂载 (/pool/archive-z02) · Raw Data 与休眠留底":
+    "Cluster-wide read-only mount (/pool/archive-z02) · Raw Data & dormant account archive",
+  "历史测序与影像冷归档（近满盘停写，正往 z01 疏散）":
+    "Historical sequencing & imaging cold archive (read-only; migrating to z01)",
+  "全网只读挂载 (/pool/archive) · Raw Data 与结题冷归档":
+    "Cluster-wide read-only mount (/pool/archive) · Raw Data & completed project cold archive",
 };
 
 function translatePlanningSuffix(raw: string): string {
@@ -290,5 +327,46 @@ export function localizeDynamicText(raw: string | null | undefined, serviceNameE
     return `${acHealthySub[1]} new eps pending${acHealthySub[2] ? ` · ${acHealthySub[2]} revisions queued` : ""}${acHealthySub[3]}`;
   }
 
-  return withPlan.replace(/\[已脱敏\]/g, "[redacted]");
+  const backupAgeMatch = /^最近同步\s*([\d.]+h)\s*前（阈值\s*(\d+h)）$/.exec(withPlan);
+  if (backupAgeMatch) {
+    return `Last synced ${backupAgeMatch[1]} ago (threshold ${backupAgeMatch[2]})`;
+  }
+
+  return withPlan
+    .replace(/\[已脱敏\]/g, "[redacted]")
+    .replace(/\s*\[休眠待归档\]/g, " [Dormant]")
+    .replace(/（示例预览）/g, " (Sample Preview)")
+    .replace(/深度学习训练节点/g, "DL Training Node")
+    .replace(/医学大模型推理/g, "Medical LLM Inference")
+    .replace(/公共推理专机/g, "Public Inference Gateway")
+    .replace(/高通量 CPU 计算/g, "High-Throughput CPU")
+    .replace(/主力训练节点/g, "Primary Training Node")
+    .replace(/大模型推理节点/g, "LLM Inference Node")
+    .replace(/公共推理网关/g, "Public Inference Gateway")
+    .replace(/生信与多组学计算节点/g, "Bioinfo & Multi-Omics CPU Node")
+    .replace(/课题组共享数据集存储/g, "Lab Shared Dataset Storage")
+    .replace(/真武大模型机/g, "Zhenwu LLM Host")
+    .replace(/核心训练机/g, "Core Training Host")
+    .replace(/多卡评估机/g, "Multi-GPU Eval Host")
+    .replace(/大内存计算/g, "High-Memory CPU")
+    .replace(/高密 CPU 池/g, "Dense CPU Pool")
+    .replace(/通用 CPU 节点/g, "General CPU Node")
+    .replace(/生信节点/g, "Bioinfo Node")
+    .replace(/:主目录$/g, ":Home")
+    .replace(/:NVMe暂存盘$/g, ":NVMe-Scratch")
+    .replace(/:生信高速盘$/g, ":Bioinfo-Scratch")
+    .replace(/课题组计算资源/g, "Lab Compute Resources")
+    .replace(/^链路速率$/, "Link Speed")
+    .replace(/^上联延迟$/, "Uplink Latency")
+    .replace(/^角色$/, "Role")
+    .replace(/^服务$/, "Service")
+    .replace(/^CPU负载$/, "CPU Load")
+    .replace(/^内存$/, "Memory")
+    .replace(/^服务协议$/, "Protocols")
+    .replace(/^容量状态$/, "Capacity")
+    .replace(/AI 卡 #/g, "AI Card #")
+    .replace(/算力 /g, "Util ")
+    .replace(/显存 /g, "VRAM ")
+    .replace(/占用: /g, "Owner: ")
+    .replace(/(\d+)\s*核/g, "$1 Cores");
 }

@@ -669,6 +669,9 @@ export interface HomeInfraStorageVolume {
   usedPct: number;
   hostName?: string;
   sharedKey?: string;
+  poolRole?: "ai_primary" | "bio_active" | "cold_archive" | "local_scratch";
+  guidance?: string;
+  readOnly?: boolean;
 }
 
 export interface HomeInfraUserStorageItem {
@@ -710,6 +713,9 @@ export interface HomeInfraPveHostVitals {
   hostName: string;
   displayName: string;
   roleLabel: string;
+  nodeMode?: "interactive" | "inference_service";
+  sshCommand?: string;
+  serviceSummary?: string;
   ip: string;
   collectorHost?: string;
   lastSeenAt?: string;

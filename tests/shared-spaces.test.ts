@@ -217,6 +217,8 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
               hostName: "lab-4090-01",
               displayName: "主力算力工作站 4090-01",
               roleLabel: "训练节点",
+              sshCommand: "ssh lab-4090-01",
+              serviceSummary: "vLLM 10.20.0.11:8001",
               ip: "10.20.0.11",
               isCollector: true,
               ok: true,
@@ -284,6 +286,8 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
       expect(spaceView.snapshot?.localNodes[0]?.metrics?.["管理地址"]).toBeUndefined();
       expect(spaceView.snapshot?.localNodes[0]?.metrics?.["显存空闲"]).toBe("46 / 48 GiB");
       expect(spaceView.snapshot?.pveHosts?.[0]?.ip).toBe("已隐藏");
+      expect(spaceView.snapshot?.pveHosts?.[0]?.sshCommand).toBeUndefined();
+      expect(spaceView.snapshot?.pveHosts?.[0]?.serviceSummary).toBe("vLLM 已隐藏");
 
       // Viewer cannot mint tokens or mutate settings
       const viewerMintAttempt = await handleHttpRequest(
@@ -325,6 +329,7 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
       )
     ).json() as { spaceView: HomeInfraView };
     expect(viewerAfterUnhide.spaceView.snapshot?.localNodes[0]?.ip).toBe("10.20.0.11");
+    expect(viewerAfterUnhide.spaceView.snapshot?.pveHosts?.[0]?.sshCommand).toBe("ssh lab-4090-01");
     expect(viewerAfterUnhide.spaceView.tenantSpace).toBeUndefined();
 
     // SPA HTML route /spaces/lab-compute returns 200 HTML shell
@@ -764,6 +769,8 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
     expect(demoLoad.status).toBe(200);
     const loadedJson = (await demoLoad.json()) as { spaceView: HomeInfraView };
     expect(loadedJson.spaceView.snapshot?.userResources?.some((u) => u.user === "wang_ms")).toBe(true);
+    expect(loadedJson.spaceView.snapshot?.pveHosts?.some((h) => h.nodeMode === "inference_service")).toBe(true);
+    expect(loadedJson.spaceView.snapshot?.storageVolumes?.some((v) => v.poolRole === "ai_primary")).toBe(true);
 
     // Warm read hits read-through decrypted vault cache cleanly, and DELETE immediately invalidates it
     const warmRead = await handleHttpRequest(

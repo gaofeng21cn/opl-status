@@ -20,6 +20,7 @@ import {
   renderInspectorPanel,
   renderInventorySection,
   renderOpsSplitSection,
+  renderStoragePoolsSection,
   renderTenantAccessPanel,
   renderUserResourcesSection,
   visibilityModeLabelZh,
@@ -128,7 +129,8 @@ function bindCommonTenantActions(
   });
 
   root.querySelectorAll<HTMLButtonElement>("[data-copy-text]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
+    btn.addEventListener("click", async (e) => {
+      e.stopPropagation();
       const text = btn.dataset.copyText ?? "";
       if (!text) return;
       const origLabel = btn.textContent || tr("复制", "Copy");
@@ -304,6 +306,8 @@ export function renderHomeInfraPage(
     prevCanvas && prevCanvas.dataset.tab === state.activeTab
       ? { left: prevCanvas.scrollLeft, top: prevCanvas.scrollTop }
       : null;
+  const prevSecondaryFold = root.querySelector<HTMLDetailsElement>("#compute-topo-inventory-fold");
+  const prevSecondaryOpen = Boolean(prevSecondaryFold?.open);
 
   const overallBadge = `<span class="badge ${badgeClassForState(hi.overallState)}">${esc(infraStateLabel(hi.overallState))}</span>`;
   const heartbeatBadge =
@@ -320,7 +324,7 @@ export function renderHomeInfraPage(
   const ownedSiteNames = snap
     ? snap.sites
         .filter((s) => !s.managedFriend)
-        .map((s) => resolved.resolveSiteDisplayName(s.name))
+        .map((s) => localizeDynamicText(resolved.resolveSiteDisplayName(s.name)))
         .join(" · ")
     : "";
   const shared = hi.sharedSpace;
@@ -332,9 +336,9 @@ export function renderHomeInfraPage(
     ? `<span class="badge ${shared.canManage ? "badge-ok" : "badge-neutral"}">${esc(shared.canManage ? tr("多人共享 · 空间管理", "Shared Space · Admin") : tr("多人共享 · 只读查看", "Shared Space · Read-Only"))}</span><span class="badge badge-neutral">${esc(visibilityModeLabelZh(shared.visibilityMode))}</span>`
     : `<span class="badge badge-neutral">${esc(tr(`私人自管 · 仅 ${hi.ownerEmail} 可见 · AES-256-GCM`, `Private Vault · Only ${hi.ownerEmail} · AES-256-GCM`))}</span>`;
 
-  const pageTitle = shared ? shared.name : tr("我的私人监控空间", "My Private Monitoring Space");
+  const pageTitle = shared ? localizeDynamicText(shared.name) : tr("我的私人监控空间", "My Private Monitoring Space");
   const pageSubtitle = shared
-    ? shared.description ||
+    ? (shared.description ? localizeDynamicText(shared.description) : "") ||
       (ownedSiteNames
         ? tr(`${ownedSiteNames} 共享算力、存储与多节点实时遥测`, `${ownedSiteNames} shared compute, storage, and multi-node live telemetry`)
         : tr("多人共享状态大屏 · 查看权限与管理权限严格分离", "Multi-member shared dashboard · Strict separation of read-only and admin permissions"))
@@ -460,28 +464,32 @@ export function renderHomeInfraPage(
         usedMemMib += Math.max(0, h.memTotalMib - h.memAvailMib);
       }
     }
+    const freeCpuCores = Math.max(0, Math.round(totalCpuCores - usedCpuCores));
+    const freeMemGib = Math.max(0, (totalMemMib - usedMemMib) / 1024);
     const cpuPoolPct = totalCpuCores > 0 ? Math.round((usedCpuCores / totalCpuCores) * 100) : null;
     const memPoolPct = totalMemMib > 0 ? Math.round((usedMemMib / totalMemMib) * 100) : 0;
     const cpuValText =
       totalCpuCores > 0
-        ? tr(`${usedCpuCores.toFixed(1)} / ${totalCpuCores} 核`, `${usedCpuCores.toFixed(1)} / ${totalCpuCores} Cores`)
+        ? tr(`余 ~${freeCpuCores} / ${totalCpuCores} 核`, `~${freeCpuCores} / ${totalCpuCores} Cores Free`)
         : tr(`${nodesOk} / ${snap.localNodes.length} 节点`, `${nodesOk} / ${snap.localNodes.length} Nodes`);
     const cpuSubText =
       totalMemMib > 0
         ? tr(
-            `内存 ${(usedMemMib / 1024).toFixed(0)} / ${(totalMemMib / 1024).toFixed(0)} GiB (${memPoolPct}%) · 在线宿主机 ${liveHosts.length}/${allHosts.length || snap.localNodes.length} 台`,
-            `RAM ${(usedMemMib / 1024).toFixed(0)} / ${(totalMemMib / 1024).toFixed(0)} GiB (${memPoolPct}%) · Hosts ${liveHosts.length}/${allHosts.length || snap.localNodes.length} online`,
+            `内存余 ${freeMemGib.toFixed(0)} / ${(totalMemMib / 1024).toFixed(0)} GiB (已用 ${memPoolPct}%) · 在线 ${liveHosts.length}/${allHosts.length || snap.localNodes.length} 台`,
+            `RAM ${freeMemGib.toFixed(0)} / ${(totalMemMib / 1024).toFixed(0)} GiB free (${memPoolPct}% used) · ${liveHosts.length}/${allHosts.length || snap.localNodes.length} hosts`,
           )
         : tr(`采集节点 ${snap.collectorHost} · ${fmtLocalTime(snap.collectedAt)}`, `Collector ${snap.collectorHost} · ${fmtLocalTime(snap.collectedAt)}`);
 
-    let discreteCardsTotal = 0;
-    let discreteCardsIdle = 0;
-    let discreteVramUsedMib = 0;
-    let discreteVramTotalMib = 0;
+    let interactiveCardsTotal = 0;
+    let interactiveCardsIdle = 0;
+    let interactiveVramUsedMib = 0;
+    let interactiveVramTotalMib = 0;
+    let serviceCardsTotal = 0;
     let appleUnifiedCount = 0;
     let appleMemUsedMib = 0;
     let appleMemTotalMib = 0;
     for (const h of activeHostsForSum) {
+      const isInferenceService = h.nodeMode === "inference_service";
       for (const g of h.gpus ?? []) {
         if (g.vendor === "apple") {
           appleUnifiedCount += 1;
@@ -491,44 +499,55 @@ export function renderHomeInfraPage(
           }
           continue;
         }
-        discreteCardsTotal += 1;
+        if (isInferenceService) {
+          serviceCardsTotal += 1;
+          continue;
+        }
+        interactiveCardsTotal += 1;
         const util = typeof g.utilPct === "number" ? g.utilPct : 0;
         const vpct =
           typeof g.vramUsedMib === "number" && typeof g.vramTotalMib === "number" && g.vramTotalMib > 0
             ? (g.vramUsedMib / g.vramTotalMib) * 100
             : 0;
-        if (util < 15 && vpct < 20) discreteCardsIdle += 1;
+        if (util < 15 && vpct < 15) interactiveCardsIdle += 1;
         if (typeof g.vramUsedMib === "number" && typeof g.vramTotalMib === "number") {
-          discreteVramUsedMib += g.vramUsedMib;
-          discreteVramTotalMib += g.vramTotalMib;
+          interactiveVramUsedMib += g.vramUsedMib;
+          interactiveVramTotalMib += g.vramTotalMib;
         }
       }
     }
+    const interactiveFreeVramGib = Math.max(0, (interactiveVramTotalMib - interactiveVramUsedMib) / 1024);
     const vramPoolPct =
-      discreteVramTotalMib > 0 ? Math.round((discreteVramUsedMib / discreteVramTotalMib) * 100) : null;
+      interactiveVramTotalMib > 0 ? Math.round((interactiveVramUsedMib / interactiveVramTotalMib) * 100) : null;
     const aiValText =
-      discreteCardsTotal > 0
-        ? tr(`空闲 ${discreteCardsIdle} / ${discreteCardsTotal} 卡`, `${discreteCardsIdle} / ${discreteCardsTotal} Free GPUs`)
-        : appleUnifiedCount > 0
-          ? tr(`统一内存 ${appleUnifiedCount} 台`, `${appleUnifiedCount} Unified Nodes`)
-          : tr("0 张加速卡", "0 Accelerators");
+      interactiveCardsTotal > 0
+        ? tr(`空闲 ${interactiveCardsIdle} / ${interactiveCardsTotal} 训练卡`, `${interactiveCardsIdle} / ${interactiveCardsTotal} Free GPUs`)
+        : serviceCardsTotal > 0
+          ? tr(`常驻推理 ${serviceCardsTotal} 卡`, `${serviceCardsTotal} Service GPUs`)
+          : appleUnifiedCount > 0
+            ? tr(`统一内存 ${appleUnifiedCount} 台`, `${appleUnifiedCount} Unified Nodes`)
+            : tr("0 张加速卡", "0 Accelerators");
     const aiBadgeClass =
-      discreteCardsTotal > 0
-        ? discreteCardsIdle > 0
+      interactiveCardsTotal > 0
+        ? interactiveCardsIdle > 0
           ? "badge-ok"
           : "badge-warn"
-        : "badge-neutral";
+        : serviceCardsTotal > 0
+          ? "inv-kind-service"
+          : "badge-neutral";
     const aiBadgeText =
       vramPoolPct !== null
-        ? tr(`显存 ${vramPoolPct}%`, `VRAM ${vramPoolPct}%`)
-        : appleUnifiedCount > 0
-          ? "Apple GPU"
-          : tr("纯 CPU 节点", "CPU Only");
+        ? tr(`训练显存 ${vramPoolPct}%`, `Train VRAM ${vramPoolPct}%`)
+        : serviceCardsTotal > 0
+          ? tr("公共推理", "Inference")
+          : appleUnifiedCount > 0
+            ? "Apple GPU"
+            : tr("纯 CPU 节点", "CPU Only");
     const aiSubText =
-      discreteVramTotalMib > 0
+      interactiveVramTotalMib > 0
         ? tr(
-            `显存已用 ${(discreteVramUsedMib / 1024).toFixed(1)} / ${(discreteVramTotalMib / 1024).toFixed(1)} GiB${appleUnifiedCount > 0 ? ` · 另有 ${appleUnifiedCount} 台统一内存节点` : ""}`,
-            `VRAM ${(discreteVramUsedMib / 1024).toFixed(1)} / ${(discreteVramTotalMib / 1024).toFixed(1)} GiB${appleUnifiedCount > 0 ? ` · +${appleUnifiedCount} unified-memory node(s)` : ""}`,
+            `训练显存余 ${interactiveFreeVramGib.toFixed(0)} / ${(interactiveVramTotalMib / 1024).toFixed(0)} GiB${serviceCardsTotal > 0 ? ` · 另有 ${serviceCardsTotal} 卡公共推理常驻` : ""}`,
+            `${interactiveFreeVramGib.toFixed(0)} / ${(interactiveVramTotalMib / 1024).toFixed(0)} GiB train VRAM free${serviceCardsTotal > 0 ? ` · +${serviceCardsTotal} service GPUs` : ""}`,
           )
         : appleMemTotalMib > 0
           ? tr(
@@ -541,22 +560,39 @@ export function renderHomeInfraPage(
       Array.isArray(snap.storageVolumes) && snap.storageVolumes.length > 0
         ? snap.storageVolumes
         : activeHostsForSum.flatMap((h) => h.storageVolumes ?? []);
-    const dedupVols = new Map<string, { usedGib: number; totalGib: number; shared: boolean }>();
+    const dedupVols = new Map<
+      string,
+      { usedGib: number; totalGib: number; shared: boolean; readOnly: boolean; isPool: boolean }
+    >();
     rawVols.forEach((v, idx) => {
       if (!v || v.totalGib <= 0) return;
       const key = v.sharedKey ? `shared:${v.sharedKey}` : `local:${v.hostName ?? ""}:${v.id || idx}`;
       if (!dedupVols.has(key)) {
-        dedupVols.set(key, { usedGib: v.usedGib, totalGib: v.totalGib, shared: Boolean(v.sharedKey) });
+        dedupVols.set(key, {
+          usedGib: v.usedGib,
+          totalGib: v.totalGib,
+          shared: Boolean(v.sharedKey),
+          readOnly: Boolean(v.readOnly || v.poolRole === "cold_archive"),
+          isPool: Boolean(v.sharedKey || (v.poolRole && v.poolRole !== "local_scratch")),
+        });
       }
     });
     let usedStorageGib = 0;
     let totalStorageGib = 0;
-    let sharedVolCount = 0;
+    let writablePoolFreeGib = 0;
+    let writablePoolCount = 0;
+    let archivePoolCount = 0;
     for (const v of dedupVols.values()) {
       usedStorageGib += v.usedGib;
       totalStorageGib += v.totalGib;
-      if (v.shared) sharedVolCount += 1;
+      if (v.readOnly) {
+        archivePoolCount += 1;
+      } else if (v.isPool) {
+        writablePoolCount += 1;
+        writablePoolFreeGib += Math.max(0, v.totalGib - v.usedGib);
+      }
     }
+    const freeStorageGib = Math.max(0, totalStorageGib - usedStorageGib);
     const storagePoolPct =
       totalStorageGib > 0
         ? Math.round((usedStorageGib / totalStorageGib) * 100)
@@ -566,16 +602,23 @@ export function renderHomeInfraPage(
             )
           : 0;
     const storageValText =
-      totalStorageGib > 0
-        ? `${fmtStorageGib(usedStorageGib)} / ${fmtStorageGib(totalStorageGib)}`
-        : tr(`根盘均占 ${storagePoolPct}%`, `Avg Root ${storagePoolPct}%`);
+      writablePoolCount > 0 && archivePoolCount > 0
+        ? tr(`可写余 ${fmtStorageGib(writablePoolFreeGib)}`, `${fmtStorageGib(writablePoolFreeGib)} Writable Free`)
+        : totalStorageGib > 0
+          ? tr(`余 ${fmtStorageGib(freeStorageGib)}`, `${fmtStorageGib(freeStorageGib)} Free`)
+          : tr(`根盘均占 ${storagePoolPct}%`, `Avg Root ${storagePoolPct}%`);
     const storageSubText =
-      dedupVols.size > 0
+      writablePoolCount > 0 && archivePoolCount > 0
         ? tr(
-            `共 ${dedupVols.size} 个存储卷${sharedVolCount > 0 ? `（含 ${sharedVolCount} 个共享网络卷已去重）` : ""}`,
-            `${dedupVols.size} volume(s)${sharedVolCount > 0 ? ` (${sharedVolCount} shared NFS volume(s) deduplicated)` : ""}`,
+            `总池已用 ${fmtStorageGib(usedStorageGib)} / ${fmtStorageGib(totalStorageGib)}（含 ${archivePoolCount} 个只读冷归档池）`,
+            `Total ${fmtStorageGib(usedStorageGib)} / ${fmtStorageGib(totalStorageGib)} (incl. ${archivePoolCount} read-only archive)`,
           )
-        : tr(`异机备份 ${backupsOk}/${snap.backups.length} 项正常`, `Offsite backups ${backupsOk}/${snap.backups.length} healthy`);
+        : dedupVols.size > 0
+          ? tr(
+              `已用 ${fmtStorageGib(usedStorageGib)} / ${fmtStorageGib(totalStorageGib)}（共 ${dedupVols.size} 卷已去重）`,
+              `Used ${fmtStorageGib(usedStorageGib)} / ${fmtStorageGib(totalStorageGib)} (${dedupVols.size} deduped vols)`,
+            )
+          : tr(`异机备份 ${backupsOk}/${snap.backups.length} 项正常`, `Offsite backups ${backupsOk}/${snap.backups.length} healthy`);
 
     const users = snap.userResources ?? [];
     const activeComputeUsers = users.filter(
@@ -593,29 +636,24 @@ export function renderHomeInfraPage(
         : tr("待上报用户台账", "Awaiting user ledger");
     const userSubBits = [
       topComputeUser && (topComputeUser.aiVramUsedGib > 0 || topComputeUser.cpuCoresUsed >= 0.1)
-        ? tr(`最高算力: ${topComputeUser.user}`, `Top compute: ${topComputeUser.user}`)
+        ? tr(
+            `最高算力: ${localizeDynamicText(topComputeUser.user)}`,
+            `Top compute: ${localizeDynamicText(topComputeUser.user)}`,
+          )
         : null,
       topStorageUser
         ? tr(
-            `最高存储: ${topStorageUser.user} (${fmtStorageGib(topStorageUser.storageUsedGib!)})`,
-            `Top storage: ${topStorageUser.user} (${fmtStorageGib(topStorageUser.storageUsedGib!)})`,
+            `最高存储: ${localizeDynamicText(topStorageUser.user)} (${fmtStorageGib(topStorageUser.storageUsedGib!)})`,
+            `Top storage: ${localizeDynamicText(topStorageUser.user)} (${fmtStorageGib(topStorageUser.storageUsedGib!)})`,
           )
         : null,
     ].filter(Boolean);
 
     metricRailHtml = `
-      <section class="home-metric-rail" aria-label="${esc(tr("计算集群三大资源总池与用户占用", "Cluster Resource Pools & User Attribution"))}">
+      <section class="home-metric-rail" aria-label="${esc(tr("计算集群三大资源空闲余量与活跃成员", "Cluster Available Capacity & Active Users"))}">
         <div class="rail-cell">
           <div class="rail-head">
-            <span>${esc(tr("CPU 与内存总池", "CPU & Memory Pool"))}</span>
-            <span class="badge ${cpuPoolPct !== null && cpuPoolPct >= 88 ? "badge-warn" : "badge-ok"}">${esc(cpuPoolPct !== null ? `CPU ${cpuPoolPct}%` : tr("在线", "Online"))}</span>
-          </div>
-          <div class="rail-val tabular">${esc(cpuValText)}</div>
-          <div class="rail-sub">${esc(cpuSubText)}</div>
-        </div>
-        <div class="rail-cell">
-          <div class="rail-head">
-            <span>${esc(tr("AI 算力与显存总池", "AI Accelerator & VRAM Pool"))}</span>
+            <span>${esc(tr("AI 训练与推理总池", "AI Training & Inference Pool"))}</span>
             <span class="badge ${aiBadgeClass}">${esc(aiBadgeText)}</span>
           </div>
           <div class="rail-val tabular">${esc(aiValText)}</div>
@@ -623,15 +661,23 @@ export function renderHomeInfraPage(
         </div>
         <div class="rail-cell">
           <div class="rail-head">
-            <span>${esc(tr("存储容量总池", "Storage Capacity Pool"))}</span>
-            <span class="badge ${storagePoolPct >= 88 ? "badge-warn" : "badge-ok"}">${esc(tr(`已用 ${storagePoolPct}%`, `Used ${storagePoolPct}%`))}</span>
+            <span>${esc(tr("CPU 与大内存总池", "CPU & High-Memory Pool"))}</span>
+            <span class="badge ${cpuPoolPct !== null && cpuPoolPct >= 88 ? "badge-warn" : "badge-ok"}">${esc(cpuPoolPct !== null ? `CPU ${cpuPoolPct}%` : tr("在线", "Online"))}</span>
+          </div>
+          <div class="rail-val tabular">${esc(cpuValText)}</div>
+          <div class="rail-sub">${esc(cpuSubText)}</div>
+        </div>
+        <div class="rail-cell">
+          <div class="rail-head">
+            <span>${esc(tr("共享与归档存储总池", "Shared & Archive Storage Pool"))}</span>
+            <span class="badge ${storagePoolPct >= 88 ? "badge-warn" : "badge-ok"}">${esc(tr(`总占 ${storagePoolPct}%`, `Used ${storagePoolPct}%`))}</span>
           </div>
           <div class="rail-val tabular">${esc(storageValText)}</div>
           <div class="rail-sub">${esc(storageSubText)}</div>
         </div>
         <div class="rail-cell">
           <div class="rail-head">
-            <span>${esc(tr("用户算力与存储占用", "Per-User Compute & Storage"))}</span>
+            <span>${esc(tr("活跃成员与存储归因", "Active Members & Attribution"))}</span>
             <span class="badge ${users.length > 0 ? "badge-ok" : "badge-neutral"}">${esc(users.length > 0 ? tr("用户级归因", "Attributed") : tr("待采集", "Pending"))}</span>
           </div>
           <div class="rail-val tabular">${esc(userValText)}</div>
@@ -691,8 +737,8 @@ export function renderHomeInfraPage(
   const defaultTabs: Array<{ id: string; label: string; titleAttr: string; state: HealthState; friend?: boolean; count?: string }> = [
     {
       id: "home",
-      label: resolved.resolveSiteDisplayName(homeSite?.name ?? "home"),
-      titleAttr: homeSite?.name ?? "Primary Home",
+      label: localizeDynamicText(resolved.resolveSiteDisplayName(homeSite?.name ?? "home")),
+      titleAttr: localizeDynamicText(homeSite?.name ?? "Primary Home"),
       state: homeSite ? (homeSite.connected ? homeSite.state : "outage") : hi.overallState,
       count: homeSite ? `${homeSite.deviceOnline}/${homeSite.deviceTotal}` : undefined,
     },
@@ -709,8 +755,8 @@ export function renderHomeInfraPage(
       : []),
     ...otherSites.map((s) => ({
       id: `site:${s.id}`,
-      label: resolved.resolveSiteDisplayName(s.name),
-      titleAttr: s.name,
+      label: localizeDynamicText(resolved.resolveSiteDisplayName(s.name)),
+      titleAttr: localizeDynamicText(s.name),
       state: s.managedFriend ? ("unknown" as HealthState) : s.connected ? s.state : ("outage" as HealthState),
       friend: Boolean(s.managedFriend),
       count: `${s.deviceOnline}/${s.deviceTotal}`,
@@ -868,8 +914,24 @@ export function renderHomeInfraPage(
   `;
 
   const coordinationHtml = renderClusterCoordinationSection(snap, { isSharedCompute: Boolean(shared) });
+  const storagePoolsHtml = renderStoragePoolsSection(snap, { isSharedCompute: Boolean(shared) });
   const userResourcesHtml = renderUserResourcesSection(snap, state, { isSharedCompute: Boolean(shared) });
   const opsSplitHtml = renderOpsSplitSection(hi, snap, data.generatedAt, buildDateSeriesFn);
+
+  const secondaryDeviceCount = snap.localNodes.length;
+  const computeSecondaryFoldHtml = `
+    <details class="section-card compute-secondary-fold" id="compute-topo-inventory-fold" ${prevSecondaryOpen ? "open" : ""}>
+      <summary>
+        <span>${esc(tr(`网络拓扑图与分类设备台账（低频巡检折叠区 · ${secondaryDeviceCount} 台设备）`, `Network Topology & Device Inventory (Collapsible · ${secondaryDeviceCount} devices)`))}</span>
+        <span class="badge badge-neutral">${esc(tr("点击展开 / 收起", "Expand / Collapse"))}</span>
+      </summary>
+      <div class="compute-secondary-fold-body">
+        ${topologySectionHtml}
+        ${renderInventorySection(snap, state)}
+      </div>
+    </details>
+  `;
+  const computeBackupsHtml = snap.backups.length > 0 ? renderBackupsSection(snap) : "";
 
   root.innerHTML = isComputeClusterMode
     ? [
@@ -878,11 +940,11 @@ export function renderHomeInfraPage(
         state.showTenantAccess ? renderTenantAccessPanel(hi, state) : "",
         metricRailHtml,
         coordinationHtml,
+        storagePoolsHtml,
         userResourcesHtml,
         opsSplitHtml,
-        topologySectionHtml,
-        renderInventorySection(snap, state),
-        renderBackupsSection(snap),
+        computeSecondaryFoldHtml,
+        computeBackupsHtml,
       ].join("")
     : [
         headerHtml,
@@ -1112,10 +1174,14 @@ export function renderHomeInfraPage(
     const activate = () => {
       const tab = el.dataset.jumpTab!;
       const node = el.dataset.jumpNode ?? null;
+      const preFold = root.querySelector<HTMLDetailsElement>("#compute-topo-inventory-fold");
+      if (preFold) preFold.open = true;
       state.activeTab = tab;
       state.selectedNodeId = node;
       state.inspectorOpen = true;
       callbacks.onStateChange();
+      const postFold = root.querySelector<HTMLDetailsElement>("#compute-topo-inventory-fold");
+      if (postFold) postFold.open = true;
       root.querySelector(".topo-workspace")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     };
     el.addEventListener("click", activate);

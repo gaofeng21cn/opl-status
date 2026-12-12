@@ -7,7 +7,7 @@ import type {
   PrivateTopologyOverride,
 } from "../../src/types.ts";
 import { fmtLocalTime } from "../shared/format.ts";
-import { tr } from "../shared/i18n.ts";
+import { localizeDynamicText, tr } from "../shared/i18n.ts";
 import {
   aggregateDeviceGroupState,
   buildDeviceNodeMetrics,
@@ -262,7 +262,9 @@ function buildDynamicGenericHomeGraph(
     primarySite ? !isGatewayDevice(primarySite, d) : true,
   );
 
-  const siteLabel = primarySite ? resolved.resolveSiteDisplayName(primarySite.name) : tr("私有主站点", "Primary Private Site");
+  const siteLabel = primarySite
+    ? localizeDynamicText(resolved.resolveSiteDisplayName(primarySite.name))
+    : tr("私有主站点", "Primary Private Site");
   const gwId = gwLocal?.id ?? (primarySite ? `site:${primarySite.id}` : "home-gateway");
   const gwState: HealthState =
     gwLocal?.state ?? (primarySite ? (primarySite.connected ? primarySite.state : "outage") : "operational");
@@ -289,39 +291,42 @@ function buildDynamicGenericHomeGraph(
   const gwNode: NodeWithoutBox = {
     id: gwId,
     assetId: gwLocal?.id ?? "gw-01",
-    label: gwLocal?.name ?? primarySite?.name ?? tr("核心安全网关", "Core Security Gateway"),
+    label: localizeDynamicText(gwLocal?.name ?? primarySite?.name ?? tr("核心安全网关", "Core Security Gateway")),
     sublabel: primarySite?.model ?? "Core Gateway",
-    detailLine: gwLocal?.ip || primarySite?.wanSummary || undefined,
+    detailLine: localizeDynamicText(gwLocal?.ip || primarySite?.wanSummary || "") || undefined,
     kind: "gateway",
     state: gwState,
     focal: true,
-    ip: gwLocal?.ip,
+    ip: localizeDynamicText(gwLocal?.ip),
     model: primarySite?.model,
     version: primarySite?.version,
     roleBadge: "CORE · GATEWAY",
     badgeText: primarySite ? `${primarySite.deviceOnline}/${primarySite.deviceTotal}` : statusBadgeText({ state: gwState }),
-    summary: gwLocal?.summary || primarySite?.wanSummary || tr(`${siteLabel} 核心网关。`, `${siteLabel} core gateway.`),
+    summary: localizeDynamicText(
+      gwLocal?.summary || primarySite?.wanSummary || tr(`${siteLabel} 核心网关。`, `${siteLabel} core gateway.`),
+    ),
     metrics: gwLocal?.metrics ? nodeMetricsFromRecord(gwLocal.metrics) : [],
   };
 
   const columns: VerticalColumnSpec[] = [];
   for (const n of otherLocals) {
+    const dispIp = localizeDynamicText(n.ip);
     columns.push({
       primaryEdgeLabel: n.category.toUpperCase(),
       primaryEdgeStyle: "solid",
       primary: {
         id: n.id,
         assetId: n.id,
-        label: n.name,
+        label: localizeDynamicText(n.name),
         sublabel: n.category.toUpperCase(),
-        detailLine: `${n.ip}${typeof n.latencyMs === "number" ? ` · ${n.latencyMs}ms` : ""}`,
+        detailLine: `${dispIp}${typeof n.latencyMs === "number" ? ` · ${n.latencyMs}ms` : ""}`,
         kind: mapCategoryToNodeKind(n.category),
         state: n.state,
-        ip: n.ip,
+        ip: dispIp,
         latencyMs: n.latencyMs,
         roleBadge: `LOCAL · ${n.category.toUpperCase()}`,
         badgeText: statusBadgeText({ latencyMs: n.latencyMs, state: n.state }),
-        summary: n.summary,
+        summary: localizeDynamicText(n.summary),
         metrics: nodeMetricsFromRecord(n.metrics),
       },
     });
