@@ -209,17 +209,19 @@ export async function setTenantVaultEntry(
   const expiresAtMs = nowMs + ttlSeconds * 1000;
   const expiresAt = new Date(expiresAtMs).toISOString();
   const memKey = `${tenantSub}::${entryKey}`;
-  getTenantMemMap(env.DB).set(memKey, { value, expiresAtMs });
-  const readCache = getTenantReadCacheMap(env.DB);
-  if (readCache.size >= VAULT_READ_CACHE_MAX_ENTRIES && !readCache.has(memKey)) {
-    const oldestKey = readCache.keys().next().value;
-    if (oldestKey) readCache.delete(oldestKey);
-  }
-  readCache.set(memKey, {
-    value,
-    cachedUntilMs: nowMs + VAULT_READ_CACHE_TTL_MS,
-    rowExpiresAt: expiresAt,
-  });
+  const commitToMemoryCaches = (): void => {
+    getTenantMemMap(env.DB).set(memKey, { value, expiresAtMs });
+    const readCache = getTenantReadCacheMap(env.DB);
+    if (readCache.size >= VAULT_READ_CACHE_MAX_ENTRIES && !readCache.has(memKey)) {
+      const oldestKey = readCache.keys().next().value;
+      if (oldestKey) readCache.delete(oldestKey);
+    }
+    readCache.set(memKey, {
+      value,
+      cachedUntilMs: nowMs + VAULT_READ_CACHE_TTL_MS,
+      rowExpiresAt: expiresAt,
+    });
+  };
 
   const ciphertext = await sealTenantJson(env, tenantSub, entryKey, value);
   try {
@@ -233,9 +235,11 @@ export async function setTenantVaultEntry(
     )
       .bind(tenantSub, entryKey, ciphertext, nowIso, expiresAt)
       .run();
+    commitToMemoryCaches();
     return "d1";
   } catch (err) {
     if (!isD1QuotaError(err)) throw err;
+    commitToMemoryCaches();
     return "memory_fallback";
   }
 }
@@ -246,15 +250,17 @@ export async function deleteTenantVaultEntry(
   entryKey: string,
 ): Promise<void> {
   const memKey = `${tenantSub}::${entryKey}`;
-  getTenantMemMap(db).delete(memKey);
-  tenantVaultReadCache.get(db)?.delete(memKey);
   try {
     await db
       .prepare(`DELETE FROM tenant_vault_entries WHERE tenant_sub = ?1 AND entry_key = ?2`)
       .bind(tenantSub, entryKey)
       .run();
+    getTenantMemMap(db).delete(memKey);
+    tenantVaultReadCache.get(db)?.delete(memKey);
   } catch (err) {
     if (!isD1QuotaError(err)) throw err;
+    getTenantMemMap(db).delete(memKey);
+    tenantVaultReadCache.get(db)?.delete(memKey);
   }
 }
 

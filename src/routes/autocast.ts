@@ -729,11 +729,12 @@ export async function persistAutoCastPublishSnapshot(
     } catch {
       alertRes = { status: "failed", detail: "红线通知发送异常" };
     }
+    const redlineDeliveryFailed = alertRes.status === "failed";
     nextDeadman = {
-      status: "alerting",
-      reason: "ledger_redline",
-      alertSince: nowIso,
-      lastAlertAt: nowIso,
+      status: redlineDeliveryFailed ? nextDeadman.status : "alerting",
+      reason: redlineDeliveryFailed ? nextDeadman.reason : "ledger_redline",
+      alertSince: nextDeadman.alertSince ?? nowIso,
+      lastAlertAt: redlineDeliveryFailed ? nextDeadman.lastAlertAt : nowIso,
       lastRecoveryAt: nextDeadman.lastRecoveryAt,
       recentEvents: appendDeadmanEvent(nextDeadman.recentEvents, {
         at: nowIso,
@@ -938,11 +939,12 @@ async function evaluateSingleTenantAutoCastDeadman(
     }
   }
 
+  const stallDeliveryFailed = space.alertsEnabled && alertRes.status === "failed";
   const nextDeadman: AutoCastDeadmanState = {
-    status: "alerting",
-    reason: "job_stalled",
+    status: stallDeliveryFailed ? bundle.deadman.status : "alerting",
+    reason: stallDeliveryFailed ? bundle.deadman.reason : "job_stalled",
     alertSince: lastRef,
-    lastAlertAt: nowIso,
+    lastAlertAt: stallDeliveryFailed ? bundle.deadman.lastAlertAt : nowIso,
     lastRecoveryAt: bundle.deadman.lastRecoveryAt,
     recentEvents: appendDeadmanEvent(bundle.deadman.recentEvents, {
       at: nowIso,

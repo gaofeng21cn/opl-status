@@ -1080,10 +1080,11 @@ async function evaluateSingleTenantHomeInfraDeadman(
     }
   }
 
+  const deliveryFailed = space.alertsEnabled && alertRes.status === "failed";
   const nextDeadman: HomeInfraDeadmanState = {
-    status: "stale",
+    status: deliveryFailed ? deadman.status : "stale",
     staleSince: snapshotRaw.receivedAt,
-    lastAlertAt: nowIso,
+    lastAlertAt: deliveryFailed ? deadman.lastAlertAt : nowIso,
     lastRecoveryAt: deadman.lastRecoveryAt,
     recentEvents: appendDeadmanEvent(deadman.recentEvents, {
       at: nowIso,

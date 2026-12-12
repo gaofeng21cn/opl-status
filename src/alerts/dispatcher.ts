@@ -823,15 +823,14 @@ export async function dispatchIncidentTransitions(
     const cooldownKey = `alert:cooldown:${tr.serviceId}:${tr.eventType}`;
     const cooled = await getKvCache<{ sentAt: string }>(env.DB, cooldownKey, nowIso);
     if (cooled) continue;
-    await setKvCache(env.DB, cooldownKey, { sentAt: nowIso }, settings.cooldownMinutes * 60, nowMs);
 
     const content = buildAlertContent(tr, env.APP_ORIGIN);
-    const jobs: Array<Promise<void>> = [];
+    const jobs: Array<Promise<"sent" | "partial" | "failed" | "skipped">> = [];
 
     if (settings.email.enabled) {
       jobs.push(
-        sendEmailChannel(env, settings, content).then((res) =>
-          recordAlertDelivery(env.DB, {
+        sendEmailChannel(env, settings, content).then(async (res) => {
+          await recordAlertDelivery(env.DB, {
             createdAt: nowIso,
             eventType: tr.eventType,
             serviceId: tr.serviceId,
@@ -839,15 +838,16 @@ export async function dispatchIncidentTransitions(
             targetSummary: settings.email.recipients.join(", ") || "(未填)",
             status: res.status,
             detail: res.detail,
-          }),
-        ),
+          });
+          return res.status;
+        }),
       );
     }
 
     if (settings.oplLinkPush.enabled && settings.oplLinkPush.targets.some((t) => t.enabled)) {
       jobs.push(
-        sendOplLinkPushChannel(env, settings.oplLinkPush.targets, content).then((res) =>
-          recordAlertDelivery(env.DB, {
+        sendOplLinkPushChannel(env, settings.oplLinkPush.targets, content).then(async (res) => {
+          await recordAlertDelivery(env.DB, {
             createdAt: nowIso,
             eventType: tr.eventType,
             serviceId: tr.serviceId,
@@ -855,15 +855,16 @@ export async function dispatchIncidentTransitions(
             targetSummary: res.targetSummary,
             status: res.status,
             detail: res.detail,
-          }),
-        ),
+          });
+          return res.status;
+        }),
       );
     }
 
     if (settings.webhook.enabled && settings.webhook.url) {
       jobs.push(
-        sendWebhookChannel(settings, content).then((res) =>
-          recordAlertDelivery(env.DB, {
+        sendWebhookChannel(settings, content).then(async (res) => {
+          await recordAlertDelivery(env.DB, {
             createdAt: nowIso,
             eventType: tr.eventType,
             serviceId: tr.serviceId,
@@ -871,12 +872,19 @@ export async function dispatchIncidentTransitions(
             targetSummary: "HTTPS Webhook",
             status: res.status,
             detail: res.detail,
-          }),
-        ),
+          });
+          return res.status;
+        }),
       );
     }
 
-    await Promise.allSettled(jobs);
+    const outcomes = await Promise.allSettled(jobs);
+    const deliveredAny = outcomes.some(
+      (o) => o.status === "fulfilled" && (o.value === "sent" || o.value === "partial"),
+    );
+    if (deliveredAny) {
+      await setKvCache(env.DB, cooldownKey, { sentAt: nowIso }, settings.cooldownMinutes * 60, nowMs);
+    }
   }
 }
 

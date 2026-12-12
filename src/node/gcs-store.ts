@@ -5,6 +5,17 @@ import { SqliteD1Database } from "./sqlite-d1.ts";
 
 const DAILY_BACKUP_CACHE_KEY = "state:daily-backup-day:v1";
 
+export class GcsGenerationConflictError extends Error {
+  readonly expectedGeneration: string | null;
+  constructor(objectName: string, expectedGeneration: string | null, detail = "") {
+    super(
+      `GCS generation conflict (${objectName}, ifGenerationMatch=${expectedGeneration ?? "none"})${detail ? `: ${detail}` : ""}`,
+    );
+    this.name = "GcsGenerationConflictError";
+    this.expectedGeneration = expectedGeneration;
+  }
+}
+
 export interface GcsSqliteStoreOptions {
   bucket?: string;
   objectName?: string;
@@ -51,6 +62,9 @@ export class GcsSqliteStore {
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private inflightFlush: Promise<boolean> | null = null;
   private lastBackupDayUtc: string | null = null;
+  private remoteGeneration: string | null = null;
+  private fencedByRemoteWriter = false;
+  private retryAttempts = 0;
 
   constructor(opts: GcsSqliteStoreOptions) {
     this.bucket = opts.bucket?.trim() ?? "";
@@ -65,6 +79,18 @@ export class GcsSqliteStore {
 
   isDirty(): boolean {
     return this.dirty;
+  }
+
+  isFenced(): boolean {
+    return this.fencedByRemoteWriter;
+  }
+
+  getRemoteGeneration(): string | null {
+    return this.remoteGeneration;
+  }
+
+  hasScheduledRetry(): boolean {
+    return this.debounceTimer !== null;
   }
 
   getDb(): SqliteD1Database {
@@ -83,19 +109,30 @@ export class GcsSqliteStore {
       signal: AbortSignal.timeout(15_000),
     });
     if (resp.status === 404) {
+      this.remoteGeneration = "0";
+      this.fencedByRemoteWriter = false;
       return "fresh";
     }
     if (!resp.ok) {
       const text = await resp.text().catch(() => "");
       throw new Error(`GCS restore failed: HTTP ${resp.status} ${text.slice(0, 160)}`);
     }
+    const headerGen = resp.headers.get("x-goog-generation")?.trim() || null;
     const bytes = new Uint8Array(await resp.arrayBuffer());
     fs.mkdirSync(path.dirname(this.localPath), { recursive: true });
-    const tmpDownload = `${this.localPath}.download-${Date.now()}`;
-    fs.writeFileSync(tmpDownload, bytes);
+    const tmpDownload = `${this.localPath}.download-${process.pid}-${Date.now()}`;
+    const fd = fs.openSync(tmpDownload, "w", 0o600);
+    try {
+      fs.writeFileSync(fd, bytes);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
     fs.rmSync(`${this.localPath}-wal`, { force: true });
     fs.rmSync(`${this.localPath}-shm`, { force: true });
     fs.renameSync(tmpDownload, this.localPath);
+    this.remoteGeneration = headerGen;
+    this.fencedByRemoteWriter = false;
     return "restored";
   }
 
@@ -107,20 +144,12 @@ export class GcsSqliteStore {
     return this.db;
   }
 
-  private markDirtyAndSchedule(): void {
-    const nowMs = Date.now();
-    if (!this.dirty) {
-      this.dirty = true;
-      this.firstDirtyAtMs = nowMs;
-    }
-    if (!this.bucket) return;
-
+  private scheduleTimer(delayMs: number): void {
+    if (!this.bucket || this.fencedByRemoteWriter) return;
     if (this.debounceTimer !== null) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
     }
-    const elapsed = nowMs - this.firstDirtyAtMs;
-    const delay = elapsed >= this.maxWaitMs ? 0 : Math.min(this.debounceMs, Math.max(0, this.maxWaitMs - elapsed));
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null;
       void this.flushNow("debounced").catch((err) => {
@@ -128,10 +157,34 @@ export class GcsSqliteStore {
           JSON.stringify({
             message: "gcs_debounced_flush_failed",
             error: err instanceof Error ? err.message : String(err),
+            retryScheduled: this.debounceTimer !== null,
+            fenced: this.fencedByRemoteWriter,
           }),
         );
       });
-    }, delay);
+    }, Math.max(0, delayMs));
+  }
+
+  private scheduleRetryBackoff(): void {
+    if (!this.bucket || !this.dirty || this.fencedByRemoteWriter || this.debounceTimer !== null) {
+      return;
+    }
+    const exp = Math.min(Math.max(0, this.retryAttempts - 1), 5);
+    const delay = Math.min(this.maxWaitMs * 3, Math.max(20, this.debounceMs) * 2 ** exp);
+    this.scheduleTimer(delay);
+  }
+
+  private markDirtyAndSchedule(): void {
+    const nowMs = Date.now();
+    if (!this.dirty) {
+      this.dirty = true;
+      this.firstDirtyAtMs = nowMs;
+    }
+    if (!this.bucket || this.fencedByRemoteWriter) return;
+
+    const elapsed = nowMs - this.firstDirtyAtMs;
+    const delay = elapsed >= this.maxWaitMs ? 0 : Math.min(this.debounceMs, Math.max(0, this.maxWaitMs - elapsed));
+    this.scheduleTimer(delay);
   }
 
   async flushNow(reason: string): Promise<boolean> {
@@ -142,6 +195,13 @@ export class GcsSqliteStore {
     if (!this.bucket) {
       this.dirty = false;
       return false;
+    }
+    if (this.fencedByRemoteWriter) {
+      throw new GcsGenerationConflictError(
+        this.objectName,
+        this.remoteGeneration,
+        "instance fenced by newer remote writer",
+      );
     }
     if (this.inflightFlush) {
       await this.inflightFlush;
@@ -164,36 +224,67 @@ export class GcsSqliteStore {
 
   private async performFlush(reason: string): Promise<boolean> {
     const db = this.getDb();
-    const snapPath = `${this.localPath}.snap-${Date.now()}`;
+    const snapPath = `${this.localPath}.snap-${process.pid}-${Date.now()}`;
     this.dirty = false;
     this.firstDirtyAtMs = 0;
 
     try {
       db.createAtomicSnapshot(snapPath);
       const bytes = fs.readFileSync(snapPath);
-      await this.uploadSnapshotBytes(this.objectName, bytes);
+      const nextGeneration = await this.uploadSnapshotBytes(this.objectName, bytes, {
+        ifGenerationMatch: this.remoteGeneration,
+      });
+      if (nextGeneration) {
+        this.remoteGeneration = nextGeneration;
+      }
+      this.retryAttempts = 0;
       console.log(
         JSON.stringify({
           message: "gcs_state_flushed",
           reason,
           bucket: this.bucket,
           object: this.objectName,
+          generation: this.remoteGeneration,
           bytes: bytes.byteLength,
         }),
       );
+      if (this.dirty && this.debounceTimer === null) {
+        this.markDirtyAndSchedule();
+      }
       return true;
     } catch (err) {
       this.dirty = true;
       if (!this.firstDirtyAtMs) this.firstDirtyAtMs = Date.now();
+      if (err instanceof GcsGenerationConflictError) {
+        this.fencedByRemoteWriter = true;
+        console.error(
+          JSON.stringify({
+            message: "gcs_state_flush_fenced_conflict",
+            bucket: this.bucket,
+            object: this.objectName,
+            expectedGeneration: err.expectedGeneration,
+          }),
+        );
+      } else {
+        this.retryAttempts += 1;
+        this.scheduleRetryBackoff();
+      }
       throw err;
     } finally {
       fs.rmSync(snapPath, { force: true });
     }
   }
 
-  private async uploadSnapshotBytes(objectName: string, bytes: Uint8Array): Promise<void> {
+  private async uploadSnapshotBytes(
+    objectName: string,
+    bytes: Uint8Array,
+    opts?: { ifGenerationMatch?: string | null },
+  ): Promise<string | null> {
     const token = await this.tokenProvider();
-    const url = `https://storage.googleapis.com/upload/storage/v1/b/${encodeURIComponent(this.bucket)}/o?uploadType=media&name=${encodeURIComponent(objectName)}`;
+    let url = `https://storage.googleapis.com/upload/storage/v1/b/${encodeURIComponent(this.bucket)}/o?uploadType=media&name=${encodeURIComponent(objectName)}`;
+    if (opts?.ifGenerationMatch !== undefined && opts.ifGenerationMatch !== null) {
+      url += `&ifGenerationMatch=${encodeURIComponent(opts.ifGenerationMatch)}`;
+    }
     const body = new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], {
       type: "application/vnd.sqlite3",
     });
@@ -206,14 +297,25 @@ export class GcsSqliteStore {
       body,
       signal: AbortSignal.timeout(15_000),
     });
+    if (resp.status === 412) {
+      const text = await resp.text().catch(() => "");
+      throw new GcsGenerationConflictError(objectName, opts?.ifGenerationMatch ?? null, text.slice(0, 160));
+    }
     if (!resp.ok) {
       const text = await resp.text().catch(() => "");
       throw new Error(`GCS upload failed (${objectName}): HTTP ${resp.status} ${text.slice(0, 160)}`);
     }
+    const payload = (await resp.json().catch(() => null)) as { generation?: string | number } | null;
+    if (payload && payload.generation !== undefined && payload.generation !== null) {
+      const gen = String(payload.generation).trim();
+      if (gen) return gen;
+    }
+    const headerGen = resp.headers.get("x-goog-generation")?.trim() || null;
+    return headerGen;
   }
 
   async writeDailyBackupIfDue(nowIso: string): Promise<boolean> {
-    if (!this.bucket) return false;
+    if (!this.bucket || this.fencedByRemoteWriter) return false;
     const dayUtc = nowIso.slice(0, 10);
     if (this.lastBackupDayUtc === dayUtc) return false;
 
@@ -228,7 +330,7 @@ export class GcsSqliteStore {
       // ignore cache read issue
     }
 
-    const snapPath = `${this.localPath}.daily-${Date.now()}`;
+    const snapPath = `${this.localPath}.daily-${process.pid}-${Date.now()}`;
     try {
       db.createAtomicSnapshot(snapPath);
       const bytes = fs.readFileSync(snapPath);
