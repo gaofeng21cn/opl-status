@@ -7,6 +7,7 @@ import { buildDateSeries, deliveryStatusMeta, esc, fmtRelativeSync } from "./sha
 import { initOplLangToggle, pickLocale, tr } from "./shared/i18n.ts";
 import { initThemeToggle } from "./shared/theme.ts";
 import { initTooltipController } from "./shared/tooltip.ts";
+import { buildTopbarNavHtml, NAV_LOCK_ICON_SVG } from "./shared/topbar-nav.ts";
 import type { ActiveView, StatusResponse } from "./shared/types.ts";
 import { createAlertsController } from "./views/alerts-config.ts";
 import { renderAutoCastPage, type AutoCastPageState } from "./views/autocast.ts";
@@ -84,6 +85,7 @@ const sharedSpaceViews = new Map<string, HomeInfraView>();
 const sharedSpaceStates = new Map<string, HomeInfraPageState>();
 const sharedSpaceErrors = new Map<string, { status: number; message: string }>();
 let newSpaceFormNotice = "";
+let privateMenuOpen = false;
 
 const autoCastState: AutoCastPageState = {
   filter: "delivered",
@@ -105,8 +107,15 @@ const tooltipEl = document.getElementById("bar-tooltip")!;
 const themeToggle = document.getElementById("theme-toggle") as HTMLButtonElement;
 const langToggle = document.getElementById("lang-toggle") as HTMLButtonElement | null;
 
-const LOCK_ICON_SVG = `<svg class="nav-lock" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" /></svg>`;
-const GROUP_ICON_SVG = `<svg class="nav-lock" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" /><circle cx="9" cy="7" r="4" /><path d="M23 21v-2a4 4 0 0 0-3-3.87" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /></svg>`;
+function setPrivateMenuOpenState(nextOpen: boolean): void {
+  privateMenuOpen = nextOpen;
+  const wrap = topbarNav?.querySelector<HTMLElement>("[data-private-nav-dropdown]");
+  const btn = wrap?.querySelector<HTMLButtonElement>("[data-private-menu-toggle]");
+  const menu = wrap?.querySelector<HTMLElement>(".nav-dropdown-menu");
+  if (wrap) wrap.classList.toggle("is-open", nextOpen);
+  if (btn) btn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+  if (menu) menu.hidden = !nextOpen;
+}
 
 function syncInitialSkeletonCopy(): void {
   const skTitle = document.getElementById("skeleton-title");
@@ -169,6 +178,7 @@ function navigateToView(view: ActiveView, opts: { replace?: boolean; skipDirtyCh
   if (!opts.skipDirtyCheck && view !== currentView && !confirmLeaveAlertsIfDirty()) {
     return;
   }
+  setPrivateMenuOpenState(false);
   if (currentView === "alerts" && view !== "alerts") {
     alertsController.stopPolling();
   }
@@ -217,11 +227,12 @@ function renderAuthControls(data: StatusResponse): void {
   const loginHref = loginHrefForCurrentView(data.auth.loginUrl);
 
   if (!data.authenticated || !data.user) {
+    privateMenuOpen = false;
     if (topbarNav) {
       topbarNav.hidden = true;
       topbarNav.innerHTML = "";
     }
-    authControls.innerHTML = `<a class="btn btn-ghost" href="${esc(loginHref)}" title="${esc(tr("共享与私人空间登录", "Shared & Private Space Sign-In"))}">${LOCK_ICON_SVG}<span>${esc(tr("空间登录", "Sign In"))}</span></a>`;
+    authControls.innerHTML = `<a class="btn btn-ghost" href="${esc(loginHref)}" title="${esc(tr("共享与私人空间登录", "Shared & Private Space Sign-In"))}">${NAV_LOCK_ICON_SVG}<span>${esc(tr("空间登录", "Sign In"))}</span></a>`;
     if (footerAuthSlot) {
       footerAuthSlot.innerHTML = ` · <a class="footer-link" href="${esc(loginHref)}">${esc(tr("空间与运维登录", "Spaces & Admin"))}</a>`;
     }
@@ -235,83 +246,21 @@ function renderAuthControls(data: StatusResponse): void {
   const isAdmin = data.isAdmin !== false;
 
   if (topbarNav) {
-    const navLinks: Array<{
-      view: ActiveView;
-      href: string;
-      label: string;
-      dotState?: string;
-      iconKind?: "lock" | "group" | "plus";
-      title?: string;
-    }> = [
-      {
-        view: "status",
-        href: "/",
-        label: isAdmin ? tr("云端服务与成本", "Services & Cost") : tr("公开服务可用性", "Public Status"),
-        dotState: data.overallState,
-      },
-    ];
-
-    for (const sp of data.sharedSpaces ?? []) {
-      navLinks.push({
-        view: `space:${sp.slug}`,
-        href: `/spaces/${sp.slug}`,
-        label: sp.name,
-        dotState: sp.overallState,
-        iconKind: "group",
-        title: sp.canManage
-          ? tr(`${sp.name}（多人共享 · 空间管理）`, `${sp.name} (Shared Space · Admin)`)
-          : tr(`${sp.name}（多人共享 · 只读查看）`, `${sp.name} (Shared Space · Read-Only)`),
-      });
-    }
-
-    if (data.homeInfra) {
-      navLinks.push({
-        view: "home-infra",
-        href: "/home-infra",
-        label: tr("我的私人空间", "My Private Space"),
-        dotState: data.homeInfra.overallState,
-        iconKind: "lock",
-      });
-    }
-    if (data.autoCast) {
-      const acLabel =
-        data.autoCast.funnel.liveTotalEpisodes > 0
-          ? `${tr("科普视频产线", "Pipeline")} (${data.autoCast.funnel.liveTotalEpisodes}/${data.autoCast.funnel.sealedEpisodes || data.autoCast.funnel.liveTotalEpisodes})`
-          : tr("科普视频产线", "Content Pipeline");
-      navLinks.push({
-        view: "autocast",
-        href: "/autocast",
-        label: acLabel,
-        dotState: data.autoCast.overallState,
-        iconKind: "lock",
-      });
-    }
-    if (isAdmin) {
-      navLinks.push({ view: "alerts", href: "/alerts", label: tr("告警与通知", "Alerts") });
-    }
-    if (data.canCreateSharedSpace) {
-      navLinks.push({
-        view: "new-space",
-        href: "/spaces/new",
-        label: tr("+ 共享大屏", "+ Shared Space"),
-        title: tr("上架多人共享状态大屏（如课题组计算资源）", "Create a shared multi-member status dashboard"),
-      });
-    }
-
     topbarNav.hidden = false;
-    topbarNav.innerHTML = navLinks
-      .map((item) => {
-        const iconHtml =
-          item.iconKind === "group" ? GROUP_ICON_SVG : item.iconKind === "lock" ? LOCK_ICON_SVG : "";
-        return `<a class="nav-link" href="${esc(item.href)}" data-nav-view="${esc(item.view)}" ${item.title ? `title="${esc(item.title)}"` : ""} ${currentView === item.view ? 'aria-current="page"' : ""}>${item.dotState ? `<span class="nav-dot status-${esc(item.dotState)}"></span>` : ""}${iconHtml}<span>${esc(item.label)}</span></a>`;
-      })
-      .join("");
+    topbarNav.innerHTML = buildTopbarNavHtml(data, currentView, { privateMenuOpen });
+
+    const menuToggle = topbarNav.querySelector<HTMLButtonElement>("[data-private-menu-toggle]");
+    menuToggle?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setPrivateMenuOpenState(!privateMenuOpen);
+    });
 
     topbarNav.querySelectorAll<HTMLAnchorElement>("[data-nav-view]").forEach((link) => {
       link.addEventListener("click", (e) => {
         if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
         e.preventDefault();
         const targetView = link.dataset.navView as ActiveView;
+        setPrivateMenuOpenState(false);
         if (targetView !== currentView) navigateToView(targetView);
       });
     });
@@ -1240,6 +1189,20 @@ brandHomeLink?.addEventListener("click", (e) => {
   if (currentData?.authenticated || currentView !== "status") {
     e.preventDefault();
     navigateToView("status");
+  }
+});
+
+document.addEventListener("click", (e) => {
+  if (!privateMenuOpen) return;
+  const wrap = topbarNav?.querySelector<HTMLElement>("[data-private-nav-dropdown]");
+  if (wrap && e.target instanceof Node && !wrap.contains(e.target)) {
+    setPrivateMenuOpenState(false);
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && privateMenuOpen) {
+    setPrivateMenuOpenState(false);
   }
 });
 
