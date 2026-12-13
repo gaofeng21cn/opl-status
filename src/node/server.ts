@@ -18,11 +18,12 @@ const DEFAULT_CONFIGURED_HOST = (() => {
   }
 })();
 
-// Low-frequency human/control-plane mutations flush synchronously to GCS before returning;
-// high-frequency periodic telemetry pushes (/api/ingest/host, /api/ingest/home-infra, /api/ingest/autocast/*)
-// mark the SQLite store dirty and coalesce automatically via GcsSqliteStore's 2s/10s debounced snapshot upload.
+// Human/control-plane mutations flush synchronously to GCS before returning;
+// periodic telemetry pushes (/api/ingest/*) coalesce within a short in-request micro-batch window
+// before acknowledging HTTP 200 so Cloud Run CPU throttling never freezes dirty timers until SIGTERM (SM-R3).
 const CRITICAL_FLUSH_PREFIXES = ["/api/admin/", "/api/tenant/", "/api/spaces"];
 const CRITICAL_FLUSH_PATHS = new Set([
+  "/auth/login",
   "/auth/callback",
   "/auth/token-login",
   "/auth/logout",
@@ -32,10 +33,14 @@ const CRITICAL_FLUSH_PATHS = new Set([
 
 function isCriticalMutationPath(method: string, pathname: string): boolean {
   if (method === "GET" || method === "HEAD") {
-    return pathname === "/auth/callback";
+    return pathname === "/auth/login" || pathname === "/auth/callback";
   }
   if (CRITICAL_FLUSH_PATHS.has(pathname)) return true;
   return CRITICAL_FLUSH_PREFIXES.some((prefix) => pathname === prefix || pathname.startsWith(prefix));
+}
+
+function isCoalescedIngestPath(method: string, pathname: string): boolean {
+  return method !== "GET" && method !== "HEAD" && pathname.startsWith("/api/ingest/") && !CRITICAL_FLUSH_PATHS.has(pathname);
 }
 
 function isCompressibleContentType(contentType: string): boolean {
@@ -297,9 +302,11 @@ export function createNodeRequestHandler(
 
         const nowMs = Date.now();
         const nowIso = new Date(nowMs).toISOString();
+        if (store.shouldRefreshHeartbeat(nowMs)) {
+          await store.flushNow("pre_probe");
+        }
         await handleScheduledRun(env, nowMs, ctx);
         await flushTasks();
-        const flushed = await store.flushNow("cron");
         await store.writeDailyBackupIfDue(nowIso).catch((err) => {
           console.error(
             JSON.stringify({
@@ -308,6 +315,7 @@ export function createNodeRequestHandler(
             }),
           );
         });
+        const flushed = await store.flushNow("cron");
         await sendWebResponse(
           req,
           res,
@@ -327,6 +335,14 @@ export function createNodeRequestHandler(
         return;
       }
 
+      if (
+        method === "POST" &&
+        reqUrl.pathname === "/api/admin/refresh" &&
+        store.shouldRefreshHeartbeat(Date.now())
+      ) {
+        await store.flushNow("pre_probe");
+      }
+
       const hasBody = method !== "GET" && method !== "HEAD";
       const bodyBytes = hasBody ? await readNodeRequestBody(req) : undefined;
       const webReq = new Request(reqUrl.toString(), {
@@ -340,16 +356,34 @@ export function createNodeRequestHandler(
 
       const webResp = await handleHttpRequest(webReq, env, ctx);
       await flushTasks();
-      if (isCriticalMutationPath(method, reqUrl.pathname) && store.isDirty()) {
-        await store.flushNow("critical_mutation").catch((err) => {
-          console.error(
-            JSON.stringify({
-              message: "gcs_critical_flush_failed",
-              path: reqUrl.pathname,
-              error: err instanceof Error ? err.message : String(err),
-            }),
-          );
-        });
+      if (store.isDirty()) {
+        if (isCriticalMutationPath(method, reqUrl.pathname)) {
+          await store.flushNow("critical_mutation").catch((err) => {
+            if (err instanceof GcsGenerationConflictError || store.isFenced()) {
+              throw err;
+            }
+            console.error(
+              JSON.stringify({
+                message: "gcs_critical_flush_failed",
+                path: reqUrl.pathname,
+                error: err instanceof Error ? err.message : String(err),
+              }),
+            );
+          });
+        } else if (isCoalescedIngestPath(method, reqUrl.pathname)) {
+          await store.flushCoalesced("ingest_commit", 60).catch((err) => {
+            if (err instanceof GcsGenerationConflictError || store.isFenced()) {
+              throw err;
+            }
+            console.error(
+              JSON.stringify({
+                message: "gcs_ingest_flush_failed",
+                path: reqUrl.pathname,
+                error: err instanceof Error ? err.message : String(err),
+              }),
+            );
+          });
+        }
       }
       await sendWebResponse(req, res, webResp);
     } catch (err) {

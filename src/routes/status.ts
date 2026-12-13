@@ -618,11 +618,13 @@ export async function handleStatusApi(request: Request, env: Env, ctx?: Executio
   const orderedRegions = [...REGIONS].sort((a, b) => a.priority - b.priority);
 
   for (const h of MONITORED_HOSTS) {
-    if (!hosts[h.id] && h.legacyAliases) {
+    if (h.legacyAliases) {
       for (const alias of h.legacyAliases) {
-        if (hosts[alias]) {
+        if (!hosts[h.id] && hosts[alias]) {
           hosts[h.id] = { ...hosts[alias]!, hostId: h.id };
-          break;
+        }
+        if (alias !== h.id && alias in hosts) {
+          delete hosts[alias];
         }
       }
     }

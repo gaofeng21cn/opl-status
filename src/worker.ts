@@ -1,21 +1,33 @@
 import { getAlertSettings, normalizeAlertSettings, saveAlertSettings } from "./alerts/dispatcher.ts";
 import { handleHttpRequest, handleScheduledRun } from "./api.ts";
-import { getActiveSession } from "./auth/oidc.ts";
+import { getActiveSession, timingSafeEqualStrings } from "./auth/oidc.ts";
 import { computeConfiguredFixedMonthlyCny, TENCENT_STATIC_BASELINE } from "./catalog.ts";
 import { handleEdgeCapabilityRequest } from "./edge/federation.ts";
 import { persistAutoCastProductionSnapshot, persistAutoCastPublishSnapshot } from "./routes/autocast.ts";
-import { persistTenantHomeInfraSnapshot } from "./routes/home-infra.ts";
+import {
+  clearCloudTargetsProbeResult,
+  clearTenantHomeInfraSnapshot,
+  persistTenantHomeInfraSnapshot,
+  removeCollectorFromTenantSpace,
+  VAULT_CLOUD_TARGETS_KEY,
+} from "./routes/home-infra.ts";
+import { ingestNormalizedHostPayload } from "./routes/ingest.ts";
+import { buildSharedSpaceComputeDemoPayload } from "./routes/shared-spaces.ts";
 import { getBillingSnapshot, upsertBillingSnapshot } from "./storage.ts";
 import {
   ensureSharedSpacesSchema,
   getSharedSpaceRecord,
+  normalizeDomainList,
   normalizeSharedSpaceSlug,
+  normalizeVisibilityMode,
+  parseEmailBatch,
   sharedSpaceVaultSub,
 } from "./tenant/shared-spaces.ts";
 import {
   authenticateTenantIngestRequest,
   createTenantIngestToken,
   ensureTenantSpace,
+  invalidateTenantVaultCache,
   revokeTenantIngestToken,
   setTenantVaultEntry,
 } from "./tenant/vault.ts";
@@ -24,7 +36,10 @@ import type {
   AutoCastPublishPayload,
   Env,
   HomeInfraPayload,
+  HostTelemetryPayload,
   PrivateTopologyOverride,
+  SharedSpaceMeta,
+  SharedSpaceRole,
   TencentBillingSnapshot,
 } from "./types.ts";
 
@@ -97,6 +112,25 @@ async function mirrorAdminMutationToStandbyD1(
     };
     await upsertBillingSnapshot(env.DB, "tencent_cloud", "manual_snapshot", snapshot, nowIso);
   }
+}
+
+async function mirrorHostIngestToStandbyD1(
+  request: Request,
+  bodyBytes: ArrayBuffer,
+  env: Env,
+): Promise<void> {
+  if (bodyBytes.byteLength === 0) return;
+  const expectedToken = env.INGEST_TOKEN?.trim() || "";
+  if (!expectedToken) return;
+  const authHeader = request.headers.get("Authorization") ?? "";
+  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  if (!token || !(await timingSafeEqualStrings(token, expectedToken))) return;
+
+  const body = JSON.parse(new TextDecoder().decode(bodyBytes)) as HostTelemetryPayload;
+  if (!body || !body.hostId || !body.region || !body.host) return;
+  await ingestNormalizedHostPayload(body, env, new Date().toISOString(), undefined, {
+    skipAlertDispatch: true,
+  });
 }
 
 async function mirrorTenantIngestToStandbyD1(
@@ -228,7 +262,7 @@ async function mirrorTenantMutationToStandbyD1(
     await setTenantVaultEntry(
       env,
       session.sub,
-      "home_infra:cloud_targets",
+      VAULT_CLOUD_TARGETS_KEY,
       {
         siteName: typeof rawJson.siteName === "string" ? rawJson.siteName.slice(0, 48) : "我的私有服务空间",
         targets,
@@ -237,6 +271,9 @@ async function mirrorTenantMutationToStandbyD1(
       365 * 86_400,
       nowMs,
     );
+    if (targets.length === 0) {
+      await clearCloudTargetsProbeResult(env, session.sub, nowMs);
+    }
   }
 }
 
@@ -248,19 +285,218 @@ async function mirrorSharedSpaceMutationToStandbyD1(
   respClone: Response | null,
   env: Env,
 ): Promise<void> {
-  const match = /^\/api\/spaces\/([a-zA-Z0-9_-]+)(?:\/([a-z-]+))?$/.exec(path.replace(/\/+$/, ""));
+  const cleanPath = path.replace(/\/+$/, "") || "/";
+  const session = await getActiveSession(request, env);
+  if (!session) return;
+  await ensureSharedSpacesSchema(env.DB);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  const parseReqJson = (): Record<string, unknown> => {
+    if (!reqBodyBytes || reqBodyBytes.byteLength === 0) return {};
+    try {
+      return JSON.parse(new TextDecoder().decode(reqBodyBytes)) as Record<string, unknown>;
+    } catch {
+      return {};
+    }
+  };
+
+  if (cleanPath === "/api/spaces" && method === "POST") {
+    const body = parseReqJson();
+    const slug = normalizeSharedSpaceSlug(body.slug);
+    const name = String(body.name ?? "").trim().slice(0, 64);
+    if (!slug || !name) return;
+    const description = String(body.description ?? "").trim().slice(0, 160);
+    const visibilityMode = normalizeVisibilityMode(body.visibilityMode);
+    const viewerDomains = normalizeDomainList(body.viewerDomains);
+    const hideIpForViewers = body.hideIpForViewers !== false;
+    const creatorEmail = session.email.trim().toLowerCase();
+
+    await env.DB.prepare(
+      `INSERT INTO shared_spaces (slug, name, description, visibility_mode, viewer_domains, hide_ip_for_viewers, created_by_sub, created_by_email, created_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
+       ON CONFLICT(slug) DO UPDATE SET
+         name = excluded.name,
+         description = excluded.description,
+         visibility_mode = excluded.visibility_mode,
+         viewer_domains = excluded.viewer_domains,
+         hide_ip_for_viewers = excluded.hide_ip_for_viewers,
+         updated_at = excluded.updated_at`,
+    )
+      .bind(
+        slug,
+        name,
+        description,
+        visibilityMode,
+        viewerDomains.join(","),
+        hideIpForViewers ? 1 : 0,
+        session.sub,
+        creatorEmail,
+        nowIso,
+      )
+      .run();
+
+    const adminEmails = new Set<string>([creatorEmail, ...parseEmailBatch(body.adminEmails)]);
+    const viewerEmails = parseEmailBatch(body.viewerEmails).filter((em) => !adminEmails.has(em));
+    const stmts: D1PreparedStatement[] = [];
+    for (const em of adminEmails) {
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO shared_space_members (space_slug, member_email, role, added_by_email, created_at, updated_at)
+           VALUES (?1, ?2, 'admin', ?3, ?4, ?4)
+           ON CONFLICT(space_slug, member_email) DO UPDATE SET role = 'admin', updated_at = excluded.updated_at`,
+        ).bind(slug, em, creatorEmail, nowIso),
+      );
+    }
+    for (const em of viewerEmails) {
+      stmts.push(
+        env.DB.prepare(
+          `INSERT INTO shared_space_members (space_slug, member_email, role, added_by_email, created_at, updated_at)
+           VALUES (?1, ?2, 'viewer', ?3, ?4, ?4)
+           ON CONFLICT(space_slug, member_email) DO UPDATE SET role = 'viewer', updated_at = excluded.updated_at`,
+        ).bind(slug, em, creatorEmail, nowIso),
+      );
+    }
+    if (stmts.length > 0) {
+      await env.DB.batch(stmts);
+    }
+
+    const vaultSub = sharedSpaceVaultSub(slug);
+    await ensureTenantSpace(env, { tenantSub: vaultSub, tenantEmail: creatorEmail, displayName: name }, nowIso);
+    invalidateTenantVaultCache(env.DB, vaultSub);
+    return;
+  }
+
+  const match = /^\/api\/spaces\/([a-zA-Z0-9_-]+)(?:\/([a-z-]+))?$/.exec(cleanPath);
   if (!match) return;
   const slug = normalizeSharedSpaceSlug(match[1]);
   const subRoute = match[2] ?? "";
   if (!slug) return;
 
-  const session = await getActiveSession(request, env);
-  if (!session) return;
-  await ensureSharedSpacesSchema(env.DB);
   const space = await getSharedSpaceRecord(env.DB, slug);
   const vaultSub = sharedSpaceVaultSub(slug);
-  const ownerEmail = space?.createdByEmail || session.email;
-  const nowIso = new Date().toISOString();
+  const ownerEmail = space?.createdByEmail || session.email.trim().toLowerCase();
+
+  if (!subRoute && method === "PUT") {
+    const body = parseReqJson();
+    let respMeta: SharedSpaceMeta | undefined;
+    if (respClone) {
+      const respJson = (await respClone.json().catch(() => null)) as {
+        spaceView?: { sharedSpace?: SharedSpaceMeta };
+      } | null;
+      respMeta = respJson?.spaceView?.sharedSpace;
+    }
+    const nextName =
+      (typeof body.name === "string" && body.name.trim() ? body.name.trim().slice(0, 64) : undefined) ??
+      respMeta?.name ??
+      space?.name ??
+      slug;
+    const nextDesc =
+      (typeof body.description === "string" ? body.description.trim().slice(0, 160) : undefined) ??
+      respMeta?.description ??
+      space?.description ??
+      "";
+    const nextVis =
+      body.visibilityMode !== undefined
+        ? normalizeVisibilityMode(body.visibilityMode)
+        : respMeta?.visibilityMode ?? space?.visibilityMode ?? "members_only";
+    const nextDomains =
+      body.viewerDomains !== undefined
+        ? normalizeDomainList(body.viewerDomains)
+        : respMeta?.viewerDomains ?? space?.viewerDomains ?? [];
+    const nextHideIp =
+      typeof body.hideIpForViewers === "boolean"
+        ? body.hideIpForViewers
+        : respMeta?.hideIpForViewers ?? space?.hideIpForViewers ?? true;
+    const creatorEmail = respMeta?.createdByEmail || ownerEmail;
+
+    await env.DB.prepare(
+      `INSERT INTO shared_spaces (slug, name, description, visibility_mode, viewer_domains, hide_ip_for_viewers, created_by_sub, created_by_email, created_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
+       ON CONFLICT(slug) DO UPDATE SET
+         name = excluded.name,
+         description = excluded.description,
+         visibility_mode = excluded.visibility_mode,
+         viewer_domains = excluded.viewer_domains,
+         hide_ip_for_viewers = excluded.hide_ip_for_viewers,
+         updated_at = excluded.updated_at`,
+    )
+      .bind(
+        slug,
+        nextName,
+        nextDesc,
+        nextVis,
+        nextDomains.join(","),
+        nextHideIp ? 1 : 0,
+        space?.createdBySub || session.sub,
+        creatorEmail,
+        nowIso,
+      )
+      .run();
+
+    await ensureTenantSpace(
+      env,
+      {
+        tenantSub: vaultSub,
+        tenantEmail: creatorEmail,
+        displayName: nextName,
+        staleThresholdMinutes:
+          typeof body.staleThresholdMinutes === "number" ? body.staleThresholdMinutes : undefined,
+        alertsEnabled: typeof body.alertsEnabled === "boolean" ? body.alertsEnabled : undefined,
+      },
+      nowIso,
+    );
+    invalidateTenantVaultCache(env.DB, vaultSub);
+    return;
+  }
+
+  if (!subRoute && method === "DELETE") {
+    await env.DB.batch([
+      env.DB.prepare(`DELETE FROM shared_space_members WHERE space_slug = ?1`).bind(slug),
+      env.DB.prepare(`DELETE FROM shared_spaces WHERE slug = ?1`).bind(slug),
+      env.DB.prepare(`DELETE FROM tenant_ingest_tokens WHERE tenant_sub = ?1`).bind(vaultSub),
+      env.DB.prepare(`DELETE FROM tenant_vault_entries WHERE tenant_sub = ?1`).bind(vaultSub),
+      env.DB.prepare(`DELETE FROM tenant_spaces WHERE tenant_sub = ?1`).bind(vaultSub),
+    ]);
+    invalidateTenantVaultCache(env.DB, vaultSub);
+    return;
+  }
+
+  if (subRoute === "members" && method === "PUT") {
+    const body = parseReqJson();
+    const emails = parseEmailBatch(body.emails ?? body.email);
+    if (emails.length === 0) return;
+    const role: SharedSpaceRole = body.role === "admin" ? "admin" : "viewer";
+    const actorEmail = session.email.trim().toLowerCase();
+    await env.DB.batch(
+      emails.map((em) =>
+        env.DB.prepare(
+          `INSERT INTO shared_space_members (space_slug, member_email, role, added_by_email, created_at, updated_at)
+           VALUES (?1, ?2, ?3, ?4, ?5, ?5)
+           ON CONFLICT(space_slug, member_email) DO UPDATE SET
+             role = excluded.role,
+             added_by_email = excluded.added_by_email,
+             updated_at = excluded.updated_at`,
+        ).bind(slug, em, role, actorEmail, nowIso),
+      ),
+    );
+    return;
+  }
+
+  if (subRoute === "members" && method === "DELETE") {
+    const url = new URL(request.url);
+    let targetEmail = (url.searchParams.get("email") ?? "").trim().toLowerCase();
+    if (!targetEmail) {
+      const body = parseReqJson();
+      targetEmail = String(body.email ?? "").trim().toLowerCase();
+    }
+    if (targetEmail) {
+      await env.DB.prepare(`DELETE FROM shared_space_members WHERE space_slug = ?1 AND member_email = ?2`)
+        .bind(slug, targetEmail)
+        .run();
+    }
+    return;
+  }
 
   if (method === "POST" && subRoute === "tokens" && respClone) {
     const data = (await respClone.json().catch(() => null)) as {
@@ -288,13 +524,84 @@ async function mirrorSharedSpaceMutationToStandbyD1(
   if (method === "DELETE" && subRoute === "tokens") {
     const url = new URL(request.url);
     let tokenId = url.searchParams.get("id")?.trim() ?? "";
-    if (!tokenId && reqBodyBytes && reqBodyBytes.byteLength > 0) {
-      const parsed = JSON.parse(new TextDecoder().decode(reqBodyBytes)) as { id?: string };
+    if (!tokenId) {
+      const parsed = parseReqJson();
       tokenId = String(parsed.id ?? "").trim();
     }
     if (tokenId) {
       await revokeTenantIngestToken(env.DB, vaultSub, tokenId);
     }
+    return;
+  }
+
+  if (method === "PUT" && subRoute === "cloud-targets") {
+    const body = parseReqJson();
+    const targets = Array.isArray(body.targets) ? body.targets.slice(0, 16) : [];
+    const siteName =
+      (typeof body.siteName === "string" && body.siteName.trim() ? body.siteName.trim().slice(0, 48) : "") ||
+      space?.name ||
+      slug;
+    await ensureTenantSpace(
+      env,
+      { tenantSub: vaultSub, tenantEmail: ownerEmail, displayName: space?.name || slug },
+      nowIso,
+    );
+    await setTenantVaultEntry(
+      env,
+      vaultSub,
+      VAULT_CLOUD_TARGETS_KEY,
+      { siteName, targets, updatedAt: nowIso },
+      365 * 86_400,
+      nowMs,
+    );
+    if (targets.length === 0) {
+      await clearCloudTargetsProbeResult(env, vaultSub, nowMs);
+    }
+    return;
+  }
+
+  if (subRoute === "demo-snapshot" && method === "POST") {
+    const spaceName = space?.name || slug;
+    const tenantRecord = await ensureTenantSpace(
+      env,
+      { tenantSub: vaultSub, tenantEmail: ownerEmail, displayName: spaceName },
+      nowIso,
+    );
+    const demo = buildSharedSpaceComputeDemoPayload(spaceName, slug, nowIso);
+    await persistTenantHomeInfraSnapshot(
+      env,
+      { tenantSub: vaultSub, tenantEmail: ownerEmail, space: tenantRecord },
+      demo,
+      nowMs,
+      { skipAlertDispatch: true, replaceCollectors: true },
+    );
+    return;
+  }
+
+  if (subRoute === "demo-snapshot" && method === "DELETE") {
+    await clearTenantHomeInfraSnapshot(env, vaultSub);
+    return;
+  }
+
+  if (subRoute === "collectors" && method === "DELETE") {
+    const url = new URL(request.url);
+    let targetHost = (url.searchParams.get("host") ?? "").trim();
+    if (!targetHost) {
+      const body = parseReqJson();
+      targetHost = String(body.host ?? "").trim();
+    }
+    if (!targetHost) return;
+    const tenantRecord = await ensureTenantSpace(
+      env,
+      { tenantSub: vaultSub, tenantEmail: ownerEmail, displayName: space?.name || slug },
+      nowIso,
+    );
+    await removeCollectorFromTenantSpace(
+      env,
+      { tenantSub: vaultSub, tenantEmail: ownerEmail, space: tenantRecord },
+      targetHost,
+      nowMs,
+    );
   }
 }
 
@@ -306,6 +613,7 @@ export async function handleWorkerFetch(
   try {
     const url = new URL(request.url);
     const path = url.pathname;
+    const cleanPath = path.replace(/\/+$/, "") || "/";
     const method = request.method.toUpperCase();
 
     if (method === "GET" && path === "/api/health" && url.searchParams.get("backend") === "edge") {
@@ -407,6 +715,8 @@ export async function handleWorkerFetch(
             ctx.waitUntil(
               mirrorAdminMutationToStandbyD1(request, path, method, bodyBuffer.slice(0), env).catch(() => undefined),
             );
+          } else if (bodyBuffer && method === "POST" && path === "/api/ingest/host") {
+            ctx.waitUntil(mirrorHostIngestToStandbyD1(request, bodyBuffer.slice(0), env).catch(() => undefined));
           } else if (
             bodyBuffer &&
             method === "POST" &&
@@ -433,15 +743,18 @@ export async function handleWorkerFetch(
               ).catch(() => undefined),
             );
           } else if (
-            path.startsWith("/api/spaces/") &&
-            (method === "POST" || method === "DELETE") &&
-            path.replace(/\/+$/, "").endsWith("/tokens")
+            (cleanPath === "/api/spaces" || cleanPath.startsWith("/api/spaces/")) &&
+            (method === "POST" || method === "PUT" || method === "DELETE") &&
+            !cleanPath.endsWith("/test-alert")
           ) {
-            const respCopy = method === "POST" ? upstreamResp.clone() : null;
+            const needsRespClone =
+              (method === "POST" && cleanPath.endsWith("/tokens")) ||
+              (method === "PUT" && /^\/api\/spaces\/[a-zA-Z0-9_-]+$/.test(cleanPath));
+            const respCopy = needsRespClone ? upstreamResp.clone() : null;
             ctx.waitUntil(
               mirrorSharedSpaceMutationToStandbyD1(
                 request,
-                path,
+                cleanPath,
                 method,
                 bodyBuffer ? bodyBuffer.slice(0) : undefined,
                 respCopy,

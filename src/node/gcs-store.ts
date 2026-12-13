@@ -61,8 +61,10 @@ export class GcsSqliteStore {
   private db: SqliteD1Database | null = null;
   private dirty = false;
   private firstDirtyAtMs = 0;
+  private lastFlushedAtMs = 0;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private inflightFlush: Promise<boolean> | null = null;
+  private coalescedFlushPromise: Promise<boolean> | null = null;
   private lastBackupDayUtc: string | null = null;
   private remoteGeneration: string | null = null;
   private fencedByRemoteWriter = false;
@@ -91,6 +93,16 @@ export class GcsSqliteStore {
 
   getRemoteGeneration(): string | null {
     return this.remoteGeneration;
+  }
+
+  getLastFlushedAtMs(): number {
+    return this.lastFlushedAtMs;
+  }
+
+  shouldRefreshHeartbeat(nowMs = Date.now(), maxIdleMs = 10 * 60_000): boolean {
+    if (!this.bucket || this.fencedByRemoteWriter) return false;
+    if (this.dirty) return true;
+    return this.lastFlushedAtMs <= 0 || nowMs - this.lastFlushedAtMs >= maxIdleMs;
   }
 
   hasScheduledRetry(): boolean {
@@ -211,9 +223,9 @@ export class GcsSqliteStore {
     }
     if (this.inflightFlush) {
       await this.inflightFlush;
-      if (!this.dirty) return false;
+      if (!this.dirty && reason !== "cron" && reason !== "force" && reason !== "pre_probe") return false;
     }
-    if (!this.dirty && reason !== "cron" && reason !== "force") {
+    if (!this.dirty && reason !== "cron" && reason !== "force" && reason !== "pre_probe") {
       return false;
     }
 
@@ -224,6 +236,39 @@ export class GcsSqliteStore {
     } finally {
       if (this.inflightFlush === run) {
         this.inflightFlush = null;
+      }
+    }
+  }
+
+  async flushCoalesced(reason: string, windowMs = 60): Promise<boolean> {
+    if (!this.bucket) {
+      this.dirty = false;
+      return false;
+    }
+    if (this.fencedByRemoteWriter) {
+      throw new GcsGenerationConflictError(
+        this.objectName,
+        this.remoteGeneration,
+        "instance fenced by newer remote writer",
+      );
+    }
+    if (!this.dirty) return false;
+    if (this.coalescedFlushPromise) {
+      return this.coalescedFlushPromise;
+    }
+    const waitMs = Math.max(0, windowMs);
+    const run = (async () => {
+      if (waitMs > 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, waitMs));
+      }
+      return this.flushNow(reason);
+    })();
+    this.coalescedFlushPromise = run;
+    try {
+      return await run;
+    } finally {
+      if (this.coalescedFlushPromise === run) {
+        this.coalescedFlushPromise = null;
       }
     }
   }
@@ -268,6 +313,7 @@ export class GcsSqliteStore {
       if (nextGeneration) {
         this.remoteGeneration = nextGeneration;
       }
+      this.lastFlushedAtMs = Date.now();
       this.retryAttempts = 0;
       console.log(
         JSON.stringify({

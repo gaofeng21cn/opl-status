@@ -7,16 +7,19 @@ import {
 import type {
   Env,
   HomeInfraLocalNode,
-  HomeInfraPayload,
-  HomeInfraStoredSnapshot,
   TenantCloudTargetItem,
   TenantCloudTargetsConfig,
   TenantSpaceRecord,
 } from "../types.ts";
-import { buildHomeInfraView, persistTenantHomeInfraSnapshot } from "./home-infra.ts";
+import {
+  buildHomeInfraView,
+  clearCloudTargetsProbeResult,
+  persistCloudTargetsProbeResult,
+  VAULT_CLOUD_TARGETS_KEY,
+} from "./home-infra.ts";
 import { jsonResponse, requireTenantSession } from "./http.ts";
 
-export const VAULT_CLOUD_TARGETS_KEY = "home_infra:cloud_targets";
+export { VAULT_CLOUD_TARGETS_KEY };
 const CLOUD_TARGETS_TTL_SEC = 365 * 86_400;
 
 export function isSafePublicProbeUrl(rawUrl: string): boolean {
@@ -89,83 +92,23 @@ export async function runCloudTargetsProbeForSpace(
   space: TenantSpaceRecord,
   cfg: TenantCloudTargetsConfig,
   nowMs: number,
-  opts: { skipAlertDispatch?: boolean } = {},
+  _opts: { skipAlertDispatch?: boolean } = {},
 ): Promise<void> {
-  if (!cfg.targets || cfg.targets.length === 0) return;
+  if (!cfg.targets || cfg.targets.length === 0) {
+    await clearCloudTargetsProbeResult(env, space.tenantSub, nowMs);
+    return;
+  }
   const nowIso = new Date(nowMs).toISOString();
   const probedNodes = await Promise.all(cfg.targets.map((t, idx) => probeSingleTarget(t, idx)));
-  const existingSnap = await getTenantVaultEntry<HomeInfraStoredSnapshot>(
-    env,
-    space.tenantSub,
-    "home_infra:snapshot",
-    nowIso,
-  );
-  const hasFreshLanPush =
-    existingSnap &&
-    existingSnap.collectorHost !== "opl-cloud-probe" &&
-    !existingSnap.collectorHost.endsWith("-workstation") &&
-    Date.now() - Date.parse(existingSnap.receivedAt) < 15 * 60_000;
-
-  const rttSamples = probedNodes.filter((n) => typeof n.latencyMs === "number");
-  const avgRtt = rttSamples.reduce((s, n) => s + (n.latencyMs ?? 0), 0) / Math.max(1, rttSamples.length);
-
-  let payload: HomeInfraPayload;
-  if (hasFreshLanPush && existingSnap) {
-    const nonCloudLocals = existingSnap.localNodes.filter((n) => !n.id.startsWith("cloud-"));
-    payload = {
-      ...existingSnap,
-      collectedAt: nowIso,
-      localNodes: [...nonCloudLocals, ...probedNodes],
-    };
-  } else {
-    const okCount = probedNodes.filter((n) => n.ok).length;
-    const gwNode: HomeInfraLocalNode = {
-      id: "cloud-edge-gw",
-      name: "云端定时探活网关",
-      category: "gateway",
-      ip: "Edge Cron (5m)",
-      ok: okCount > 0,
-      state: okCount === probedNodes.length ? "operational" : okCount > 0 ? "degraded" : "outage",
-      latencyMs: avgRtt > 0 ? Math.round(avgRtt) : undefined,
-      summary: `在线 ${okCount}/${probedNodes.length} 项私有服务`,
-      metrics: { 巡检周期: "每 5 分钟自动探活", 在线率: `${okCount}/${probedNodes.length}` },
-    };
-    payload = {
-      collectorHost: "opl-cloud-probe",
-      collectedAt: nowIso,
-      wan: {
-        status: okCount > 0 ? "online" : "offline",
-        downloadMbps: null,
-        uploadMbps: null,
-        latencyMs: avgRtt > 0 ? Math.round(avgRtt * 10) / 10 : null,
-        clients: probedNodes.length,
-        source: "Cloud HTTPS Probe",
-      },
-      localNodes: [gwNode, ...probedNodes],
-      sites: [
-        {
-          id: "primary-home",
-          name: cfg.siteName || "我的私有服务空间",
-          model: "Zero-Agent Cloud Probe",
-          connected: okCount > 0,
-          state: okCount === probedNodes.length ? "operational" : okCount > 0 ? "degraded" : "outage",
-          deviceTotal: probedNodes.length,
-          deviceOnline: okCount,
-          wanSummary: `零探针云端巡检 · ${okCount}/${probedNodes.length} 在线`,
-          coreDevices: [],
-          devices: [],
-        },
-      ],
-      backups: [],
-    };
-  }
-
-  await persistTenantHomeInfraSnapshot(
+  await persistCloudTargetsProbeResult(
     env,
     { tenantSub: space.tenantSub, tenantEmail: space.tenantEmail, space },
-    payload,
+    {
+      probedAt: nowIso,
+      siteName: cfg.siteName || "我的私有服务空间",
+      nodes: probedNodes,
+    },
     nowMs,
-    opts,
   );
 }
 
@@ -238,6 +181,8 @@ export async function handlePutTenantCloudTargets(request: Request, env: Env): P
   await setTenantVaultEntry(env, target.tenantSub, VAULT_CLOUD_TARGETS_KEY, cfg, CLOUD_TARGETS_TTL_SEC, nowMs);
   if (normalizedTargets.length > 0) {
     await runCloudTargetsProbeForSpace(env, target.space, cfg, nowMs, { skipAlertDispatch: true });
+  } else {
+    await clearCloudTargetsProbeResult(env, target.tenantSub, nowMs);
   }
   const homeInfra = await buildHomeInfraView(env, nowMs, auth.session);
   return jsonResponse({ ok: true, cloudTargets: cfg, homeInfra });

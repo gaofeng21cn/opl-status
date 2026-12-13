@@ -912,4 +912,172 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
     expect(failoverJson.collectorCount).toBe(1);
     expect(failoverJson.collectorHost).toBe("ops-mgt-ha");
   });
+
+  it("isolates cloud-target probes from federated LAN collectors (preventing (+1) cascade forking and deadman masking) and marks stale gateway/custom nodes offline uniformly", async () => {
+    const { vi } = await import("vitest");
+    const { evaluateHomeInfraDeadman, persistTenantHomeInfraSnapshot } = await import("../src/routes/home-infra.ts");
+    const { runCloudTargetsProbeForSpace } = await import("../src/routes/tenant-cloud-targets.ts");
+    const { getTenantVaultEntry } = await import("../src/tenant/vault.ts");
+
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      TENANT_VAULT_KEY: "cloud-lan-isolation-vault-secret-32chars!",
+    });
+
+    const adminCookie = await issueSignedSession(env, {
+      sub: "201",
+      email: "pi@lab.example.org",
+      name: "Lab PI",
+      role: "admin",
+    });
+
+    await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/spaces`, {
+        method: "POST",
+        headers: { Origin: env.APP_ORIGIN, Cookie: adminCookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ slug: "lab-compute", name: "课题组计算资源", hideIpForViewers: false }),
+      }),
+      env,
+    );
+
+    const t0 = Date.parse("2026-12-13T07:00:00Z");
+    const space = {
+      tenantSub: "space:lab-compute",
+      tenantEmail: "pi@lab.example.org",
+      displayName: "课题组计算资源",
+      staleThresholdMinutes: 15,
+      autocastStaleMinutes: 20,
+      alertsEnabled: false,
+      createdAt: "2026-12-13T07:00:00Z",
+      updatedAt: "2026-12-13T07:00:00Z",
+    };
+
+    // Seed 2 federated LAN collectors (merged collectorHost = "gpu-02 (+1)")
+    for (const [host, ip] of [
+      ["gpu-01", "10.20.0.11"],
+      ["gpu-02", "10.20.0.12"],
+    ] as const) {
+      await persistTenantHomeInfraSnapshot(
+        env,
+        { tenantSub: space.tenantSub, tenantEmail: space.tenantEmail, space },
+        {
+          collectorHost: host,
+          collectedAt: new Date(t0).toISOString(),
+          localNodes: [
+            { id: "lan-gateway", name: "内网网关", category: "gateway", ip: "10.20.0.1", ok: true, state: "operational", summary: "GW OK" },
+            { id: "custom-dns", name: "内网 DNS", category: "router", ip: "10.20.0.53", ok: true, state: "operational", summary: "DNS OK" },
+            { id: host, name: host, category: "pve", ip, ok: true, state: "operational", summary: "GPU OK" },
+          ],
+          sites: [],
+          backups: [],
+          pveHosts: [{ id: host, nodeId: host, hostName: host, displayName: host, roleLabel: "GPU", ip, ok: true, state: "operational", load1: 1, load5: 1, load15: 1, memAvailMib: 1000, memTotalMib: 2000, diskUsedPct: 20 }],
+        },
+        t0,
+        { skipAlertDispatch: true },
+      );
+    }
+
+    vi.stubGlobal("fetch", async () => new Response("OK", { status: 200 }));
+    try {
+      // Configure a public cloud target and run 3 consecutive 5-minute cloud probe ticks (t+5m, t+10m, t+20m)
+      const putTargets = await handleHttpRequest(
+        new Request(`${env.APP_ORIGIN}/api/spaces/lab-compute/cloud-targets`, {
+          method: "PUT",
+          headers: { Origin: env.APP_ORIGIN, Cookie: adminCookie, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            siteName: "课题组公网入口",
+            targets: [{ name: "课题组文档站", url: "https://docs.example.org/health", category: "service" }],
+          }),
+        }),
+        env,
+      );
+      expect(putTargets.status).toBe(200);
+
+      const cfg = {
+        siteName: "课题组公网入口",
+        targets: [{ name: "课题组文档站", url: "https://docs.example.org/health", category: "service" as const }],
+        updatedAt: new Date(t0).toISOString(),
+      };
+      await runCloudTargetsProbeForSpace(env, space, cfg, t0 + 5 * 60_000);
+      await runCloudTargetsProbeForSpace(env, space, cfg, t0 + 10 * 60_000);
+      await runCloudTargetsProbeForSpace(env, space, cfg, t0 + 20 * 60_000);
+
+      // 1. home_infra:collectors must contain ONLY ["gpu-01", "gpu-02"] — ZERO "gpu-02 (+1)" or "opl-cloud-probe" pollution!
+      const rawCollectors = await getTenantVaultEntry<Record<string, { receivedAt: string }>>(
+        env,
+        "space:lab-compute",
+        "home_infra:collectors",
+        new Date(t0 + 20 * 60_000).toISOString(),
+      );
+      expect(Object.keys(rawCollectors ?? {}).sort()).toEqual(["gpu-01", "gpu-02"]);
+      expect(rawCollectors?.["gpu-01"]?.receivedAt).toBe("2026-12-13T07:00:00.000Z");
+
+      // 2. Because LAN collectors have not pushed for 20m (>= 15m threshold), deadman MUST detect staleness despite active cloud probes!
+      await evaluateHomeInfraDeadman(env, new Date(t0 + 20 * 60_000).toISOString());
+      const dm = await getTenantVaultEntry<{ status: string }>(
+        env,
+        "space:lab-compute",
+        "home_infra:deadman",
+        new Date(t0 + 20 * 60_000).toISOString(),
+      );
+      expect(dm?.status).toBe("stale");
+
+      // 3. Clearing cloud targets removes cloud-* nodes cleanly
+      const clearTargets = await handleHttpRequest(
+        new Request(`${env.APP_ORIGIN}/api/spaces/lab-compute/cloud-targets`, {
+          method: "PUT",
+          headers: { Origin: env.APP_ORIGIN, Cookie: adminCookie, "Content-Type": "application/json" },
+          body: JSON.stringify({ siteName: "课题组公网入口", targets: [] }),
+        }),
+        env,
+      );
+      const clearedBody = (await clearTargets.json()) as { spaceView: HomeInfraView };
+      expect(clearedBody.spaceView.snapshot?.localNodes.some((n) => n.id.startsWith("cloud-"))).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+    }
+
+    // 4. All-stale multi-collector merge marks gateway AND custom-* nodes as outage (no half-green/half-red cards)
+    // and deduplicates identical (hostName, mount) local scratch volumes across collectors
+    const allStaleMerged = mergeCollectorSnapshots(
+      {
+        "ha-a": {
+          collectorHost: "ha-a",
+          receivedAt: "2026-12-13T06:00:00Z",
+          payload: {
+            collectorHost: "ha-a",
+            collectedAt: "2026-12-13T06:00:00Z",
+            localNodes: [
+              { id: "lan-gateway", name: "内网网关", category: "gateway", ip: "10.20.0.1", ok: true, state: "operational", summary: "GW" },
+              { id: "custom-nas", name: "自定义存储", category: "nas", ip: "10.20.0.20", ok: true, state: "operational", summary: "NAS" },
+            ],
+            sites: [],
+            backups: [{ name: "每日归档", ok: true, ageHours: 2, sizeBytes: 1024, latestFile: "a.tar.zst", detail: "正常" }],
+            storageVolumes: [{ id: "vol-cache", mount: "/cache", label: "高速缓存", hostName: "gpu-01", usedGib: 100, totalGib: 500, usedPct: 20 }],
+          },
+        },
+        "ha-b": {
+          collectorHost: "ha-b",
+          receivedAt: "2026-12-13T06:10:00Z",
+          payload: {
+            collectorHost: "ha-b",
+            collectedAt: "2026-12-13T06:10:00Z",
+            localNodes: [
+              { id: "lan-gateway", name: "内网网关", category: "gateway", ip: "10.20.0.1", ok: true, state: "operational", summary: "GW" },
+              { id: "custom-nas", name: "自定义存储", category: "nas", ip: "10.20.0.20", ok: true, state: "operational", summary: "NAS" },
+            ],
+            sites: [],
+            backups: [],
+            storageVolumes: [{ id: "vol-cache", mount: "/cache", label: "高速缓存", hostName: "gpu-01", usedGib: 120, totalGib: 500, usedPct: 24 }],
+          },
+        },
+      },
+      15,
+      Date.parse("2026-12-13T07:00:00Z"),
+    );
+    expect(allStaleMerged?.localNodes.every((n) => n.ok === false && n.state === "outage")).toBe(true);
+    expect(allStaleMerged?.backups[0]?.ok).toBe(false);
+    expect(allStaleMerged?.storageVolumes?.length).toBe(1);
+    expect(allStaleMerged?.storageVolumes?.[0]?.usedGib).toBe(120);
+  });
 });

@@ -6,21 +6,13 @@ import type { Env, HostTelemetryPayload, ServiceCheckRecord } from "../types.ts"
 import { jsonResponse, parsePushDeviceCredentials, requireBearerToken } from "./http.ts";
 import { purgePublicStatusCaches } from "./status.ts";
 
-export async function handleIngestHost(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
-  const authError = await requireBearerToken(request, env.INGEST_TOKEN?.trim() || "");
-  if (authError) return authError;
-
-  let body: HostTelemetryPayload;
-  try {
-    body = (await request.json()) as HostTelemetryPayload;
-  } catch {
-    return jsonResponse({ error: "invalid_json" }, 400);
-  }
-  if (!body || !body.hostId || !body.region || !body.host) {
-    return jsonResponse({ error: "missing_required_fields" }, 400);
-  }
-
-  const nowIso = new Date().toISOString();
+export async function ingestNormalizedHostPayload(
+  body: HostTelemetryPayload,
+  env: Env,
+  nowIso: string,
+  ctx?: ExecutionContext,
+  opts: { skipAlertDispatch?: boolean } = {},
+): Promise<{ hostId: string; receivedAt: string }> {
   const normalizedHostId = normalizeConfiguredHostId(body.hostId);
   const baseNormalized: HostTelemetryPayload = {
     ...body,
@@ -65,7 +57,7 @@ export async function handleIngestHost(request: Request, env: Env, ctx?: Executi
     }
   }
 
-  if (allTransitions.length > 0) {
+  if (!opts.skipAlertDispatch && allTransitions.length > 0) {
     try {
       await dispatchIncidentTransitions(env, allTransitions, nowIso);
     } catch {
@@ -74,7 +66,26 @@ export async function handleIngestHost(request: Request, env: Env, ctx?: Executi
   }
 
   purgePublicStatusCaches(env.DB, ctx, env);
-  return jsonResponse({ ok: true, hostId: normalized.hostId, receivedAt: nowIso });
+  return { hostId: normalized.hostId, receivedAt: nowIso };
+}
+
+export async function handleIngestHost(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
+  const authError = await requireBearerToken(request, env.INGEST_TOKEN?.trim() || "");
+  if (authError) return authError;
+
+  let body: HostTelemetryPayload;
+  try {
+    body = (await request.json()) as HostTelemetryPayload;
+  } catch {
+    return jsonResponse({ error: "invalid_json" }, 400);
+  }
+  if (!body || !body.hostId || !body.region || !body.host) {
+    return jsonResponse({ error: "missing_required_fields" }, 400);
+  }
+
+  const nowIso = new Date().toISOString();
+  const res = await ingestNormalizedHostPayload(body, env, nowIso, ctx);
+  return jsonResponse({ ok: true, hostId: res.hostId, receivedAt: res.receivedAt });
 }
 
 export async function handleIngestOplLinkPush(request: Request, env: Env): Promise<Response> {

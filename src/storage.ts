@@ -1,4 +1,4 @@
-import { PUBLIC_SERVICES, SERVICE_MAP, SERVICES } from "./catalog.ts";
+import { HOST_MAP, PUBLIC_SERVICES, SERVICE_MAP, SERVICES } from "./catalog.ts";
 import type {
   DegradedModeInfo,
   GcpBillingSnapshot,
@@ -386,7 +386,7 @@ export async function upsertHostSnapshot(
   snapshot: HostTelemetryPayload,
   nowIso: string,
 ): Promise<void> {
-  await db
+  const upsertStmt = db
     .prepare(
       `INSERT INTO host_snapshots (host_id, region, updated_at, payload_json)
        VALUES (?1, ?2, ?3, ?4)
@@ -395,8 +395,21 @@ export async function upsertHostSnapshot(
          updated_at = excluded.updated_at,
          payload_json = excluded.payload_json`,
     )
-    .bind(snapshot.hostId, snapshot.region, nowIso, JSON.stringify(snapshot))
-    .run();
+    .bind(snapshot.hostId, snapshot.region, nowIso, JSON.stringify(snapshot));
+
+  const aliases = (HOST_MAP.get(snapshot.hostId)?.legacyAliases ?? []).filter(
+    (alias) => alias && alias !== snapshot.hostId,
+  );
+  if (aliases.length > 0) {
+    await db.batch([
+      upsertStmt,
+      ...aliases.map((alias) =>
+        db.prepare(`DELETE FROM host_snapshots WHERE host_id = ?1`).bind(alias),
+      ),
+    ]);
+  } else {
+    await upsertStmt.run();
+  }
   invalidateStatusCache(db);
 }
 

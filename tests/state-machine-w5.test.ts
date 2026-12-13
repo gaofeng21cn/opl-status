@@ -381,4 +381,352 @@ describe("Wave 5 Explicit State-Machine & Concurrent Persistence Regressions (SM
       store.close();
     }
   });
+
+  it("pre-flushes GCS before /internal/cron self-probe, leaves zero trailing dirty timer after daily backup, coalesces concurrent ingest commits, and rejects mid-commit fenced mutations with 503 (SM-043c)", async () => {
+    const { EventEmitter } = await import("node:events");
+    const { buildNodeEnv, createNodeRequestHandler } = await import("../src/node/server.ts");
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "opl-status-cron-order-"));
+    tempDirs.push(tmpDir);
+    const migrationsDir = path.resolve(process.cwd(), "migrations");
+
+    let remoteGen = 0;
+    let remoteBytes: Uint8Array | null = null;
+    let stateUpdatedAtIso = "2026-12-13T01:00:00Z";
+    let gcsStateUploadCount = 0;
+    let forceFenceOnNextUpload = false;
+
+    const gcsFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.includes("metadata.google.internal")) {
+        return new Response(JSON.stringify({ access_token: "meta-tok", expires_in: 3600 }), { status: 200 });
+      }
+      if (method === "GET" && url.includes("alt=media")) {
+        if (!remoteBytes) return new Response("Not Found", { status: 404 });
+        return new Response(remoteBytes.slice(), {
+          status: 200,
+          headers: { "x-goog-generation": String(remoteGen) },
+        });
+      }
+      if (method === "POST" && url.includes("/upload/storage/v1/")) {
+        const parsed = new URL(url);
+        const objName = parsed.searchParams.get("name") ?? "";
+        const expected = parsed.searchParams.get("ifGenerationMatch");
+        if (objName === "state/opl-status.db") {
+          if (forceFenceOnNextUpload || (expected !== null && expected !== String(remoteGen))) {
+            return new Response("Precondition Failed", { status: 412 });
+          }
+          const buf = await (init?.body as Blob).arrayBuffer();
+          remoteBytes = new Uint8Array(buf);
+          remoteGen += 101;
+          gcsStateUploadCount += 1;
+          stateUpdatedAtIso = new Date().toISOString();
+          return new Response(JSON.stringify({ generation: String(remoteGen) }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ generation: "999" }), { status: 200 });
+      }
+      if (method === "GET" && url.includes("/storage/v1/b/status-bucket/o/state%2Fopl-status.db")) {
+        return new Response(
+          JSON.stringify({
+            name: "state/opl-status.db",
+            size: String(remoteBytes?.byteLength ?? 4096),
+            updated: stateUpdatedAtIso,
+            generation: String(remoteGen),
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "GET" && url.includes("/storage/v1/b/backup-bucket/o")) {
+        return new Response(
+          JSON.stringify({
+            items: [{ name: "hk-hub/snap.tar.zst", size: "1024", updated: new Date().toISOString() }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "GET" && url.includes("compute.googleapis.com")) {
+        return new Response(
+          JSON.stringify({
+            items: [{ name: "runner-spot-1", status: "RUNNING", machineType: "zones/us-west1-b/machineTypes/e2-medium" }],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+    };
+
+    vi.stubGlobal("fetch", gcsFetch);
+
+    const store = new GcsSqliteStore({
+      bucket: "status-bucket",
+      objectName: "state/opl-status.db",
+      localPath: path.join(tmpDir, "cron.db"),
+      migrationsDir,
+      fetchFn: gcsFetch,
+      tokenProvider: async () => "tok-cron",
+      debounceMs: 5000,
+    });
+    expect(await store.restoreOnBoot()).toBe("fresh");
+    const db = store.openDatabase();
+    const env = buildNodeEnv(db, {
+      SESSION_SECRET: "test-session-secret-32chars-minimum!!",
+      INGEST_TOKEN: "test-ingest-token",
+      CRON_SECRET: "test-cron-secret",
+      STATE_GCS_BUCKET: "status-bucket",
+      GCP_BACKUP_BUCKET: "backup-bucket",
+      GCP_PROJECT_ID: "demo-proj",
+      GCP_COMPUTE_ZONE: "us-west1-b",
+      GCP_USE_METADATA_AUTH: "true",
+      RUNTIME_KIND: "gcp-cloud-run",
+    });
+    const handler = createNodeRequestHandler(env, store);
+
+    const invokeNodeHandler = async (method: string, urlPath: string, headers: Record<string, string> = {}, bodyText?: string) => {
+      const req = Object.assign(new EventEmitter(), {
+        method,
+        url: urlPath,
+        headers: { host: "status.example.test", ...headers },
+      });
+      const resHeaders = new Map<string, string | string[]>();
+      const chunks: Buffer[] = [];
+      const res = {
+        statusCode: 200,
+        headersSent: false,
+        setHeader(k: string, v: string | string[]) {
+          resHeaders.set(k.toLowerCase(), v);
+        },
+        end(chunk?: Buffer | string) {
+          this.headersSent = true;
+          if (chunk !== undefined) {
+            chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+          }
+        },
+      };
+      const runPromise = handler(req as never, res as never);
+      queueMicrotask(() => {
+        if (bodyText !== undefined) req.emit("data", Buffer.from(bodyText));
+        req.emit("end");
+      });
+      await runPromise;
+      return {
+        status: res.statusCode,
+        headers: resHeaders,
+        body: Buffer.concat(chunks).toString("utf8"),
+      };
+    };
+
+    try {
+      const cronResp = await invokeNodeHandler("POST", "/internal/cron", {
+        authorization: "Bearer test-cron-secret",
+      });
+      expect(cronResp.status).toBe(200);
+      expect(store.isDirty()).toBe(false);
+      expect(store.hasScheduledRetry()).toBe(false);
+
+      const selfCheck = await db
+        .prepare(`SELECT ok, state FROM service_latest WHERE service_id = 'gcp-status-cloudrun'`)
+        .first<{ ok: number; state: string }>();
+      if (selfCheck) {
+        expect(selfCheck.ok).toBe(1);
+        expect(selfCheck.state).toBe("operational");
+      }
+
+      const uploadsBeforeIngest = gcsStateUploadCount;
+      const makeHostPush = (hostId: string) =>
+        invokeNodeHandler(
+          "POST",
+          "/api/ingest/host",
+          {
+            authorization: "Bearer test-ingest-token",
+            "content-type": "application/json",
+          },
+          JSON.stringify({
+            hostId,
+            region: "sv",
+            host: {
+              load1: 0.4,
+              load5: 0.3,
+              load15: 0.2,
+              memTotalMib: 4096,
+              memAvailableMib: 2048,
+              memUsedMib: 2048,
+              diskFreeGib: 40,
+              diskUsedPct: 30,
+            },
+          }),
+        );
+      const [ing1, ing2] = await Promise.all([makeHostPush("opl-gateway-sv"), makeHostPush("opl-hub-hk")]);
+      expect(ing1.status).toBe(200);
+      expect(ing2.status).toBe(200);
+      expect(store.isDirty()).toBe(false);
+      expect(gcsStateUploadCount - uploadsBeforeIngest).toBe(1);
+
+      forceFenceOnNextUpload = true;
+      const fencedCommit = await makeHostPush("opl-gateway-sv");
+      expect(fencedCommit.status).toBe(503);
+      expect(fencedCommit.headers.get("retry-after")).toBe("2");
+      expect(store.isFenced()).toBe(true);
+    } finally {
+      store.close();
+    }
+  });
+
+  it("mirrors shared-space creation, ACL updates, collector retirement, and host ingest to Standby D1 so Edge failover never resurrects ghost collectors (SM-055c)", async () => {
+    const { handleHttpRequest } = await import("../src/api.ts");
+    const { sha256Hex, signPayload } = await import("../src/auth/oidc.ts");
+    const { handleWorkerFetch } = await import("../src/worker.ts");
+
+    const primaryDb = createTestD1();
+    const standbyDb = createTestD1();
+    const sharedSecrets = {
+      SESSION_SECRET: "dual-cloud-mirror-session-secret-32chars!",
+      TENANT_VAULT_KEY: "dual-cloud-mirror-vault-secret-32chars!!",
+      INGEST_TOKEN: "dual-cloud-host-ingest-token",
+      PRIMARY_ORIGIN: "https://primary.example.test",
+      PRIMARY_HANDLE_AUTH: "true",
+    };
+    const primaryEnv = makeEnv(primaryDb, sharedSecrets);
+    const workerEnv = makeEnv(standbyDb, sharedSecrets);
+
+    const sid = "sid-mirror-admin";
+    const sidHash = await sha256Hex(sid);
+    const nowIso = new Date().toISOString();
+    const expSec = Math.floor(Date.now() / 1000) + 3600;
+    const expIso = new Date(expSec * 1000).toISOString();
+    for (const targetDb of [primaryDb, standbyDb]) {
+      await targetDb
+        .prepare(
+          `INSERT INTO sessions (session_hash, sub, email, name, role, notification_email, notification_email_verified, oidc_access_token, created_at, expires_at)
+           VALUES (?1, '1', 'pi@lab.example.org', 'Lab PI', 'admin', 'pi@lab.example.org', 1, null, ?2, ?3)`,
+        )
+        .bind(sidHash, nowIso, expIso)
+        .run();
+    }
+    const signedSid = await signPayload(
+      sharedSecrets.SESSION_SECRET,
+      JSON.stringify({
+        v: 1,
+        sid,
+        sub: "1",
+        email: "pi@lab.example.org",
+        name: "Lab PI",
+        role: "admin",
+        notificationEmail: "pi@lab.example.org",
+        notificationEmailVerified: true,
+        exp: expSec,
+        d1Persisted: true,
+      }),
+    );
+    const adminCookie = `opl_status_sid=${encodeURIComponent(signedSid)}`;
+
+    let primaryFenced = false;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const reqUrl = String(input);
+      if (reqUrl.startsWith("https://primary.example.test")) {
+        if (primaryFenced) {
+          return new Response(JSON.stringify({ error: "gcs_writer_fenced_recycling" }), {
+            status: 503,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        const rewritten = reqUrl.replace("https://primary.example.test", primaryEnv.APP_ORIGIN);
+        return handleHttpRequest(new Request(rewritten, init), primaryEnv);
+      }
+      throw new Error(`Unexpected external fetch in worker mirror test: ${reqUrl}`);
+    });
+
+    const callThroughEdge = async (pathName: string, init: RequestInit = {}) => {
+      const bgTasks: Promise<unknown>[] = [];
+      const ctx = {
+        waitUntil(p: Promise<unknown>) {
+          bgTasks.push(p);
+        },
+        passThroughOnException() {},
+      } as unknown as ExecutionContext;
+      const resp = await handleWorkerFetch(new Request(`${workerEnv.APP_ORIGIN}${pathName}`, init), workerEnv, ctx);
+      await Promise.all(bgTasks);
+      return resp;
+    };
+
+    const createResp = await callThroughEdge("/api/spaces", {
+      method: "POST",
+      headers: { Origin: workerEnv.APP_ORIGIN, Cookie: adminCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        slug: "lab-compute",
+        name: "课题组计算资源",
+        visibilityMode: "internal_members",
+        viewerDomains: ["lab.example.org"],
+        hideIpForViewers: true,
+      }),
+    });
+    expect(createResp.status).toBe(201);
+    expect(createResp.headers.get("X-OPL-Backend")).toBe("primary");
+
+    const updateResp = await callThroughEdge("/api/spaces/lab-compute", {
+      method: "PUT",
+      headers: { Origin: workerEnv.APP_ORIGIN, Cookie: adminCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ hideIpForViewers: false }),
+    });
+    expect(updateResp.status).toBe(200);
+
+    const tokResp = await callThroughEdge("/api/spaces/lab-compute/tokens", {
+      method: "POST",
+      headers: { Origin: workerEnv.APP_ORIGIN, Cookie: adminCookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ label: "cluster-probe" }),
+    });
+    const { token } = (await tokResp.json()) as { token: string };
+
+    for (const [host, ip] of [
+      ["gpu-old", "10.20.0.11"],
+      ["gpu-live", "10.20.0.12"],
+    ] as const) {
+      const ing = await callThroughEdge("/api/ingest/home-infra", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          collectorHost: host,
+          collectedAt: nowIso,
+          localNodes: [{ id: host, name: host, category: "pve", ip, ok: true, state: "operational", summary: "OK" }],
+          sites: [],
+          backups: [],
+          pveHosts: [{ id: host, nodeId: host, hostName: host, displayName: host, roleLabel: "GPU", ip, ok: true, state: "operational", load1: 1, load5: 1, load15: 1, memAvailMib: 1000, memTotalMib: 2000, diskUsedPct: 20 }],
+        }),
+      });
+      expect(ing.status).toBe(200);
+    }
+
+    const delCollector = await callThroughEdge("/api/spaces/lab-compute/collectors?host=gpu-old", {
+      method: "DELETE",
+      headers: { Origin: workerEnv.APP_ORIGIN, Cookie: adminCookie },
+    });
+    expect(delCollector.status).toBe(200);
+
+    const hostIngest = await callThroughEdge("/api/ingest/host", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${sharedSecrets.INGEST_TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        hostId: "opl-gateway-sv",
+        region: "sv",
+        host: { load1: 0.2, load5: 0.2, load15: 0.2, memTotalMib: 4096, memAvailableMib: 3000, memUsedMib: 1096, diskFreeGib: 50, diskUsedPct: 25 },
+      }),
+    });
+    expect(hostIngest.status).toBe(200);
+
+    primaryFenced = true;
+    const failoverSpaceResp = await callThroughEdge("/api/spaces/lab-compute", {
+      method: "GET",
+      headers: { Cookie: adminCookie },
+    });
+    expect(failoverSpaceResp.status).toBe(200);
+    expect(failoverSpaceResp.headers.get("X-OPL-Backend")).toBe("fallback");
+    const failoverData = (await failoverSpaceResp.json()) as {
+      spaceView: {
+        sharedSpace?: { hideIpForViewers: boolean };
+        snapshot?: { pveHosts?: Array<{ hostName: string }> };
+      };
+    };
+    expect(failoverData.spaceView.sharedSpace?.hideIpForViewers).toBe(false);
+    expect(failoverData.spaceView.snapshot?.pveHosts?.map((h) => h.hostName)).toEqual(["gpu-live"]);
+  });
 });

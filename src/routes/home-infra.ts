@@ -44,6 +44,9 @@ const VAULT_COLLECTORS_KEY = "home_infra:collectors";
 const VAULT_HISTORY_KEY = "home_infra:history";
 const VAULT_DEADMAN_KEY = "home_infra:deadman";
 const VAULT_TOPOLOGY_KEY = "home_infra:topology";
+export const VAULT_CLOUD_TARGETS_KEY = "home_infra:cloud_targets";
+export const VAULT_CLOUD_PROBE_KEY = "home_infra:cloud_probe";
+export const ZERO_AGENT_CLOUD_COLLECTOR_HOST = "opl-cloud-probe";
 
 const HOME_INFRA_SNAPSHOT_TTL_SEC = 30 * 86_400;
 const HOME_INFRA_HISTORY_TTL_SEC = 45 * 86_400;
@@ -59,8 +62,27 @@ export interface StoredCollectorEntry {
 
 export type StoredCollectorsMap = Record<string, StoredCollectorEntry>;
 
+export interface StoredCloudProbeState {
+  probedAt: string;
+  siteName: string;
+  nodes: HomeInfraLocalNode[];
+}
+
+function stripSyntheticCollectorSuffix(host: string): string {
+  let cur = host.trim();
+  while (/\s+\(\+\d+\)$/.test(cur)) {
+    cur = cur.replace(/\s+\(\+\d+\)$/, "").trim();
+  }
+  return cur;
+}
+
+function isReservedOrSyntheticCollectorHost(rawHostOrKey: string): boolean {
+  const lowered = rawHostOrKey.trim().toLowerCase();
+  return !lowered || lowered === ZERO_AGENT_CLOUD_COLLECTOR_HOST || /\s+\(\+\d+\)$/.test(lowered);
+}
+
 function normalizeCollectorKey(host: string): string {
-  return host.trim().toLowerCase().slice(0, 80);
+  return stripSyntheticCollectorSuffix(host).toLowerCase().slice(0, 80);
 }
 
 function slugifyCollectorId(host: string): string {
@@ -181,9 +203,17 @@ export function mergeCollectorSnapshots(
   nowMs: number,
   effectiveTopology?: PrivateTopologyOverride,
 ): HomeInfraStoredSnapshot | null {
-  const rawEntries = Object.values(collectorsMap).filter(
-    (e) => e && typeof e.collectorHost === "string" && e.payload && Array.isArray(e.payload.localNodes),
-  );
+  const rawEntries = Object.entries(collectorsMap)
+    .filter(
+      ([k, e]) =>
+        !isReservedOrSyntheticCollectorHost(k) &&
+        e &&
+        typeof e.collectorHost === "string" &&
+        !isReservedOrSyntheticCollectorHost(e.collectorHost) &&
+        e.payload &&
+        Array.isArray(e.payload.localNodes),
+    )
+    .map(([, e]) => e);
   if (rawEntries.length === 0) return null;
 
   const thresholdMs = Math.max(1, staleThresholdMinutes) * 60_000;
@@ -249,6 +279,7 @@ export function mergeCollectorSnapshots(
     { fresh: boolean; receivedMs: number; vol: HomeInfraStorageVolume }
   >();
   const localVolumes: HomeInfraStorageVolume[] = [];
+  const localVolumeIndexByHostMount = new Map<string, { fresh: boolean; receivedMs: number; index: number }>();
   const usedVolumeIds = new Set<string>();
   const userAggByAccount = new Map<
     string,
@@ -280,14 +311,29 @@ export function mergeCollectorSnapshots(
     const hostNodeIdMap = new Map<string, string>();
 
     for (const rawNode of entry.payload.localNodes) {
+      const nodeOk = isStale ? false : rawNode.ok;
+      const nodeState: HealthState = isStale ? "outage" : rawNode.state;
+      const nodeSummary = isStale
+        ? `心跳超时 (${Math.round(staleMin)}m 未上报) · ${rawNode.summary}`
+        : rawNode.summary;
+
       if (rawNode.id === "lan-gateway" || rawNode.category === "gateway") {
         const gwKey = `${rawNode.category}:${rawNode.ip}`;
         const prev = gatewayByIp.get(gwKey);
-        if (!prev || (!isStale && (!prev.fresh || receivedMs >= prev.receivedMs))) {
+        if (
+          !prev ||
+          (!isStale && (!prev.fresh || receivedMs >= prev.receivedMs)) ||
+          (isStale && !prev.fresh && receivedMs >= prev.receivedMs)
+        ) {
           gatewayByIp.set(gwKey, {
             fresh: !isStale,
             receivedMs,
-            node: { ...rawNode },
+            node: {
+              ...rawNode,
+              ok: nodeOk,
+              state: nodeState,
+              summary: nodeSummary,
+            },
           });
         }
         continue;
@@ -296,12 +342,11 @@ export function mergeCollectorSnapshots(
       if (rawNode.category === "service") {
         const svcKey = `service:${rawNode.id.trim().toLowerCase()}`;
         const prev = sharedServicesByKey.get(svcKey);
-        const nodeOk = isStale ? false : rawNode.ok;
-        const nodeState: HealthState = isStale ? "outage" : rawNode.state;
-        const nodeSummary = isStale
-          ? `心跳超时 (${Math.round(staleMin)}m 未上报) · ${rawNode.summary}`
-          : rawNode.summary;
-        if (!prev || (!isStale && (!prev.fresh || receivedMs >= prev.receivedMs)) || (isStale && prev.fresh === false && receivedMs >= prev.receivedMs)) {
+        if (
+          !prev ||
+          (!isStale && (!prev.fresh || receivedMs >= prev.receivedMs)) ||
+          (isStale && prev.fresh === false && receivedMs >= prev.receivedMs)
+        ) {
           sharedServicesByKey.set(svcKey, {
             fresh: !isStale,
             receivedMs,
@@ -320,21 +365,25 @@ export function mergeCollectorSnapshots(
       if (rawNode.id.startsWith("custom-")) {
         const cKey = `${rawNode.id}:${rawNode.ip}`;
         const prev = customByKey.get(cKey);
-        if (!prev || (!isStale && (!prev.fresh || receivedMs >= prev.receivedMs))) {
+        if (
+          !prev ||
+          (!isStale && (!prev.fresh || receivedMs >= prev.receivedMs)) ||
+          (isStale && !prev.fresh && receivedMs >= prev.receivedMs)
+        ) {
           customByKey.set(cKey, {
             fresh: !isStale,
             receivedMs,
-            node: { ...rawNode, collectorHost: entry.collectorHost },
+            node: {
+              ...rawNode,
+              collectorHost: entry.collectorHost,
+              ok: nodeOk,
+              state: nodeState,
+              summary: nodeSummary,
+            },
           });
         }
         continue;
       }
-
-      const nodeOk = isStale ? false : rawNode.ok;
-      const nodeState: HealthState = isStale ? "outage" : rawNode.state;
-      const nodeSummary = isStale
-        ? `心跳超时 (${Math.round(staleMin)}m 未上报) · ${rawNode.summary}`
-        : rawNode.summary;
 
       const concreteKey = isConcreteHostIp(rawNode.ip)
         ? `${rawNode.id.trim().toLowerCase()}@${rawNode.ip.trim().toLowerCase()}`
@@ -449,15 +498,43 @@ export function mergeCollectorSnapshots(
           });
         }
       } else {
+        const effHostName = (rawVol.hostName || entry.collectorHost).trim();
+        const mountKey = `${effHostName.toLowerCase()}::${String(rawVol.mount || rawVol.id || "").trim().toLowerCase()}`;
+        const existingVol = localVolumeIndexByHostMount.get(mountKey);
+        if (existingVol) {
+          const shouldReplaceVol =
+            (!isStale && (!existingVol.fresh || receivedMs >= existingVol.receivedMs)) ||
+            (isStale && !existingVol.fresh && receivedMs >= existingVol.receivedMs);
+          if (shouldReplaceVol) {
+            const prevId = localVolumes[existingVol.index]!.id;
+            localVolumes[existingVol.index] = {
+              ...rawVol,
+              id: prevId,
+              hostName: effHostName,
+            };
+            localVolumeIndexByHostMount.set(mountKey, {
+              fresh: !isStale,
+              receivedMs,
+              index: existingVol.index,
+            });
+          }
+          continue;
+        }
         let volId = rawVol.id || `vol-${hostSlug}`;
         if (usedVolumeIds.has(volId)) {
           volId = `${volId}-${hostSlug}`.slice(0, 56);
         }
         usedVolumeIds.add(volId);
+        const nextVolIdx = localVolumes.length;
         localVolumes.push({
           ...rawVol,
           id: volId,
-          hostName: rawVol.hostName || entry.collectorHost,
+          hostName: effHostName,
+        });
+        localVolumeIndexByHostMount.set(mountKey, {
+          fresh: !isStale,
+          receivedMs,
+          index: nextVolIdx,
         });
       }
     }
@@ -560,6 +637,12 @@ export function mergeCollectorSnapshots(
       mergedBackups.push({
         ...b,
         name: prefixedName,
+        ...(isStale
+          ? {
+              ok: false,
+              detail: `心跳超时 (${Math.round(staleMin)}m 未上报) · ${b.detail}`,
+            }
+          : {}),
       });
     }
 
@@ -802,6 +885,209 @@ export async function recordSpaceTestAlertEvent(
   return next;
 }
 
+function buildZeroAgentCloudProbeSnapshot(
+  probe: StoredCloudProbeState,
+  effectiveTopology?: PrivateTopologyOverride,
+): HomeInfraStoredSnapshot {
+  const probedNodes = probe.nodes;
+  const okCount = probedNodes.filter((n) => n.ok).length;
+  const rttSamples = probedNodes.filter((n) => typeof n.latencyMs === "number");
+  const avgRtt = rttSamples.reduce((s, n) => s + (n.latencyMs ?? 0), 0) / Math.max(1, rttSamples.length);
+  const gwNode: HomeInfraLocalNode = {
+    id: "cloud-edge-gw",
+    name: "云端定时探活网关",
+    category: "gateway",
+    ip: "Edge Cron (5m)",
+    ok: okCount > 0,
+    state: okCount === probedNodes.length ? "operational" : okCount > 0 ? "degraded" : "outage",
+    latencyMs: avgRtt > 0 ? Math.round(avgRtt) : undefined,
+    summary: `在线 ${okCount}/${probedNodes.length} 项私有服务`,
+    metrics: { 巡检周期: "每 5 分钟自动探活", 在线率: `${okCount}/${probedNodes.length}` },
+  };
+  const payload: HomeInfraPayload = {
+    collectorHost: ZERO_AGENT_CLOUD_COLLECTOR_HOST,
+    collectedAt: probe.probedAt,
+    wan: {
+      status: okCount > 0 ? "online" : "offline",
+      downloadMbps: null,
+      uploadMbps: null,
+      latencyMs: avgRtt > 0 ? Math.round(avgRtt * 10) / 10 : null,
+      clients: probedNodes.length,
+      source: "Cloud HTTPS Probe",
+    },
+    localNodes: [gwNode, ...probedNodes],
+    sites: [
+      {
+        id: "primary-home",
+        name: probe.siteName || "我的私有服务空间",
+        model: "Zero-Agent Cloud Probe",
+        connected: okCount > 0,
+        state: okCount === probedNodes.length ? "operational" : okCount > 0 ? "degraded" : "outage",
+        deviceTotal: probedNodes.length,
+        deviceOnline: okCount,
+        wanSummary: `零探针云端巡检 · ${okCount}/${probedNodes.length} 在线`,
+        coreDevices: [],
+        devices: [],
+      },
+    ],
+    backups: [],
+    ...(effectiveTopology ? { topologyConfig: effectiveTopology } : {}),
+  };
+  return {
+    ...payload,
+    receivedAt: probe.probedAt,
+    derivedState: deriveHomeInfraState(payload),
+  };
+}
+
+function overlayCloudProbeOntoSnapshot(
+  baseSnap: HomeInfraStoredSnapshot | null,
+  cloudProbe: StoredCloudProbeState | null,
+  effectiveTopology?: PrivateTopologyOverride,
+): HomeInfraStoredSnapshot | null {
+  if (!cloudProbe || !Array.isArray(cloudProbe.nodes) || cloudProbe.nodes.length === 0) {
+    if (baseSnap && baseSnap.collectorHost === ZERO_AGENT_CLOUD_COLLECTOR_HOST) {
+      return null;
+    }
+    return baseSnap
+      ? {
+          ...baseSnap,
+          localNodes: baseSnap.localNodes.filter((n) => !n.id.startsWith("cloud-")),
+        }
+      : null;
+  }
+  if (!baseSnap || baseSnap.collectorHost === ZERO_AGENT_CLOUD_COLLECTOR_HOST) {
+    return buildZeroAgentCloudProbeSnapshot(cloudProbe, effectiveTopology ?? baseSnap?.topologyConfig);
+  }
+  const nonCloudLocals = baseSnap.localNodes.filter((n) => !n.id.startsWith("cloud-"));
+  const mergedPayload: HomeInfraPayload = {
+    ...baseSnap,
+    localNodes: [...nonCloudLocals, ...cloudProbe.nodes],
+    ...(baseSnap.topologyConfig || !effectiveTopology ? {} : { topologyConfig: effectiveTopology }),
+  };
+  return {
+    ...mergedPayload,
+    receivedAt: baseSnap.receivedAt,
+    derivedState:
+      baseSnap.derivedState === "outage"
+        ? "outage"
+        : deriveHomeInfraState(mergedPayload),
+  };
+}
+
+export async function persistCloudTargetsProbeResult(
+  env: Env,
+  target: { tenantSub: string; tenantEmail: string; space: TenantSpaceRecord },
+  probeState: StoredCloudProbeState,
+  nowMs = Date.now(),
+): Promise<void> {
+  const nowIso = new Date(nowMs).toISOString();
+  const [collectorsRaw, historyRaw, savedTopology] = await Promise.all([
+    getTenantVaultEntry<StoredCollectorsMap>(env, target.tenantSub, VAULT_COLLECTORS_KEY, nowIso),
+    getTenantVaultEntry<HomeInfraHistoryDay[]>(env, target.tenantSub, VAULT_HISTORY_KEY, nowIso),
+    getTenantVaultEntry<PrivateTopologyOverride>(env, target.tenantSub, VAULT_TOPOLOGY_KEY, nowIso),
+  ]);
+
+  const realLanCollectors: StoredCollectorsMap = {};
+  let hadPollutedEntries = false;
+  if (collectorsRaw && typeof collectorsRaw === "object") {
+    for (const [k, v] of Object.entries(collectorsRaw)) {
+      if (isReservedOrSyntheticCollectorHost(k) || (v && isReservedOrSyntheticCollectorHost(v.collectorHost))) {
+        hadPollutedEntries = true;
+        continue;
+      }
+      if (v && typeof v.receivedAt === "string") {
+        realLanCollectors[k] = v;
+      }
+    }
+  }
+
+  const writes: Array<Promise<unknown>> = [
+    setTenantVaultEntry(env, target.tenantSub, VAULT_CLOUD_PROBE_KEY, probeState, HOME_INFRA_SNAPSHOT_TTL_SEC, nowMs),
+  ];
+  if (hadPollutedEntries) {
+    if (Object.keys(realLanCollectors).length > 0) {
+      writes.push(
+        setTenantVaultEntry(env, target.tenantSub, VAULT_COLLECTORS_KEY, realLanCollectors, HOME_INFRA_SNAPSHOT_TTL_SEC, nowMs),
+      );
+    } else {
+      writes.push(deleteTenantVaultEntry(env.DB, target.tenantSub, VAULT_COLLECTORS_KEY));
+    }
+  }
+
+  // Only synthesize VAULT_SNAPSHOT_KEY when zero real LAN collectors exist (Zero-Agent Cloud Probe mode);
+  // never overwrite LAN receivedAt or fork synthetic (+N) collector entries into VAULT_COLLECTORS_KEY.
+  if (Object.keys(realLanCollectors).length === 0) {
+    const zeroAgentSnap = buildZeroAgentCloudProbeSnapshot(probeState, savedTopology ?? undefined);
+    const bucket: "ok" | "degraded" | "offline" =
+      zeroAgentSnap.derivedState === "operational"
+        ? "ok"
+        : zeroAgentSnap.derivedState === "outage"
+          ? "offline"
+          : "degraded";
+    const nextHistory = updateHomeInfraHistory(
+      Array.isArray(historyRaw) ? historyRaw : [],
+      nowIso.slice(0, 10),
+      bucket,
+    );
+    writes.push(
+      setTenantVaultEntry(env, target.tenantSub, VAULT_SNAPSHOT_KEY, zeroAgentSnap, HOME_INFRA_SNAPSHOT_TTL_SEC, nowMs),
+      setTenantVaultEntry(env, target.tenantSub, VAULT_HISTORY_KEY, nextHistory, HOME_INFRA_HISTORY_TTL_SEC, nowMs),
+    );
+  }
+
+  await Promise.all(writes);
+  invalidateTenantVaultCache(env.DB, target.tenantSub);
+}
+
+export async function clearCloudTargetsProbeResult(
+  env: Env,
+  tenantSub: string,
+  nowMs = Date.now(),
+): Promise<void> {
+  const nowIso = new Date(nowMs).toISOString();
+  const [rawSnap, collectorsRaw, savedTopology, spaceRow] = await Promise.all([
+    getTenantVaultEntry<HomeInfraStoredSnapshot>(env, tenantSub, VAULT_SNAPSHOT_KEY, nowIso),
+    getTenantVaultEntry<StoredCollectorsMap>(env, tenantSub, VAULT_COLLECTORS_KEY, nowIso),
+    getTenantVaultEntry<PrivateTopologyOverride>(env, tenantSub, VAULT_TOPOLOGY_KEY, nowIso),
+    ensureTenantSpace(env, { tenantSub, tenantEmail: "" }, nowIso),
+  ]);
+  const realLanCollectors: StoredCollectorsMap = {};
+  if (collectorsRaw && typeof collectorsRaw === "object") {
+    for (const [k, v] of Object.entries(collectorsRaw)) {
+      if (!isReservedOrSyntheticCollectorHost(k) && v && !isReservedOrSyntheticCollectorHost(v.collectorHost)) {
+        realLanCollectors[k] = v;
+      }
+    }
+  }
+  const ops: Array<Promise<unknown>> = [
+    deleteTenantVaultEntry(env.DB, tenantSub, VAULT_CLOUD_PROBE_KEY),
+  ];
+  if (Object.keys(realLanCollectors).length > 0) {
+    const staleThreshold = spaceRow.staleThresholdMinutes || INSTANCE_CONFIG.homeInfra.staleThresholdMinutes;
+    const rebuilt = mergeCollectorSnapshots(realLanCollectors, staleThreshold, nowMs, savedTopology ?? undefined);
+    ops.push(
+      setTenantVaultEntry(env, tenantSub, VAULT_COLLECTORS_KEY, realLanCollectors, HOME_INFRA_SNAPSHOT_TTL_SEC, nowMs),
+      rebuilt
+        ? setTenantVaultEntry(env, tenantSub, VAULT_SNAPSHOT_KEY, rebuilt, HOME_INFRA_SNAPSHOT_TTL_SEC, nowMs)
+        : deleteTenantVaultEntry(env.DB, tenantSub, VAULT_SNAPSHOT_KEY),
+    );
+  } else {
+    ops.push(deleteTenantVaultEntry(env.DB, tenantSub, VAULT_COLLECTORS_KEY));
+    if (rawSnap?.collectorHost === ZERO_AGENT_CLOUD_COLLECTOR_HOST) {
+      ops.push(deleteTenantVaultEntry(env.DB, tenantSub, VAULT_SNAPSHOT_KEY));
+    } else if (rawSnap && rawSnap.localNodes.some((n) => n.id.startsWith("cloud-"))) {
+      const cleaned: HomeInfraStoredSnapshot = {
+        ...rawSnap,
+        localNodes: rawSnap.localNodes.filter((n) => !n.id.startsWith("cloud-")),
+      };
+      ops.push(setTenantVaultEntry(env, tenantSub, VAULT_SNAPSHOT_KEY, cleaned, HOME_INFRA_SNAPSHOT_TTL_SEC, nowMs));
+    }
+  }
+  await Promise.all(ops);
+  invalidateTenantVaultCache(env.DB, tenantSub);
+}
+
 export async function buildHomeInfraViewForVaultTarget(
   env: Env,
   nowMs: number,
@@ -819,7 +1105,7 @@ export async function buildHomeInfraViewForVaultTarget(
     nowIso,
   );
   const includeTokens = opts.includeTokens !== false;
-  const [rawSnap, collectorsRaw, historyRaw, deadmanRaw, savedTopology, tenantSpace, cloudTargets] =
+  const [rawSnap, collectorsRaw, historyRaw, deadmanRaw, savedTopology, tenantSpace, cloudTargets, cloudProbe] =
     await Promise.all([
       getTenantVaultEntry<HomeInfraStoredSnapshot>(env, targetInput.tenantSub, VAULT_SNAPSHOT_KEY, nowIso),
       getTenantVaultEntry<StoredCollectorsMap>(env, targetInput.tenantSub, VAULT_COLLECTORS_KEY, nowIso),
@@ -829,28 +1115,28 @@ export async function buildHomeInfraViewForVaultTarget(
       includeTokens
         ? buildTenantSpaceView(env, { sub: targetInput.tenantSub, email: targetInput.tenantEmail }, nowIso)
         : Promise.resolve(undefined),
-      includeTokens
-        ? getTenantVaultEntry<HomeInfraView["cloudTargets"]>(
-            env,
-            targetInput.tenantSub,
-            "home_infra:cloud_targets",
-            nowIso,
-          )
-        : Promise.resolve(null),
+      getTenantVaultEntry<HomeInfraView["cloudTargets"]>(
+        env,
+        targetInput.tenantSub,
+        VAULT_CLOUD_TARGETS_KEY,
+        nowIso,
+      ),
+      getTenantVaultEntry<StoredCloudProbeState>(env, targetInput.tenantSub, VAULT_CLOUD_PROBE_KEY, nowIso),
     ]);
 
   const staleThreshold = space.staleThresholdMinutes || INSTANCE_CONFIG.homeInfra.staleThresholdMinutes;
+  const effectiveTopology = savedTopology ?? rawSnap?.topologyConfig;
   const liveMerged =
-    collectorsRaw && Object.keys(collectorsRaw).length >= 2
+    collectorsRaw && Object.keys(collectorsRaw).length >= 1
       ? mergeCollectorSnapshots(
           collectorsRaw,
           staleThreshold,
           nowMs,
-          savedTopology ?? rawSnap?.topologyConfig,
+          effectiveTopology,
         )
       : null;
 
-  const snapshot: HomeInfraStoredSnapshot | null = liveMerged
+  const baseSnapshot: HomeInfraStoredSnapshot | null = liveMerged
     ? liveMerged
     : rawSnap
       ? {
@@ -858,6 +1144,12 @@ export async function buildHomeInfraViewForVaultTarget(
           ...(rawSnap.topologyConfig || !savedTopology ? {} : { topologyConfig: savedTopology }),
         }
       : null;
+
+  const activeCloudProbe =
+    cloudTargets && Array.isArray(cloudTargets.targets) && cloudTargets.targets.length > 0
+      ? cloudProbe
+      : null;
+  const snapshot = overlayCloudProbeOntoSnapshot(baseSnapshot, activeCloudProbe, effectiveTopology);
 
   const deadman = deadmanRaw ?? defaultHomeInfraDeadman();
   const history = Array.isArray(historyRaw) ? historyRaw : [];
@@ -871,7 +1163,7 @@ export async function buildHomeInfraViewForVaultTarget(
   const isStale = staleMinutes !== null && staleMinutes >= staleThreshold;
   const overallState: HealthState = !snapshot
     ? "unknown"
-    : isStale || deadman.status === "stale"
+    : isStale || (deadman.status === "stale" && snapshot.collectorHost !== ZERO_AGENT_CLOUD_COLLECTOR_HOST)
       ? "outage"
       : snapshot.derivedState;
 
@@ -886,7 +1178,7 @@ export async function buildHomeInfraViewForVaultTarget(
     history,
     deadman,
     ...(tenantSpace ? { tenantSpace } : {}),
-    cloudTargets: cloudTargets ?? null,
+    cloudTargets: includeTokens ? (cloudTargets ?? null) : null,
   };
 }
 
@@ -928,7 +1220,7 @@ export async function persistTenantHomeInfraSnapshot(
       ? body.topologyConfig
       : savedTopology ?? undefined;
 
-  const cleanHost = body.collectorHost.trim().slice(0, 80);
+  const cleanHost = stripSyntheticCollectorSuffix(body.collectorHost).slice(0, 80) || "collector";
   const hostKey = normalizeCollectorKey(cleanHost);
   const incomingHostSigs = extractPveHostIdentitySet(body);
   const nextCollectors: StoredCollectorsMap = {};
@@ -936,6 +1228,9 @@ export async function persistTenantHomeInfraSnapshot(
   if (collectorsRaw && typeof collectorsRaw === "object" && !opts.replaceCollectors) {
     for (const [k, v] of Object.entries(collectorsRaw)) {
       if (!v || typeof v.receivedAt !== "string") continue;
+      if (isReservedOrSyntheticCollectorHost(k) || isReservedOrSyntheticCollectorHost(v.collectorHost)) {
+        continue;
+      }
       const age = nowMs - Date.parse(v.receivedAt);
       if (!Number.isFinite(age) || age > COLLECTOR_RETENTION_MS) continue;
       if (k !== hostKey && incomingHostSigs.size > 0) {
@@ -1194,28 +1489,35 @@ async function evaluateSingleTenantHomeInfraDeadman(
     getTenantVaultEntry<PrivateTopologyOverride>(env, space.tenantSub, VAULT_TOPOLOGY_KEY, nowIso),
   ]);
   if (!snapshotRaw?.receivedAt) return;
+  if (snapshotRaw.collectorHost === ZERO_AGENT_CLOUD_COLLECTOR_HOST && (!collectorsRaw || Object.keys(collectorsRaw).length === 0)) {
+    return;
+  }
 
   const staleThreshold = space.staleThresholdMinutes || INSTANCE_CONFIG.homeInfra.staleThresholdMinutes;
-  if (collectorsRaw && Object.keys(collectorsRaw).length >= 2) {
+  let effectiveSnap = snapshotRaw;
+  if (collectorsRaw && Object.keys(collectorsRaw).length >= 1) {
     const refreshed = mergeCollectorSnapshots(
       collectorsRaw,
       staleThreshold,
       nowMs,
       savedTopology ?? snapshotRaw.topologyConfig,
     );
-    if (refreshed && refreshed.derivedState !== snapshotRaw.derivedState) {
-      await setTenantVaultEntry(
-        env,
-        space.tenantSub,
-        VAULT_SNAPSHOT_KEY,
-        refreshed,
-        HOME_INFRA_SNAPSHOT_TTL_SEC,
-        nowMs,
-      );
+    if (refreshed) {
+      effectiveSnap = refreshed;
+      if (refreshed.derivedState !== snapshotRaw.derivedState || refreshed.collectorHost !== snapshotRaw.collectorHost) {
+        await setTenantVaultEntry(
+          env,
+          space.tenantSub,
+          VAULT_SNAPSHOT_KEY,
+          refreshed,
+          HOME_INFRA_SNAPSHOT_TTL_SEC,
+          nowMs,
+        );
+      }
     }
   }
 
-  const staleMs = nowMs - Date.parse(snapshotRaw.receivedAt);
+  const staleMs = nowMs - Date.parse(effectiveSnap.receivedAt);
   if (!Number.isFinite(staleMs) || staleMs < staleThreshold * 60_000) return;
 
   const [historyRaw, deadmanRaw] = await Promise.all([

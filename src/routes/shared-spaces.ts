@@ -33,6 +33,7 @@ import type {
 } from "../types.ts";
 import {
   buildHomeInfraViewForVaultTarget,
+  clearCloudTargetsProbeResult,
   clearTenantHomeInfraSnapshot,
   dispatchSpaceHomeInfraAlert,
   persistTenantHomeInfraSnapshot,
@@ -1090,6 +1091,8 @@ export async function handleSharedSpacesApi(
     await setTenantVaultEntry(env, vaultSub, VAULT_CLOUD_TARGETS_KEY, cfg, CLOUD_TARGETS_TTL_SEC, nowMs);
     if (normalizedTargets.length > 0) {
       await runCloudTargetsProbeForSpace(env, tenantRecord, cfg, nowMs, { skipAlertDispatch: true });
+    } else {
+      await clearCloudTargetsProbeResult(env, vaultSub, nowMs);
     }
     const spaceView = await buildSharedSpaceFullView(env, resolved.space, resolved, nowMs);
     const sharedSpaces = await listAccessibleSharedSpaceSummaries(env, auth.session, nowMs);
