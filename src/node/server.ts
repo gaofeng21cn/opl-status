@@ -8,7 +8,7 @@ import { handleHttpRequest, handleScheduledRun } from "../api.ts";
 import { timingSafeEqualStrings } from "../auth/oidc.ts";
 import { CAPABILITIES_CONFIG, INSTANCE_CONFIG } from "../catalog.ts";
 import type { Env } from "../types.ts";
-import { GcsSqliteStore } from "./gcs-store.ts";
+import { GcsGenerationConflictError, GcsSqliteStore } from "./gcs-store.ts";
 
 const DEFAULT_CONFIGURED_HOST = (() => {
   try {
@@ -213,6 +213,59 @@ export function createNodeRequestHandler(
       const method = (req.method || "GET").toUpperCase();
       const headers = nodeHeadersToWeb(req.headers);
 
+      // SM-R1 / SM-R3: Once fenced by a newer GCS generation writer, never report healthy or
+      // acknowledge mutating/cron requests into doomed local SQLite; return 503 so Cloudflare
+      // Worker fails over cleanly while this container drains and recycles.
+      if (store.isFenced()) {
+        if ((method === "GET" || method === "HEAD") && reqUrl.pathname === "/api/health") {
+          await sendWebResponse(
+            req,
+            res,
+            new Response(
+              JSON.stringify({
+                ok: false,
+                service: "opl-status",
+                runtime: env.RUNTIME_KIND || "gcp-cloud-run",
+                fenced: true,
+                error: "gcs_writer_fenced",
+                time: new Date().toISOString(),
+              }),
+              {
+                status: 503,
+                headers: {
+                  "Content-Type": "application/json; charset=utf-8",
+                  "Cache-Control": "private, no-store",
+                  "Retry-After": "2",
+                },
+              },
+            ),
+          );
+          return;
+        }
+        if (method !== "GET" && method !== "HEAD") {
+          await sendWebResponse(
+            req,
+            res,
+            new Response(
+              JSON.stringify({
+                ok: false,
+                fenced: true,
+                error: "gcs_writer_fenced_recycling",
+              }),
+              {
+                status: 503,
+                headers: {
+                  "Content-Type": "application/json; charset=utf-8",
+                  "Cache-Control": "private, no-store",
+                  "Retry-After": "2",
+                },
+              },
+            ),
+          );
+          return;
+        }
+      }
+
       const { ctx, flushTasks } = makeExecutionContext();
 
       if (method === "POST" && reqUrl.pathname === "/internal/cron") {
@@ -300,18 +353,22 @@ export function createNodeRequestHandler(
       }
       await sendWebResponse(req, res, webResp);
     } catch (err) {
+      const isFenceErr = err instanceof GcsGenerationConflictError || store.isFenced();
       console.error(
         JSON.stringify({
-          message: "node_server_unhandled_error",
+          message: isFenceErr ? "node_server_fenced_conflict" : "node_server_unhandled_error",
           path: req.url ?? "/",
           error: err instanceof Error ? err.message : String(err),
         }),
       );
       if (!res.headersSent) {
-        res.statusCode = 500;
+        res.statusCode = isFenceErr ? 503 : 500;
         res.setHeader("Content-Type", "application/json; charset=utf-8");
         res.setHeader("Cache-Control", "private, no-store");
-        res.end(JSON.stringify({ error: "internal_error" }));
+        if (isFenceErr) {
+          res.setHeader("Retry-After", "2");
+        }
+        res.end(JSON.stringify({ error: isFenceErr ? "gcs_writer_fenced_recycling" : "internal_error" }));
       } else {
         res.end();
       }
@@ -333,11 +390,39 @@ function resolveMigrationsDir(): string {
 }
 
 export async function startNodeServer(): Promise<void> {
+  let server: http.Server | null = null;
+  let shuttingDown = false;
+
+  const recycleOnFence = async (err: GcsGenerationConflictError) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.error(
+      JSON.stringify({
+        message: "opl_status_node_fenced_recycling",
+        expectedGeneration: err.expectedGeneration,
+        error: err.message,
+      }),
+    );
+    const forceExitTimer = setTimeout(() => {
+      store.close();
+      process.exit(1);
+    }, 3000);
+    forceExitTimer.unref();
+    if (server) {
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+    }
+    store.close();
+    process.exit(1);
+  };
+
   const store = new GcsSqliteStore({
     bucket: process.env.STATE_GCS_BUCKET,
     objectName: process.env.STATE_GCS_OBJECT || "state/opl-status.db",
     localPath: process.env.STATE_LOCAL_PATH || "/tmp/opl-status.db",
     migrationsDir: resolveMigrationsDir(),
+    onFenced: (err) => {
+      void recycleOnFence(err);
+    },
   });
 
   const bootState = await store.restoreOnBoot();
@@ -346,18 +431,19 @@ export async function startNodeServer(): Promise<void> {
   const handler = createNodeRequestHandler(env, store);
   const port = Number(process.env.PORT || "8080") || 8080;
 
-  const server = http.createServer((req, res) => {
+  server = http.createServer((req, res) => {
     void handler(req, res);
   });
 
   await new Promise<void>((resolve) => {
-    server.listen(port, "0.0.0.0", () => {
+    server!.listen(port, "0.0.0.0", () => {
       console.log(
         JSON.stringify({
           message: "opl_status_node_started",
           port,
           bootState,
           bucket: store.bucket || null,
+          generation: store.getRemoteGeneration(),
           runtime: env.RUNTIME_KIND,
         }),
       );
@@ -365,21 +451,29 @@ export async function startNodeServer(): Promise<void> {
     });
   });
 
-  let shuttingDown = false;
   const shutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(JSON.stringify({ message: "opl_status_node_shutting_down", signal }));
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    try {
-      await store.flushNow(`shutdown_${signal}`);
-    } catch (err) {
-      console.error(
-        JSON.stringify({
-          message: "gcs_shutdown_flush_failed",
-          error: err instanceof Error ? err.message : String(err),
-        }),
-      );
+    const forceShutdownTimer = setTimeout(() => {
+      store.close();
+      process.exit(0);
+    }, 8000);
+    forceShutdownTimer.unref();
+    if (server) {
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+    }
+    if (!store.isFenced()) {
+      try {
+        await store.flushNow(`shutdown_${signal}`);
+      } catch (err) {
+        console.error(
+          JSON.stringify({
+            message: "gcs_shutdown_flush_failed",
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      }
     }
     store.close();
     process.exit(0);

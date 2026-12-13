@@ -74,6 +74,65 @@ function slugifyCollectorId(host: string): string {
   );
 }
 
+function isConcreteHostIp(ip: string | undefined): boolean {
+  if (!ip) return false;
+  const s = ip.trim().toLowerCase();
+  if (!s || s === "--" || s === "unknown" || s === "localhost" || s === "::1" || s === "已隐藏") {
+    return false;
+  }
+  if (s.startsWith("127.")) return false;
+  return /^(?:\d{1,3}\.){3}\d{1,3}$/.test(s) || (s.includes(":") && !s.startsWith("fe80:"));
+}
+
+function extractPveHostIdentitySet(payload: HomeInfraPayload | undefined): Set<string> {
+  const sigs = new Set<string>();
+  if (!payload) return sigs;
+  for (const h of payload.pveHosts ?? []) {
+    if (h?.id && isConcreteHostIp(h.ip)) {
+      sigs.add(`${h.id.trim().toLowerCase()}@${h.ip.trim().toLowerCase()}`);
+    }
+  }
+  return sigs;
+}
+
+function filterSupersededHaCollectors(
+  entries: StoredCollectorEntry[],
+  thresholdMs: number,
+  nowMs: number,
+): StoredCollectorEntry[] {
+  if (entries.length <= 1) return entries;
+  const meta = entries.map((entry) => {
+    const receivedMs = Date.parse(entry.receivedAt);
+    const safeReceivedMs = Number.isFinite(receivedMs) ? receivedMs : 0;
+    const isStale = Math.max(0, nowMs - safeReceivedMs) >= thresholdMs;
+    const hostSigs = extractPveHostIdentitySet(entry.payload);
+    return { entry, receivedMs: safeReceivedMs, isStale, hostSigs };
+  });
+
+  return meta
+    .filter((cand, idx) => {
+      if (cand.hostSigs.size === 0) return true;
+      for (let j = 0; j < meta.length; j += 1) {
+        if (j === idx) continue;
+        const other = meta[j]!;
+        if (other.hostSigs.size < cand.hostSigs.size) continue;
+        const coversAll = [...cand.hostSigs].every((sig) => other.hostSigs.has(sig));
+        if (!coversAll) continue;
+        const otherPreferred =
+          (!other.isStale && cand.isStale) ||
+          (other.isStale === cand.isStale &&
+            (other.receivedMs > cand.receivedMs ||
+              (other.receivedMs === cand.receivedMs &&
+                other.entry.collectorHost.localeCompare(cand.entry.collectorHost, "en", { numeric: true }) > 0)));
+        if (otherPreferred) {
+          return false;
+        }
+      }
+      return true;
+    })
+    .map((m) => m.entry);
+}
+
 function defaultHomeInfraDeadman(): HomeInfraDeadmanState {
   return {
     status: "idle",
@@ -122,25 +181,41 @@ export function mergeCollectorSnapshots(
   nowMs: number,
   effectiveTopology?: PrivateTopologyOverride,
 ): HomeInfraStoredSnapshot | null {
-  const entries = Object.values(collectorsMap).filter(
+  const rawEntries = Object.values(collectorsMap).filter(
     (e) => e && typeof e.collectorHost === "string" && e.payload && Array.isArray(e.payload.localNodes),
   );
-  if (entries.length === 0) return null;
+  if (rawEntries.length === 0) return null;
+
+  const thresholdMs = Math.max(1, staleThresholdMinutes) * 60_000;
+  const entries = filterSupersededHaCollectors(rawEntries, thresholdMs, nowMs);
 
   if (entries.length === 1) {
     const only = entries[0]!;
     const ageMs = Math.max(0, nowMs - Date.parse(only.receivedAt));
     const staleMin = Number.isFinite(ageMs) ? Math.round((ageMs / 60_000) * 10) / 10 : 0;
+    const isStale = ageMs >= thresholdMs;
+    const localNodes = only.payload.localNodes.map((n) =>
+      isStale
+        ? {
+            ...n,
+            ok: false,
+            state: "outage" as HealthState,
+            summary: `心跳超时 (${Math.round(staleMin)}m 未上报) · ${n.summary}`,
+          }
+        : n,
+    );
     const pveHosts = Array.isArray(only.payload.pveHosts)
       ? only.payload.pveHosts.map((h) => ({
           ...h,
           collectorHost: h.collectorHost || only.collectorHost,
           lastSeenAt: only.receivedAt,
           staleMinutes: staleMin,
+          ...(isStale ? { ok: false, state: "outage" as HealthState } : {}),
         }))
       : undefined;
     const single: HomeInfraPayload = {
       ...only.payload,
+      localNodes,
       collectorHost: only.collectorHost.trim().slice(0, 80),
       ...(pveHosts ? { pveHosts } : {}),
       ...(effectiveTopology ? { topologyConfig: effectiveTopology } : {}),
@@ -148,7 +223,7 @@ export function mergeCollectorSnapshots(
     return {
       ...single,
       receivedAt: only.receivedAt,
-      derivedState: deriveHomeInfraState(single),
+      derivedState: isStale ? "outage" : deriveHomeInfraState(single),
     };
   }
 
@@ -160,12 +235,14 @@ export function mergeCollectorSnapshots(
     (a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt),
   )[0]!;
 
-  const thresholdMs = Math.max(1, staleThresholdMinutes) * 60_000;
   const gatewayByIp = new Map<string, { fresh: boolean; receivedMs: number; node: HomeInfraLocalNode }>();
+  const sharedServicesByKey = new Map<string, { fresh: boolean; receivedMs: number; node: HomeInfraLocalNode }>();
   const customByKey = new Map<string, { fresh: boolean; receivedMs: number; node: HomeInfraLocalNode }>();
   const hostNodes: HomeInfraLocalNode[] = [];
+  const concreteNodeIndexByKey = new Map<string, { fresh: boolean; receivedMs: number; index: number }>();
   const usedNodeIds = new Set<string>();
   const mergedPveHosts: HomeInfraPveHostVitals[] = [];
+  const concretePveIndexByKey = new Map<string, { fresh: boolean; receivedMs: number; index: number }>();
   const mergedBackups: HomeInfraBackupSummary[] = [];
   const sharedVolumesByKey = new Map<
     string,
@@ -216,6 +293,30 @@ export function mergeCollectorSnapshots(
         continue;
       }
 
+      if (rawNode.category === "service") {
+        const svcKey = `service:${rawNode.id.trim().toLowerCase()}`;
+        const prev = sharedServicesByKey.get(svcKey);
+        const nodeOk = isStale ? false : rawNode.ok;
+        const nodeState: HealthState = isStale ? "outage" : rawNode.state;
+        const nodeSummary = isStale
+          ? `心跳超时 (${Math.round(staleMin)}m 未上报) · ${rawNode.summary}`
+          : rawNode.summary;
+        if (!prev || (!isStale && (!prev.fresh || receivedMs >= prev.receivedMs)) || (isStale && prev.fresh === false && receivedMs >= prev.receivedMs)) {
+          sharedServicesByKey.set(svcKey, {
+            fresh: !isStale,
+            receivedMs,
+            node: {
+              ...rawNode,
+              collectorHost: entry.collectorHost,
+              ok: nodeOk,
+              state: nodeState,
+              summary: nodeSummary,
+            },
+          });
+        }
+        continue;
+      }
+
       if (rawNode.id.startsWith("custom-")) {
         const cKey = `${rawNode.id}:${rawNode.ip}`;
         const prev = customByKey.get(cKey);
@@ -229,6 +330,36 @@ export function mergeCollectorSnapshots(
         continue;
       }
 
+      const nodeOk = isStale ? false : rawNode.ok;
+      const nodeState: HealthState = isStale ? "outage" : rawNode.state;
+      const nodeSummary = isStale
+        ? `心跳超时 (${Math.round(staleMin)}m 未上报) · ${rawNode.summary}`
+        : rawNode.summary;
+
+      const concreteKey = isConcreteHostIp(rawNode.ip)
+        ? `${rawNode.id.trim().toLowerCase()}@${rawNode.ip.trim().toLowerCase()}`
+        : "";
+      if (concreteKey && concreteNodeIndexByKey.has(concreteKey)) {
+        const prev = concreteNodeIndexByKey.get(concreteKey)!;
+        const existingNode = hostNodes[prev.index]!;
+        hostNodeIdMap.set(rawNode.id, existingNode.id);
+        const shouldReplace =
+          (!isStale && (!prev.fresh || receivedMs >= prev.receivedMs)) ||
+          (isStale && !prev.fresh && receivedMs >= prev.receivedMs);
+        if (shouldReplace) {
+          hostNodes[prev.index] = {
+            ...rawNode,
+            id: existingNode.id,
+            collectorHost: entry.collectorHost,
+            ok: nodeOk,
+            state: nodeState,
+            summary: nodeSummary,
+          };
+          concreteNodeIndexByKey.set(concreteKey, { fresh: !isStale, receivedMs, index: prev.index });
+        }
+        continue;
+      }
+
       let uniqueId = rawNode.id;
       if (usedNodeIds.has(uniqueId)) {
         uniqueId = `${rawNode.id}-${hostSlug}`.slice(0, 48);
@@ -236,11 +367,7 @@ export function mergeCollectorSnapshots(
       usedNodeIds.add(uniqueId);
       hostNodeIdMap.set(rawNode.id, uniqueId);
 
-      const nodeOk = isStale ? false : rawNode.ok;
-      const nodeState: HealthState = isStale ? "outage" : rawNode.state;
-      const nodeSummary = isStale
-        ? `心跳超时 (${Math.round(staleMin)}m 未上报) · ${rawNode.summary}`
-        : rawNode.summary;
+      const nextIndex = hostNodes.length;
       hostNodes.push({
         ...rawNode,
         id: uniqueId,
@@ -249,14 +376,44 @@ export function mergeCollectorSnapshots(
         state: nodeState,
         summary: nodeSummary,
       });
+      if (concreteKey) {
+        concreteNodeIndexByKey.set(concreteKey, { fresh: !isStale, receivedMs, index: nextIndex });
+      }
     }
 
     for (const rawHost of entry.payload.pveHosts ?? []) {
       const mappedNodeId = hostNodeIdMap.get(rawHost.nodeId) ?? rawHost.nodeId;
+      const concreteHostKey = isConcreteHostIp(rawHost.ip)
+        ? `${rawHost.id.trim().toLowerCase()}@${rawHost.ip.trim().toLowerCase()}`
+        : "";
+      if (concreteHostKey && concretePveIndexByKey.has(concreteHostKey)) {
+        const prev = concretePveIndexByKey.get(concreteHostKey)!;
+        const existingHost = mergedPveHosts[prev.index]!;
+        const shouldReplace =
+          (!isStale && (!prev.fresh || receivedMs >= prev.receivedMs)) ||
+          (isStale && !prev.fresh && receivedMs >= prev.receivedMs);
+        if (shouldReplace) {
+          mergedPveHosts[prev.index] = {
+            ...rawHost,
+            id: existingHost.id,
+            nodeId: mappedNodeId,
+            collectorHost: entry.collectorHost,
+            lastSeenAt: entry.receivedAt,
+            staleMinutes: staleMin,
+            isCollector: entry.collectorHost === latestEntry.collectorHost,
+            ok: isStale ? false : rawHost.ok,
+            state: isStale ? "outage" : rawHost.state,
+          };
+          concretePveIndexByKey.set(concreteHostKey, { fresh: !isStale, receivedMs, index: prev.index });
+        }
+        continue;
+      }
+
       let uniqueHostId = rawHost.id;
       if (mergedPveHosts.some((x) => x.id === uniqueHostId)) {
         uniqueHostId = `${rawHost.id}-${hostSlug}`.slice(0, 48);
       }
+      const nextHostIdx = mergedPveHosts.length;
       mergedPveHosts.push({
         ...rawHost,
         id: uniqueHostId,
@@ -268,6 +425,9 @@ export function mergeCollectorSnapshots(
         ok: isStale ? false : rawHost.ok,
         state: isStale ? "outage" : rawHost.state,
       });
+      if (concreteHostKey) {
+        concretePveIndexByKey.set(concreteHostKey, { fresh: !isStale, receivedMs, index: nextHostIdx });
+      }
     }
 
     const entryVolumes =
@@ -340,7 +500,13 @@ export function mergeCollectorSnapshots(
         const hasLiveCompute =
           uAiCards > 0 || uAiVram > 0 || uCpuCores >= 0.05 || uMemGib >= 0.2 || uProcs > 0;
         if (hasLiveCompute) {
-          agg.activeHosts.add(entry.collectorHost);
+          if (Array.isArray(rawUser.activeHosts) && rawUser.activeHosts.length > 0) {
+            for (const ah of rawUser.activeHosts) {
+              if (ah) agg.activeHosts.add(ah);
+            }
+          } else {
+            agg.activeHosts.add(entry.collectorHost);
+          }
         }
         const cmdScore = uAiVram * 100 + uCpuCores;
         if (rawUser.topCommand && cmdScore > agg.bestCmdScore) {
@@ -471,6 +637,7 @@ export function mergeCollectorSnapshots(
 
   const mergedLocalNodes: HomeInfraLocalNode[] = [
     ...[...gatewayByIp.values()].map((g) => g.node),
+    ...[...sharedServicesByKey.values()].map((s) => s.node),
     ...hostNodes,
     ...[...customByKey.values()].map((c) => c.node),
   ];
@@ -763,15 +930,25 @@ export async function persistTenantHomeInfraSnapshot(
 
   const cleanHost = body.collectorHost.trim().slice(0, 80);
   const hostKey = normalizeCollectorKey(cleanHost);
+  const incomingHostSigs = extractPveHostIdentitySet(body);
   const nextCollectors: StoredCollectorsMap = {};
 
   if (collectorsRaw && typeof collectorsRaw === "object" && !opts.replaceCollectors) {
     for (const [k, v] of Object.entries(collectorsRaw)) {
       if (!v || typeof v.receivedAt !== "string") continue;
       const age = nowMs - Date.parse(v.receivedAt);
-      if (Number.isFinite(age) && age <= COLLECTOR_RETENTION_MS) {
-        nextCollectors[k] = v;
+      if (!Number.isFinite(age) || age > COLLECTOR_RETENTION_MS) continue;
+      if (k !== hostKey && incomingHostSigs.size > 0) {
+        const prevHostSigs = extractPveHostIdentitySet(v.payload);
+        if (
+          prevHostSigs.size > 0 &&
+          [...prevHostSigs].every((sig) => incomingHostSigs.has(sig))
+        ) {
+          // Superseded HA peer or renamed centralized collector reporting the exact same cluster hosts
+          continue;
+        }
       }
+      nextCollectors[k] = v;
     }
   }
   nextCollectors[hostKey] = {

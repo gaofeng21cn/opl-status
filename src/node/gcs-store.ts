@@ -25,6 +25,7 @@ export interface GcsSqliteStoreOptions {
   tokenProvider?: () => Promise<string>;
   debounceMs?: number;
   maxWaitMs?: number;
+  onFenced?: (err: GcsGenerationConflictError) => void;
 }
 
 export async function fetchMetadataAccessToken(fetchFn: typeof fetch = fetch): Promise<string> {
@@ -55,6 +56,7 @@ export class GcsSqliteStore {
   private readonly tokenProvider: () => Promise<string>;
   private readonly debounceMs: number;
   private readonly maxWaitMs: number;
+  private readonly onFenced?: (err: GcsGenerationConflictError) => void;
 
   private db: SqliteD1Database | null = null;
   private dirty = false;
@@ -64,6 +66,7 @@ export class GcsSqliteStore {
   private lastBackupDayUtc: string | null = null;
   private remoteGeneration: string | null = null;
   private fencedByRemoteWriter = false;
+  private fenceNotified = false;
   private retryAttempts = 0;
 
   constructor(opts: GcsSqliteStoreOptions) {
@@ -75,6 +78,7 @@ export class GcsSqliteStore {
     this.tokenProvider = opts.tokenProvider ?? (() => fetchMetadataAccessToken(this.fetchFn));
     this.debounceMs = opts.debounceMs ?? 2000;
     this.maxWaitMs = opts.maxWaitMs ?? 10_000;
+    this.onFenced = opts.onFenced;
   }
 
   isDirty(): boolean {
@@ -111,6 +115,7 @@ export class GcsSqliteStore {
     if (resp.status === 404) {
       this.remoteGeneration = "0";
       this.fencedByRemoteWriter = false;
+      this.fenceNotified = false;
       return "fresh";
     }
     if (!resp.ok) {
@@ -133,6 +138,7 @@ export class GcsSqliteStore {
     fs.renameSync(tmpDownload, this.localPath);
     this.remoteGeneration = headerGen;
     this.fencedByRemoteWriter = false;
+    this.fenceNotified = false;
     return "restored";
   }
 
@@ -222,6 +228,31 @@ export class GcsSqliteStore {
     }
   }
 
+  private markFenced(err: GcsGenerationConflictError): void {
+    this.fencedByRemoteWriter = true;
+    if (this.debounceTimer !== null) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+    if (this.fenceNotified) return;
+    this.fenceNotified = true;
+    console.error(
+      JSON.stringify({
+        message: "gcs_state_flush_fenced_conflict",
+        bucket: this.bucket,
+        object: this.objectName,
+        expectedGeneration: err.expectedGeneration,
+      }),
+    );
+    if (this.onFenced) {
+      try {
+        this.onFenced(err);
+      } catch {
+        // Listener errors must never mask the fencing conflict
+      }
+    }
+  }
+
   private async performFlush(reason: string): Promise<boolean> {
     const db = this.getDb();
     const snapPath = `${this.localPath}.snap-${process.pid}-${Date.now()}`;
@@ -256,15 +287,7 @@ export class GcsSqliteStore {
       this.dirty = true;
       if (!this.firstDirtyAtMs) this.firstDirtyAtMs = Date.now();
       if (err instanceof GcsGenerationConflictError) {
-        this.fencedByRemoteWriter = true;
-        console.error(
-          JSON.stringify({
-            message: "gcs_state_flush_fenced_conflict",
-            bucket: this.bucket,
-            object: this.objectName,
-            expectedGeneration: err.expectedGeneration,
-          }),
-        );
+        this.markFenced(err);
       } else {
         this.retryAttempts += 1;
         this.scheduleRetryBackoff();

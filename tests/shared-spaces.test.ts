@@ -790,4 +790,126 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
     const clearedJson = (await demoClear.json()) as { spaceView: HomeInfraView };
     expect(clearedJson.spaceView.snapshot).toBeNull();
   });
+
+  it("deduplicates HA VIP collector failovers (ops-mgt-01 -> ops-mgt-02 -> ops-mgt-ha) without duplicating the 4 control-plane service cards or cluster hosts", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      TENANT_VAULT_KEY: "ha-failover-vault-master-secret-32chars!",
+    });
+
+    const adminCookie = await issueSignedSession(env, {
+      sub: "108",
+      email: "pi@lab.example.org",
+      name: "Lab PI",
+      role: "admin",
+    });
+
+    await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/spaces`, {
+        method: "POST",
+        headers: {
+          Origin: env.APP_ORIGIN,
+          Cookie: adminCookie,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ slug: "lab-compute", name: "课题组计算资源", hideIpForViewers: false }),
+      }),
+      env,
+    );
+
+    const { token } = (await (
+      await handleHttpRequest(
+        new Request(`${env.APP_ORIGIN}/api/spaces/lab-compute/tokens`, {
+          method: "POST",
+          headers: { Origin: env.APP_ORIGIN, Cookie: adminCookie, "Content-Type": "application/json" },
+          body: JSON.stringify({ label: "ops-mgt-ha-collector" }),
+        }),
+        env,
+      )
+    ).json()) as { token: string };
+
+    const buildClusterPayload = (collectorHost: string, collectedAt: string) => ({
+      collectorHost,
+      collectedAt,
+      localNodes: [
+        { id: "lab-core-gw", name: "课题组算力内网交换网关", category: "gateway" as const, ip: "10.20.0.1", ok: true, state: "operational" as const, summary: "25GbE" },
+        { id: "svc-slurm-ha", name: "Slurm 统一调度与记账", category: "service" as const, ip: "ops-mgt VIP .86", ok: true, state: "operational" as const, summary: "空闲 960/960 核" },
+        { id: "svc-freeipa-ha", name: "FreeIPA 统一身份双主 HA", category: "service" as const, ip: "ops-mgt .82/.83", ok: true, state: "operational" as const, summary: "双主容器在线" },
+        { id: "svc-edge-hub", name: "边界出网代理与内网云台", category: "service" as const, ip: "10.20.0.29", ok: true, state: "operational" as const, summary: "代理在线" },
+        { id: "svc-llm-api", name: "公共双模型推理 API", category: "service" as const, ip: "10.20.0.14", ok: true, state: "operational" as const, summary: "双模型就绪" },
+        { id: "gpu-node-01", name: "gpu-node-01", category: "pve" as const, ip: "10.20.0.11", ok: true, state: "operational" as const, summary: "16xPPU" },
+        { id: "gpu-node-02", name: "gpu-node-02", category: "pve" as const, ip: "10.20.0.12", ok: true, state: "operational" as const, summary: "8xA100" },
+      ],
+      sites: [
+        {
+          id: "primary-home",
+          name: "课题组计算与存储集群",
+          model: "14 台计算节点 · 12 个存储卷",
+          connected: true,
+          state: "operational" as const,
+          deviceTotal: 7,
+          deviceOnline: 7,
+          coreDevices: [],
+          devices: [],
+        },
+      ],
+      backups: [],
+      pveHosts: [
+        { id: "gpu-node-01", nodeId: "gpu-node-01", hostName: "gpu-node-01", displayName: "gpu-node-01", roleLabel: "大模型训练核心", ip: "10.20.0.11", ok: true, state: "operational" as const, load1: 2, load5: 2, load15: 2, memAvailMib: 500000, memTotalMib: 1000000, diskUsedPct: 20 },
+        { id: "gpu-node-02", nodeId: "gpu-node-02", hostName: "gpu-node-02", displayName: "gpu-node-02", roleLabel: "AI 训练与微调", ip: "10.20.0.12", ok: true, state: "operational" as const, load1: 4, load5: 4, load15: 4, memAvailMib: 400000, memTotalMib: 1000000, diskUsedPct: 35 },
+      ],
+    });
+
+    // 1. Direct mergeCollectorSnapshots test against pre-existing vault map containing stale ops-mgt-01 + fresh ops-mgt-02
+    const nowMs = Date.parse("2026-12-13T08:00:00Z");
+    const legacyMerged = mergeCollectorSnapshots(
+      {
+        "ops-mgt-01": {
+          collectorHost: "ops-mgt-01",
+          receivedAt: "2026-12-13T02:00:00Z", // 360m stale
+          payload: buildClusterPayload("ops-mgt-01", "2026-12-13T02:00:00Z"),
+        },
+        "ops-mgt-02": {
+          collectorHost: "ops-mgt-02",
+          receivedAt: "2026-12-13T07:59:00Z", // 1m fresh
+          payload: buildClusterPayload("ops-mgt-02", "2026-12-13T07:59:00Z"),
+        },
+      },
+      15,
+      nowMs,
+    );
+    const svcCards = (legacyMerged?.localNodes ?? []).filter((n) => n.category === "service");
+    expect(svcCards.map((c) => `${c.id}:${c.state}`)).toEqual([
+      "svc-slurm-ha:operational",
+      "svc-freeipa-ha:operational",
+      "svc-edge-hub:operational",
+      "svc-llm-api:operational",
+    ]);
+    expect(legacyMerged?.pveHosts?.map((h) => `${h.id}:${h.state}`)).toEqual([
+      "gpu-node-01:operational",
+      "gpu-node-02:operational",
+    ]);
+    expect(legacyMerged?.derivedState).toBe("operational");
+
+    // 2. End-to-end ingest test: ops-mgt-01 pushes -> VIP fails over / upgrades to ops-mgt-ha
+    await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/ingest/home-infra`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify(buildClusterPayload("ops-mgt-01", "2026-12-13T07:50:00Z")),
+      }),
+      env,
+    );
+    const failoverResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/ingest/home-infra`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify(buildClusterPayload("ops-mgt-ha", "2026-12-13T08:00:00Z")),
+      }),
+      env,
+    );
+    const failoverJson = (await failoverResp.json()) as { collectorCount: number; collectorHost: string };
+    expect(failoverJson.collectorCount).toBe(1);
+    expect(failoverJson.collectorHost).toBe("ops-mgt-ha");
+  });
 });

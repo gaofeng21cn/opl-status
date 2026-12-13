@@ -244,4 +244,141 @@ describe("Wave 5 Explicit State-Machine & Concurrent Persistence Regressions (SM
     );
     expect(readAfterFailedWrite?.rev).toBe(1);
   });
+
+  it("fires onFenced monotonically once and returns 503 on /api/health and mutating routes so fenced Cloud Run writers never stay zombie-healthy (SM-043b)", async () => {
+    const { EventEmitter } = await import("node:events");
+    const { buildNodeEnv, createNodeRequestHandler } = await import("../src/node/server.ts");
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "opl-status-fenced-srv-"));
+    tempDirs.push(tmpDir);
+    const migrationsDir = path.resolve(process.cwd(), "migrations");
+
+    let remoteGen = 0;
+    let remoteBytes: Uint8Array | null = null;
+    const fencedEvents: Array<string | null> = [];
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "GET" && url.includes("alt=media")) {
+        if (!remoteBytes) return new Response("Not Found", { status: 404 });
+        return new Response(remoteBytes.slice(), {
+          status: 200,
+          headers: { "x-goog-generation": String(remoteGen) },
+        });
+      }
+      if (method === "POST" && url.includes("/upload/storage/v1/")) {
+        const expected = new URL(url).searchParams.get("ifGenerationMatch");
+        if (expected !== null && expected !== String(remoteGen)) {
+          return new Response("Precondition Failed", { status: 412 });
+        }
+        const buf = await (init?.body as Blob).arrayBuffer();
+        remoteBytes = new Uint8Array(buf);
+        remoteGen += 101;
+        return new Response(JSON.stringify({ generation: String(remoteGen) }), { status: 200 });
+      }
+      throw new Error(`Unexpected URL: ${method} ${url}`);
+    };
+
+    const store = new GcsSqliteStore({
+      bucket: "status-bucket",
+      objectName: "state/opl-status.db",
+      localPath: path.join(tmpDir, "srv.db"),
+      migrationsDir,
+      fetchFn: mockFetch,
+      tokenProvider: async () => "tok-srv",
+      debounceMs: 5000,
+      onFenced: (err) => {
+        fencedEvents.push(err.expectedGeneration);
+      },
+    });
+    expect(await store.restoreOnBoot()).toBe("fresh");
+    const db = store.openDatabase();
+    await db
+      .prepare(`INSERT INTO kv_cache (cache_key, value_json, expires_at) VALUES ('boot', '{"ok":1}', '2099-01-01T00:00:00Z')`)
+      .run();
+    await store.flushNow("force");
+    expect(store.getRemoteGeneration()).toBe("101");
+
+    const env = buildNodeEnv(db, {
+      SESSION_SECRET: "test-session-secret-32chars-minimum!!",
+      INGEST_TOKEN: "test-ingest-token",
+      CRON_SECRET: "test-cron-secret",
+      STATE_GCS_BUCKET: "status-bucket",
+      RUNTIME_KIND: "gcp-cloud-run",
+    });
+    const handler = createNodeRequestHandler(env, store);
+
+    const invokeNodeHandler = async (method: string, urlPath: string, headers: Record<string, string> = {}, bodyText?: string) => {
+      const req = Object.assign(new EventEmitter(), {
+        method,
+        url: urlPath,
+        headers: { host: "status.example.test", ...headers },
+      });
+      const resHeaders = new Map<string, string | string[]>();
+      const chunks: Buffer[] = [];
+      const res = {
+        statusCode: 200,
+        headersSent: false,
+        setHeader(k: string, v: string | string[]) {
+          resHeaders.set(k.toLowerCase(), v);
+        },
+        end(chunk?: Buffer | string) {
+          this.headersSent = true;
+          if (chunk !== undefined) {
+            chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+          }
+        },
+      };
+      const runPromise = handler(req as never, res as never);
+      queueMicrotask(() => {
+        if (bodyText !== undefined) req.emit("data", Buffer.from(bodyText));
+        req.emit("end");
+      });
+      await runPromise;
+      return {
+        status: res.statusCode,
+        headers: resHeaders,
+        body: Buffer.concat(chunks).toString("utf8"),
+      };
+    };
+
+    try {
+      const okHealth = await invokeNodeHandler("GET", "/api/health");
+      expect(okHealth.status).toBe(200);
+
+      // Simulate old draining revision SIGTERM advancing remoteGen behind our back (101 -> 102)
+      remoteGen = 102;
+      await db
+        .prepare(`INSERT INTO kv_cache (cache_key, value_json, expires_at) VALUES ('stale_write', '{"ok":2}', '2099-01-01T00:00:00Z')`)
+        .run();
+      await expect(store.flushNow("manual")).rejects.toBeInstanceOf(GcsGenerationConflictError);
+      // Second late flush attempt must NOT fire onFenced twice (SM-R1 terminal monotonicity)
+      await expect(store.flushNow("cron")).rejects.toBeInstanceOf(GcsGenerationConflictError);
+      expect(fencedEvents).toEqual(["101"]);
+
+      // Fenced server immediately fails /api/health and mutating endpoints with 503 + Retry-After
+      const fencedHealth = await invokeNodeHandler("GET", "/api/health");
+      expect(fencedHealth.status).toBe(503);
+      expect(fencedHealth.headers.get("retry-after")).toBe("2");
+      const healthBody = JSON.parse(fencedHealth.body) as { ok: boolean; fenced: boolean };
+      expect(healthBody.ok).toBe(false);
+      expect(healthBody.fenced).toBe(true);
+
+      const fencedCron = await invokeNodeHandler("POST", "/internal/cron", {
+        authorization: "Bearer test-cron-secret",
+      });
+      expect(fencedCron.status).toBe(503);
+
+      const fencedIngest = await invokeNodeHandler(
+        "POST",
+        "/api/ingest/home-infra",
+        { "content-type": "application/json" },
+        JSON.stringify({ collectorHost: "ops-mgt-ha", collectedAt: "2026-12-13T08:00:00Z", localNodes: [], sites: [] }),
+      );
+      expect(fencedIngest.status).toBe(503);
+    } finally {
+      store.close();
+    }
+  });
 });
