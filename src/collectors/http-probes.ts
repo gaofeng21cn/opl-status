@@ -188,17 +188,25 @@ export async function probeSingleHttpService(
     shouldCheckDns && hostname ? resolveDnsARecords(hostname, fetchImpl) : Promise.resolve<string[] | null>(null);
 
   const started = Date.now();
+  let httpLatencyMs = 0;
   try {
-    const [resp, resolvedIps] = await Promise.all([
-      fetchImpl(svc.url, {
-        method: "GET",
-        redirect: "manual",
-        headers: { "User-Agent": USER_AGENT, Accept: "application/json,text/plain,*/*" },
-        signal: AbortSignal.timeout(6000),
-      }),
-      dnsPromise,
-    ]);
-    const latencyMs = Math.max(1, Date.now() - started);
+    const httpPromise = fetchImpl(svc.url, {
+      method: "GET",
+      redirect: "manual",
+      headers: { "User-Agent": USER_AGENT, Accept: "application/json,text/plain,*/*" },
+      signal: AbortSignal.timeout(6000),
+    }).then(
+      (response) => {
+        httpLatencyMs = Math.max(1, Date.now() - started);
+        return response;
+      },
+      (err) => {
+        httpLatencyMs = Math.max(1, Date.now() - started);
+        throw err;
+      },
+    );
+    const [resp, resolvedIps] = await Promise.all([httpPromise, dnsPromise]);
+    const latencyMs = httpLatencyMs > 0 ? httpLatencyMs : Math.max(1, Date.now() - started);
     const expected = svc.expectedStatuses ?? [200];
     const ok = expected.includes(resp.status);
 
@@ -250,7 +258,7 @@ export async function probeSingleHttpService(
       detail,
     };
   } catch (err) {
-    const latencyMs = Math.max(1, Date.now() - started);
+    const latencyMs = httpLatencyMs > 0 ? httpLatencyMs : Math.max(1, Date.now() - started);
     const resolvedIps = await dnsPromise.catch(() => null);
     const detail: Record<string, unknown> = {
       error: err instanceof Error ? err.message.slice(0, 180) : "probe failed",
