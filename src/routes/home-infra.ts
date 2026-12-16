@@ -2,6 +2,7 @@ import { sendOwnerOnlyHomeInfraAlert } from "../alerts/dispatcher.ts";
 import { getHomeInfraOwnerEmail } from "../auth/oidc.ts";
 import { INSTANCE_CONFIG } from "../catalog.ts";
 import {
+  ensureSharedSpacesSchema,
   listSharedSpaceAdminEmails,
   slugFromSharedSpaceVaultSub,
 } from "../tenant/shared-spaces.ts";
@@ -1580,6 +1581,7 @@ export async function evaluateHomeInfraDeadman(env: Env, nowIso: string): Promis
   const nowMs = Date.parse(nowIso);
   if (!Number.isFinite(nowMs)) return;
 
+  await ensureSharedSpacesSchema(env.DB);
   let spaces = await listAllTenantSpaces(env.DB);
   if (spaces.length === 0) {
     const legacyEmail = getHomeInfraOwnerEmail(env);

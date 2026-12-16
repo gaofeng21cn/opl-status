@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { handleHttpRequest } from "../src/api.ts";
 import { sha256Hex, signPayload } from "../src/auth/oidc.ts";
 import { mergeCollectorSnapshots } from "../src/routes/home-infra.ts";
-import { ensureSharedSpacesSchema, getSharedSpaceRecord, seedPresetSharedSpaces } from "../src/tenant/shared-spaces.ts";
+import { ensureSharedSpacesSchema, getSharedSpaceRecord, retireConfiguredSharedSpaces, seedPresetSharedSpaces } from "../src/tenant/shared-spaces.ts";
 import type { Env, HomeInfraView, SharedSpaceSummaryItem } from "../src/types.ts";
 import { createTestD1 } from "./d1-mock.ts";
 import { makeEnv } from "./helpers.ts";
@@ -577,6 +577,18 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
     ]);
     const afterDelete = await getSharedSpaceRecord(db, "lab-compute");
     expect(afterDelete).toBeNull();
+
+    // Declarative retirement purges shared_spaces, members, tokens, vault entries, and tenant_spaces
+    await seedPresetSharedSpaces(db, [
+      {
+        slug: "legacy-compute",
+        name: "历史共享大屏",
+        ownerEmail: "pi@lab.example.org",
+      },
+    ]);
+    expect((await getSharedSpaceRecord(db, "legacy-compute"))?.name).toBe("历史共享大屏");
+    await retireConfiguredSharedSpaces(db, ["legacy-compute"]);
+    expect(await getSharedSpaceRecord(db, "legacy-compute")).toBeNull();
   });
 
   it("aggregates per-user CPU, AI VRAM, and storage across federated cluster nodes while deduplicating shared NFS volumes and excluding stale compute", async () => {

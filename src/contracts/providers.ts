@@ -74,6 +74,7 @@ export interface CapabilitiesConfig {
     readonly homeInfra: {
       readonly enabled: boolean;
       readonly presetSharedSpaces?: readonly PresetSharedSpaceSpec[];
+      readonly retiredSharedSpaceSlugs?: readonly string[];
     };
     readonly autoCast?: {
       readonly enabled: boolean;
