@@ -14,7 +14,7 @@ import type {
   SharedSpaceVisibilityMode,
   UserSession,
 } from "../types.ts";
-import { ensureTenantSpace, getTenantVaultEntry } from "./vault.ts";
+import { ensureTenantSpace, getTenantVaultEntry, invalidateTenantVaultCache } from "./vault.ts";
 
 export const SHARED_SPACE_VAULT_PREFIX = "space:";
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,36}[a-z0-9]$/;
@@ -145,14 +145,70 @@ export async function ensureSharedSpacesSchema(db: D1Database): Promise<void> {
       ),
     ]);
 
-    const presets = CAPABILITIES_CONFIG.extensions.homeInfra.presetSharedSpaces ?? [];
+    const retired = CAPABILITIES_CONFIG.extensions.homeInfra.retiredSharedSpaceSlugs ?? [];
+    const retiredSet = new Set(
+      retired.map((s) => normalizeSharedSpaceSlug(s)).filter((s): s is string => Boolean(s)),
+    );
+    const presets = (CAPABILITIES_CONFIG.extensions.homeInfra.presetSharedSpaces ?? []).filter(
+      (p) => {
+        const norm = normalizeSharedSpaceSlug(p.slug);
+        return norm ? !retiredSet.has(norm) : false;
+      },
+    );
     if (presets.length > 0) {
       await seedPresetSharedSpaces(db, presets);
+    }
+    if (retiredSet.size > 0) {
+      await retireConfiguredSharedSpaces(db, [...retiredSet]);
     }
 
     schemaBootstrapped.add(db);
   } catch (err) {
     if (!isD1QuotaError(err)) throw err;
+  }
+}
+
+export async function retireConfiguredSharedSpaces(
+  db: D1Database,
+  retiredSlugs: readonly string[],
+): Promise<void> {
+  for (const rawSlug of retiredSlugs) {
+    try {
+      const slug = normalizeSharedSpaceSlug(rawSlug);
+      if (!slug) continue;
+      const vaultSub = sharedSpaceVaultSub(slug);
+      const existingShared = await db
+        .prepare(`SELECT 1 AS ok FROM shared_spaces WHERE slug = ?1`)
+        .bind(slug)
+        .first<{ ok: number }>()
+        .catch(() => null);
+      const existingTenant = existingShared
+        ? existingShared
+        : await db
+            .prepare(`SELECT 1 AS ok FROM tenant_spaces WHERE tenant_sub = ?1`)
+            .bind(vaultSub)
+            .first<{ ok: number }>()
+            .catch(() => null);
+      if (!existingShared && !existingTenant) continue;
+      await db.batch([
+        db.prepare(`DELETE FROM shared_space_members WHERE space_slug = ?1`).bind(slug),
+        db.prepare(`DELETE FROM shared_spaces WHERE slug = ?1`).bind(slug),
+        db.prepare(`DELETE FROM tenant_ingest_tokens WHERE tenant_sub = ?1`).bind(vaultSub),
+        db.prepare(`DELETE FROM tenant_vault_entries WHERE tenant_sub = ?1`).bind(vaultSub),
+        db.prepare(`DELETE FROM tenant_spaces WHERE tenant_sub = ?1`).bind(vaultSub),
+      ]);
+      invalidateTenantVaultCache(db, vaultSub);
+    } catch (err) {
+      if (!isD1QuotaError(err)) {
+        console.error(
+          JSON.stringify({
+            message: "shared_space_retire_failed",
+            slug: rawSlug,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      }
+    }
   }
 }
 
