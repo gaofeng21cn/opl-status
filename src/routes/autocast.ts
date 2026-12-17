@@ -24,6 +24,7 @@ import type {
   AutoCastMediaKind,
   AutoCastProductionPayload,
   AutoCastPublishPayload,
+  AutoCastPublishStationInfo,
   AutoCastReconciledEpisode,
   AutoCastReconciledSeries,
   AutoCastStoredProductionSnapshot,
@@ -31,6 +32,7 @@ import type {
   AutoCastStyleId,
   AutoCastTopicDomainSummary,
   AutoCastUpgradeCandidate,
+  AutoCastWorkshopInfo,
   AutoCastView,
   Env,
   HealthState,
@@ -67,9 +69,10 @@ function appendDeadmanEvent(
 }
 
 function extractEpNumPrefix(raw: string): string {
-  const m = String(raw || "").trim().match(/^e?(\d{1,2})(?:[_.\-\s]|$)/i);
+  const m = String(raw || "").trim().match(/^e?(\d{1,4})(?:[_.\-\s]|$)/i);
   if (!m) return "";
-  return String(Number(m[1])).padStart(2, "0");
+  const n = Number(m[1]);
+  return String(n).padStart(n >= 100 ? 3 : 2, "0");
 }
 
 function isStandalonePrototypeRow(
@@ -118,6 +121,52 @@ function buildMatrixAggregation(
   }
   if (engineSet.size === 0) {
     engineSet.add("med-autocast");
+  }
+
+  const workshops: AutoCastWorkshopInfo[] = (meta?.workshops ?? []).map((ws) => ({
+    ...ws,
+    accountIds: Array.isArray(ws.accountIds) ? ws.accountIds : [],
+    engines: Array.isArray(ws.engines) ? ws.engines : [],
+  }));
+  const stationMap = new Map<string, AutoCastPublishStationInfo>();
+  for (const st of meta?.publishStations ?? []) {
+    if (st?.stationId) {
+      stationMap.set(st.stationId, {
+        ...st,
+        accountIds: Array.isArray(st.accountIds) ? st.accountIds : [],
+      });
+    }
+  }
+  for (const liveSt of pub?.publishStations ?? []) {
+    if (!liveSt?.stationId) continue;
+    const prev = stationMap.get(liveSt.stationId);
+    stationMap.set(liveSt.stationId, {
+      ...(prev ?? {}),
+      ...liveSt,
+      name: liveSt.name || prev?.name || liveSt.stationId,
+      ...(liveSt.nameEn || prev?.nameEn ? { nameEn: liveSt.nameEn || prev?.nameEn } : {}),
+      ...(liveSt.specialty || prev?.specialty ? { specialty: liveSt.specialty || prev?.specialty } : {}),
+      ...(liveSt.specialtyEn || prev?.specialtyEn ? { specialtyEn: liveSt.specialtyEn || prev?.specialtyEn } : {}),
+      accountIds:
+        Array.isArray(liveSt.accountIds) && liveSt.accountIds.length > 0
+          ? liveSt.accountIds
+          : (prev?.accountIds ?? []),
+      nodeSlot: liveSt.nodeSlot ?? prev?.nodeSlot ?? null,
+    });
+  }
+  const publishStations = [...stationMap.values()];
+
+  const workshopByAcct = new Map<string, AutoCastWorkshopInfo>();
+  for (const ws of workshops) {
+    for (const aid of ws.accountIds) {
+      if (aid && !workshopByAcct.has(aid)) workshopByAcct.set(aid, ws);
+    }
+  }
+  const stationByAcct = new Map<string, AutoCastPublishStationInfo>();
+  for (const st of publishStations) {
+    for (const aid of st.accountIds) {
+      if (aid && !stationByAcct.has(aid)) stationByAcct.set(aid, st);
+    }
   }
 
   const acctConfigMap = new Map<string, AutoCastMatrixAccountConfig>();
@@ -291,11 +340,31 @@ function buildMatrixAggregation(
 
     const saveRatePct = totalViews > 0 ? Math.round((totalCollects / totalViews) * 10_000) / 100 : 0;
 
+    const matchedWs =
+      (cfg?.workshopId ? workshops.find((w) => w.workshopId === cfg.workshopId) : undefined) ??
+      workshopByAcct.get(acctId);
+    const wsId = cfg?.workshopId || matchedWs?.workshopId;
+    const wsName = cfg?.workshopName || matchedWs?.name;
+    const wsNameEn = cfg?.workshopNameEn || matchedWs?.nameEn;
+
+    const matchedSt =
+      (cfg?.publishStationId ? stationMap.get(cfg.publishStationId) : undefined) ??
+      stationByAcct.get(acctId);
+    const stId = cfg?.publishStationId || matchedSt?.stationId;
+    const stName = cfg?.publishStationName || matchedSt?.name;
+    const stNameEn = cfg?.publishStationNameEn || matchedSt?.nameEn;
+
     return {
       accountId: acctId,
       displayName,
       ...(displayNameEn ? { displayNameEn } : {}),
       status,
+      ...(wsId ? { workshopId: wsId } : {}),
+      ...(wsName ? { workshopName: wsName } : {}),
+      ...(wsNameEn ? { workshopNameEn: wsNameEn } : {}),
+      ...(stId ? { publishStationId: stId } : {}),
+      ...(stName ? { publishStationName: stName } : {}),
+      ...(stNameEn ? { publishStationNameEn: stNameEn } : {}),
       primaryPlatform: cfg?.primaryPlatform || pubSnap?.platform || "xiaohongshu",
       secondaryPlatforms: cfg?.secondaryPlatforms ?? [],
       ...(cfg?.audienceLabel ? { audienceLabel: cfg.audienceLabel } : {}),
@@ -474,6 +543,8 @@ function buildMatrixAggregation(
     matrixId,
     registeredEngines: [...engineSet],
     vault: meta?.vault ?? null,
+    ...(workshops.length > 0 ? { workshops } : {}),
+    ...(publishStations.length > 0 ? { publishStations } : {}),
     accounts,
     topicDomains,
     totalTopicCount: globalTopics.size,

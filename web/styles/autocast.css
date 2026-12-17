@@ -144,6 +144,68 @@
   background: var(--bp-accent-soft);
 }
 
+.ac-mini-tag.is-workshop {
+  color: var(--text-primary);
+  border-color: color-mix(in srgb, var(--ok) 40%, var(--border));
+  background: color-mix(in srgb, var(--ok) 11%, var(--bg-card));
+}
+
+.ac-mini-tag.is-station {
+  color: var(--text-primary);
+  border-color: color-mix(in srgb, var(--bp-accent) 36%, var(--border));
+  background: color-mix(in srgb, var(--bp-accent-soft) 60%, var(--bg-card));
+}
+
+.ac-bays-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 8px;
+}
+
+.ac-bay-card {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ac-bay-card.is-focused {
+  border-color: var(--bp-accent);
+  background: color-mix(in srgb, var(--bp-accent-soft) 48%, var(--bg-card));
+}
+
+.ac-bay-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ac-bay-code {
+  font-family: var(--opl-font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--bp-accent);
+}
+
+.ac-bay-name {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+
+.ac-bay-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
 .ac-account-metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -629,6 +691,9 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+  max-height: 92px;
+  overflow-y: auto;
+  padding-right: 2px;
 }
 
 .ac-ep-cell {

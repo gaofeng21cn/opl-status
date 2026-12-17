@@ -383,11 +383,18 @@ export function renderAutoCastPage(
       vault && typeof vault.studioScratchMib === "number"
         ? `<span class="ac-arch-chip">${esc(vault.studioScratchMib === 0 ? tr("车间本地暂存 0 MiB（纯图纸）", "Workshop Scratch 0 MiB (Blueprints Only)") : tr(`车间暂存 ${vault.studioScratchMib.toFixed(0)} MiB`, `Workshop Scratch ${vault.studioScratchMib.toFixed(0)} MiB`))}</span>`
         : "";
+    const wsCount = matrixView.workshops?.length ?? 0;
+    const stCount = matrixView.publishStations?.length ?? 0;
+    const topoChip =
+      wsCount > 0 || stCount > 0
+        ? `<span class="ac-arch-chip">${esc(tr(`车间拓扑：${wsCount} 车间 · ${stCount} 发布台（载体解耦）`, `Topology: ${wsCount} Workshops · ${stCount} Stations (Decoupled)`))}</span>`
+        : "";
     return `
       <div class="ac-arch-strip">
         <div class="ac-arch-group">
           <span>${esc(tr("生产引擎：", "Engines:"))}</span>
           ${engineChips}
+          ${topoChip}
         </div>
         <div class="ac-arch-group">
           ${vaultChip}
@@ -455,6 +462,16 @@ export function renderAutoCastPage(
           </div>
 
           <div class="ac-account-tags">
+            ${
+              a.workshopId
+                ? `<span class="ac-mini-tag is-workshop">${esc(a.workshopName ? `${a.workshopId} · ${pickLocale(a.workshopName, a.workshopNameEn)}` : a.workshopId)}</span>`
+                : ""
+            }
+            ${
+              a.publishStationId
+                ? `<span class="ac-mini-tag is-station">${esc(a.publishStationName ? `${a.publishStationId} · ${pickLocale(a.publishStationName, a.publishStationNameEn)}` : a.publishStationId)}</span>`
+                : ""
+            }
             ${a.engines.map((eng) => `<span class="ac-mini-tag is-engine mono">${esc(eng)}</span>`).join("")}
             ${a.mediaKinds.map((mk) => `<span class="ac-mini-tag">${esc(formatMediaKindLabel(mk))}</span>`).join("")}
             <span class="ac-mini-tag">${esc(tr(`${a.topicDomainCount} 主题域 · ${a.topicCount} 选题`, `${a.topicDomainCount} Domains · ${a.topicCount} Topics`))}</span>
@@ -514,7 +531,7 @@ export function renderAutoCastPage(
           <strong>${esc(tr("当前下钻视角：", "Active Scope:"))}</strong>
           ${
             selectedAcct
-              ? `<span class="badge badge-ok">${esc(tr("账号：", "Account: "))}${esc(pickLocale(selectedAcct.displayName, selectedAcct.displayNameEn))}</span>`
+              ? `<span class="badge badge-ok">${esc(tr("账号：", "Account: "))}${esc(pickLocale(selectedAcct.displayName, selectedAcct.displayNameEn))}</span>${selectedAcct.workshopId ? `<span class="badge badge-neutral mono">${esc(selectedAcct.workshopId)}</span>` : ""}${selectedAcct.publishStationId ? `<span class="badge badge-neutral mono">${esc(selectedAcct.publishStationId)}</span>` : ""}`
               : ""
           }
           ${
@@ -855,29 +872,77 @@ export function renderAutoCastPage(
     }
     const wave = prod.activeWave;
     const vitals = prod.hostVitals;
+    const workshopsList = matrixView.workshops ?? [];
+    const focusedWs = selectedAcct?.workshopId
+      ? workshopsList.find((w) => w.workshopId === selectedAcct.workshopId) ?? null
+      : null;
+    const prodTitleText = focusedWs
+      ? `${focusedWs.workshopId} · ${pickLocale(focusedWs.name, focusedWs.nameEn)}`
+      : workshopsList.length > 0
+        ? `${tr("多车间生产总控集群", "Multi-Workshop Production Cluster")} · OPL-WS-FLEET`
+        : `${tr("统一加工车间", "Processing Workshop")} · ${prod.collectorHost}`;
+    const acctByIdMap = new Map(accounts.map((a) => [a.accountId, a]));
+    const workshopBaysHtml =
+      workshopsList.length > 0
+        ? `<div class="ac-bays-grid" aria-label="${esc(tr("生产车间工位阵列", "Production Workshop Bays"))}">${workshopsList
+            .map((ws) => {
+              const isFocus = focusedWs?.workshopId === ws.workshopId;
+              const wsAccts = ws.accountIds
+                .map((aid) => acctByIdMap.get(aid))
+                .filter((x): x is AutoCastAccountSummary => Boolean(x));
+              const wsSealed = wsAccts.reduce((s, a) => s + a.sealedEpisodes, 0);
+              const wsPlanned = wsAccts.reduce((s, a) => s + a.plannedEpisodes, 0);
+              const wsAcctLabel = wsAccts.map((a) => pickLocale(a.displayName, a.displayNameEn)).join(" + ");
+              const wsSpec = pickLocale(ws.specialty, ws.specialtyEn);
+              const wsVolLabel =
+                wsSealed > 0
+                  ? tr(`封存 ${wsSealed} 集`, `Sealed ${wsSealed} eps`)
+                  : tr(`立项 ${wsPlanned} 集`, `Plan ${wsPlanned} eps`);
+              return `<div class="ac-bay-card ${isFocus ? "is-focused" : ""}">
+                <div class="ac-bay-top">
+                  <span class="ac-bay-code">${esc(ws.workshopId)}</span>
+                  ${ws.nodeSlot ? `<span class="ac-mini-tag mono">${esc(ws.nodeSlot)}</span>` : ""}
+                </div>
+                <div class="ac-bay-name">${esc(pickLocale(ws.name, ws.nameEn))}</div>
+                <div class="ac-bay-meta">${esc(wsAcctLabel ? `${wsAcctLabel} · ${wsVolLabel}` : wsVolLabel)}</div>
+                ${wsSpec ? `<div class="ac-bay-meta">${esc(wsSpec)}</div>` : ""}
+              </div>`;
+            })
+            .join("")}</div>`
+        : "";
+    const waveHeadline = localizeDynamicText(
+      wave?.wave || prod.summary.latestWaveLabel || tr("当前矩阵封存基线", "Current Matrix Sealed Baseline"),
+    );
+    const waveStageText = wave?.stage
+      ? localizeDynamicText(wave.stage)
+      : globalPlanningSeries > 0
+        ? tr(`${globalPlanningSeries} 季新选题在研中`, `${globalPlanningSeries} series in active R&D`)
+        : tr("已交付系列全量封存", "All delivered series sealed");
     return `
       <div class="ac-lane-card">
         <div class="ac-lane-header">
           <div>
             <h2 class="ac-lane-title">
               <span class="status-dot status-${prod.summary.catalogCheckOk ? "operational" : "degraded"}"></span>
-              <span>${esc(tr("统一加工车间", "Processing Workshop"))} · ${esc(prod.collectorHost)}</span>
+              <span>${esc(prodTitleText)}</span>
             </h2>
-            <p class="ac-lane-sub">${esc(tr("opl-ops-content-matrix 私有库图纸 · NAS 单副本媒体金库交接", "opl-ops-content-matrix Git blueprints · NAS single-copy media vault handoff"))}</p>
+            <p class="ac-lane-sub">${esc(tr("与物理主机解耦 · Git 私有库图纸 · NAS 单副本媒体金库交接", "Hardware-decoupled workshops · Git blueprints · NAS single-copy media vault handoff"))}</p>
           </div>
           <span class="badge badge-neutral">${fmtLocalTime(prod.collectedAt)}</span>
         </div>
 
+        ${workshopBaysHtml}
+
         <div class="ac-runner-box">
           <div class="ac-runner-top">
-            <span class="ac-runner-title">${esc(wave?.wave || prod.summary.latestWaveLabel || tr("当前矩阵封存基线", "Current Matrix Sealed Baseline"))}</span>
-            <span class="badge badge-ok">${esc(wave?.stage || (globalPlanningSeries > 0 ? tr(`${globalPlanningSeries} 季新选题在研中`, `${globalPlanningSeries} series in active R&D`) : tr("已交付系列全量封存", "All delivered series sealed")))}</span>
+            <span class="ac-runner-title">${esc(waveHeadline)}</span>
+            <span class="badge badge-ok">${esc(waveStageText)}</span>
           </div>
           <div class="ac-kpi-sub">
             ${tr(`正式已封存 <strong>${ac.funnel.totalSeries} 季 / ${ac.funnel.sealedEpisodes} 集</strong>`, `Official sealed: <strong>${ac.funnel.totalSeries} series / ${ac.funnel.sealedEpisodes} eps</strong>`)}${globalPlanningSeries > 0 ? tr(` · 新账号/波次立项 <strong>${globalPlanningSeries} 季 / ${globalPlanningEps} 集</strong>`, ` · Planned R&D: <strong>${globalPlanningSeries} series / ${globalPlanningEps} eps</strong>`) : ""}
             ${typeof prod.summary.latestWaveQaAvg === "number" ? tr(` · 多模态质检均分 <strong>${prod.summary.latestWaveQaAvg.toFixed(1)} / 50</strong>`, ` · Multimodal QA avg <strong>${prod.summary.latestWaveQaAvg.toFixed(1)} / 50</strong>`) : ""}
           </div>
-          ${wave?.note ? `<div class="ac-kpi-sub">${esc(wave.note)}</div>` : ""}
+          ${wave?.note ? `<div class="ac-kpi-sub">${esc(localizeDynamicText(wave.note))}</div>` : ""}
         </div>
 
         <div class="ac-gates-grid">
@@ -940,18 +1005,63 @@ export function renderAutoCastPage(
     const lockOwnedByActiveRunner = Boolean(r.pid) || r.state === "running" || r.state === "paused";
     const pendingTotalQueue = pub.queues.pendingFirstPublishItems.length + pub.queues.pendingUpdatesItems.length;
 
+    const stationsList = matrixView.publishStations ?? [];
+    const focusedSt = selectedAcct?.publishStationId
+      ? stationsList.find((st) => st.stationId === selectedAcct.publishStationId) ?? null
+      : null;
+    const pubTitleText = focusedSt
+      ? `${focusedSt.stationId} · ${pickLocale(focusedSt.name, focusedSt.nameEn)}`
+      : stationsList.length > 0
+        ? `${tr("矩阵多工位发布总控", "Multi-Station Publish Dispatch")} · OPL-PUB-FLEET`
+        : `${tr("远端发布总管", "Remote Publish Steward")} · ${pub.collectorHost}`;
+    const acctMapForPub = new Map(accounts.map((a) => [a.accountId, a]));
+    const publishBaysHtml =
+      stationsList.length > 0
+        ? `<div class="ac-bays-grid" aria-label="${esc(tr("发布总控台工位阵列", "Publish Dispatch Stations"))}">${stationsList
+            .map((st) => {
+              const isFocus = focusedSt?.stationId === st.stationId;
+              const stAccts = st.accountIds
+                .map((aid) => acctMapForPub.get(aid))
+                .filter((x): x is AutoCastAccountSummary => Boolean(x));
+              const stLive = stAccts.reduce((s, a) => s + a.liveVerifiedEpisodes, 0);
+              const stQueued = stAccts.reduce((s, a) => s + a.stagedPendingEpisodes + a.localOnlyEpisodes, 0);
+              const stAcctNames = stAccts.map((a) => pickLocale(a.displayName, a.displayNameEn)).join(" + ");
+              const stRunState = st.runnerState || "idle";
+              const stStateBadge =
+                stRunState === "running"
+                  ? tr("发布中", "Running")
+                  : stRunState === "paused"
+                    ? tr("配额待续", "Cooldown")
+                    : st.online === false
+                      ? tr("镜像在线", "Git Mirror")
+                      : tr("在线待命", "Standby");
+              return `<div class="ac-bay-card ${isFocus ? "is-focused" : ""}">
+                <div class="ac-bay-top">
+                  <span class="ac-bay-code">${esc(st.stationId)}</span>
+                  <span class="ac-mini-tag">${esc(stStateBadge)}${st.nodeSlot ? ` · ${esc(st.nodeSlot)}` : ""}</span>
+                </div>
+                <div class="ac-bay-name">${esc(pickLocale(st.name, st.nameEn))}</div>
+                <div class="ac-bay-meta">${esc(stAcctNames || st.stationId)}</div>
+                <div class="ac-bay-meta">${esc(tr(`已核验 ${stLive} 集${stQueued > 0 ? ` · 待发 ${stQueued}` : ""}`, `Live ${stLive} eps${stQueued > 0 ? ` · Queued ${stQueued}` : ""}`))}</div>
+              </div>`;
+            })
+            .join("")}</div>`
+        : "";
+
     return `
       <div class="ac-lane-card">
         <div class="ac-lane-header">
           <div>
             <h2 class="ac-lane-title">
               <span class="status-dot status-${runnerDot}"></span>
-              <span>${esc(tr("远端发布总管", "Remote Publish Steward"))} · ${esc(pub.collectorHost)}</span>
+              <span>${esc(pubTitleText)}</span>
             </h2>
-            <p class="ac-lane-sub">${esc(tr("NAS 按需拉取 /tmp 暂存 · 单写者台账回写 Git · 创作者后台回读", "NAS /tmp staging · single-writer Git ledger writeback · creator console readback"))}</p>
+            <p class="ac-lane-sub">${esc(tr("工位载体可热切换 · 账号级单写者台账隔离 · NAS /tmp 按需拉取", "Hot-swappable station nodes · per-account single-writer ledger · NAS /tmp staging"))}</p>
           </div>
           <span class="badge ${r.state === "stalled" ? "badge-bad" : r.state === "running" ? "badge-ok" : r.state === "paused" ? "badge-warn" : "badge-neutral"}">${esc(runnerBadgeLabel)}</span>
         </div>
+
+        ${publishBaysHtml}
 
         <div class="ac-runner-box ${runnerBoxCls}">
           <div class="ac-runner-top">

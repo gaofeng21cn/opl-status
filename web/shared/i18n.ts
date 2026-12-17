@@ -323,6 +323,10 @@ export function localizeDynamicText(raw: string | null | undefined, serviceNameE
   }
 
   // AutoCast dynamic headlines, subheadlines & recommendations
+  const waveBaseMatch = /^Wave\s+(.+?)\s*全库剪纸收官基线$/.exec(text);
+  if (waveBaseMatch) {
+    return `Wave ${waveBaseMatch[1]} Full-Catalog Papercut Finale Baseline`;
+  }
   const acOutdatedRec = /^本机有\s*(\d+)\s*集勘误更新待同步替换$/.exec(text);
   if (acOutdatedRec) {
     return `${acOutdatedRec[1]} revised episode(s) staged locally for replacement`;

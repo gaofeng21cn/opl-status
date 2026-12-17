@@ -817,7 +817,7 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
           collectedAt: "2026-12-17T07:00:00Z",
           matrixMeta: {
             matrixId: "opl-ops-content-matrix",
-            registeredEngines: ["med-autocast", "opl-slideforge"],
+            registeredEngines: ["med-autocast", "opl-slideforge", "opl-image-lab"],
             vault: {
               vaultId: "nas-content-vault",
               totalVaultGib: 11.11,
@@ -825,12 +825,65 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
               studioScratchMib: 0,
               archiveBlueprintsMib: 122.04,
             },
+            workshops: [
+              {
+                workshopId: "WS-MED-01",
+                name: "医学动画一车间",
+                nameEn: "Med-Animation Workshop 01",
+                specialty: "立体剪纸与拼贴科普动画产线",
+                specialtyEn: "Papercut & Collage Animation Line",
+                accountIds: ["public-health"],
+                engines: ["med-autocast"],
+                nodeSlot: "SLOT-COMPUTE-A",
+                status: "active",
+              },
+              {
+                workshopId: "WS-CLN-02",
+                name: "临床循证二车间",
+                nameEn: "Clinical Evidence Workshop 02",
+                specialty: "临床指南换挡与顶刊RCT产线",
+                specialtyEn: "Clinical Guidelines & Landmark RCT Line",
+                accountIds: ["clinician-pro"],
+                engines: ["med-autocast", "opl-slideforge"],
+                nodeSlot: "SLOT-COMPUTE-A",
+                status: "planning",
+              },
+              {
+                workshopId: "WS-HUM-03",
+                name: "人文通识三车间",
+                nameEn: "Humanities & Science Workshop 03",
+                specialty: "通识科普图卡与田野影像产线",
+                specialtyEn: "General Science Carousels & Fieldwork Line",
+                accountIds: ["field-humanities"],
+                engines: ["opl-slideforge", "opl-image-lab"],
+                nodeSlot: "SLOT-COMPUTE-A",
+                status: "active",
+              },
+            ],
+            publishStations: [
+              {
+                stationId: "PUB-STN-01",
+                name: "医学矩阵一号发布台",
+                nameEn: "Medical Matrix Publish Station 01",
+                accountIds: ["public-health", "clinician-pro"],
+                nodeSlot: "SLOT-DISPATCH-A",
+              },
+              {
+                stationId: "PUB-STN-02",
+                name: "人文通识二号发布台",
+                nameEn: "Humanities Publish Station 02",
+                accountIds: ["field-humanities"],
+                nodeSlot: "SLOT-DISPATCH-B",
+              },
+            ],
             accounts: [
               {
                 accountId: "public-health",
                 displayName: "大众健康剧场",
                 displayNameEn: "Public Health Theatre",
                 status: "active",
+                workshopId: "WS-MED-01",
+                publishStationId: "PUB-STN-01",
                 primaryPlatform: "xiaohongshu",
                 secondaryPlatforms: ["bilibili"],
                 audienceLabel: "大众慢病科普",
@@ -838,10 +891,25 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
                 engines: ["med-autocast"],
               },
               {
+                accountId: "field-humanities",
+                displayName: "田野通识笔记",
+                displayNameEn: "Fieldwork Humanities Notes",
+                status: "active",
+                workshopId: "WS-HUM-03",
+                publishStationId: "PUB-STN-02",
+                primaryPlatform: "xiaohongshu",
+                secondaryPlatforms: [],
+                audienceLabel: "人文旅行与通识",
+                audienceLabelEn: "Humanities & General Science",
+                engines: ["opl-slideforge", "opl-image-lab"],
+              },
+              {
                 accountId: "clinician-pro",
                 displayName: "临床循证图谱",
                 displayNameEn: "Clinical Evidence Atlas",
                 status: "planning",
+                workshopId: "WS-CLN-02",
+                publishStationId: "PUB-STN-01",
                 primaryPlatform: "xiaohongshu",
                 secondaryPlatforms: ["wechat_channels"],
                 audienceLabel: "临床医师循证速览",
@@ -989,7 +1057,7 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
     );
     expect(prodResp.status).toBe(200);
     const prodJson = (await prodResp.json()) as { accountsCount: number; planningSeriesCount: number };
-    expect(prodJson.accountsCount).toBe(2);
+    expect(prodJson.accountsCount).toBe(3);
     expect(prodJson.planningSeriesCount).toBe(1);
 
     await handleHttpRequest(
@@ -1169,9 +1237,11 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
     const statusJson = (await statusResp.json()) as { autoCast: AutoCastView };
     const ac = statusJson.autoCast;
     expect(ac.matrix).toBeDefined();
-    expect(ac.matrix!.accounts.length).toBe(2);
+    expect(ac.matrix!.accounts.length).toBe(3);
+    expect(ac.matrix!.workshops?.length).toBe(3);
+    expect(ac.matrix!.publishStations?.length).toBe(2);
     expect(ac.matrix!.topicDomains.length).toBe(3);
-    expect(ac.matrix!.registeredEngines).toEqual(["med-autocast", "opl-slideforge"]);
+    expect(ac.matrix!.registeredEngines).toEqual(["med-autocast", "opl-slideforge", "opl-image-lab"]);
 
     const pubAcct = ac.matrix!.accounts.find((a) => a.accountId === "public-health")!;
     const proAcct = ac.matrix!.accounts.find((a) => a.accountId === "clinician-pro")!;
@@ -1213,11 +1283,36 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
       );
       expect(mockRoot.innerHTML).toContain("大众健康剧场");
       expect(mockRoot.innerHTML).toContain("临床循证图谱");
-      expect(mockRoot.innerHTML).toContain("心脑血管与血压血脂");
-      expect(mockRoot.innerHTML).toContain("opl-slideforge");
+      expect(mockRoot.innerHTML).toContain("WS-MED-01 · 医学动画一车间");
+      expect(mockRoot.innerHTML).toContain("WS-HUM-03 · 人文通识三车间");
+      expect(mockRoot.innerHTML).toContain("PUB-STN-02 · 人文通识二号发布台");
+      expect(mockRoot.innerHTML).toContain("多车间生产总控集群 · OPL-WS-FLEET");
+      expect(mockRoot.innerHTML).not.toContain("workshop-mac");
+      expect(mockRoot.innerHTML).not.toContain("steward-mac");
 
-      // Drill down into clinician-pro in English mode: auto-reveals planned series & emits 0 CJK
+      // Verify global English mode renders all workshops & stations with 0 CJK
       setUiLocale("en");
+      renderAutoCastPage(
+        mockRoot,
+        { generatedAt: "2026-12-17T07:02:00Z", autoCast: ac },
+        {
+          filter: "delivered",
+          search: "",
+          selectedEpisodeKey: null,
+          showPendingQueues: false,
+          notice: "",
+          selectedAccountId: null,
+          selectedTopicDomainId: null,
+          topicSort: "views",
+        },
+        { onStateChange: () => {}, onTestAlert: async () => {} },
+      );
+      expect(mockRoot.innerHTML).toContain("WS-MED-01 · Med-Animation Workshop 01");
+      expect(mockRoot.innerHTML).toContain("PUB-STN-02 · Humanities Publish Station 02");
+      expect(mockRoot.innerHTML).toContain("Multi-Workshop Production Cluster · OPL-WS-FLEET");
+      expect(mockRoot.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
+
+      // Drill down into clinician-pro in English mode: auto-reveals planned series, focuses WS-CLN-02, & emits 0 CJK
       renderAutoCastPage(
         mockRoot,
         { generatedAt: "2026-12-17T07:02:00Z", autoCast: ac },
