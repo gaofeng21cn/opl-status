@@ -190,7 +190,7 @@ export const INSTANCE_CONFIG = {
     enabled: true,
     defaultOwnerEmail: "",
     staleRunningMinutes: 25,
-    pageTitleEn: "Content Pipeline · Status",
-    pageTitle: `Content Pipeline · ${brandProduct} · ${brandParent}`,
+    pageTitleEn: "Content Matrix & Pipeline · Status",
+    pageTitle: `Content Matrix & Pipeline · ${brandProduct} · ${brandParent}`,
   },
 } as const;

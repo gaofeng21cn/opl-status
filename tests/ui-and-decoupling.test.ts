@@ -113,13 +113,16 @@ describe("3-Axis Decoupling, Bilingual UI Localization, CLI Init & Zero-Disclosu
     expect(htmlStatusZh).toContain("80/80");
 
     const htmlActiveAcZh = buildTopbarNavHtml(authStatus, "autocast", { privateMenuOpen: true });
-    expect(htmlActiveAcZh).toContain("私人空间 · 科普产线");
+    expect(htmlActiveAcZh).toContain("私人空间 · 内容矩阵");
     expect(htmlActiveAcZh).toContain('aria-expanded="true"');
 
     setUiLocale("en");
     const htmlEn = buildTopbarNavHtml(authStatus, "home-infra");
     expect(htmlEn).toContain("Private · Home &amp; Infra");
     expect(htmlEn).not.toMatch(/[\u4e00-\u9fff]/);
+    const htmlAcEn = buildTopbarNavHtml(authStatus, "autocast");
+    expect(htmlAcEn).toContain("Private · Matrix");
+    expect(htmlAcEn).not.toMatch(/[\u4e00-\u9fff]/);
     setUiLocale("zh-CN");
   });
 

@@ -95,6 +95,9 @@ const autoCastState: AutoCastPageState = {
   selectedEpisodeKey: null,
   showPendingQueues: false,
   notice: "",
+  selectedAccountId: null,
+  selectedTopicDomainId: null,
+  topicSort: "inventory",
 };
 
 const pageShell = document.querySelector<HTMLElement>(".page-shell");
@@ -935,7 +938,7 @@ function renderAutoCastDedicatedView(data: StatusResponse): void {
     document.title = `${tr("产线总控 · 登录验证", "Content Pipeline · Sign In")} · ${baseTitle}`;
     appRoot.innerHTML = `
       <section class="section-card">
-        <h2>${esc(tr("科普视频产线与发布总控（多租户加密空间）", "Content Production & Publishing Pipeline (Encrypted Space)"))}</h2>
+        <h2>${esc(tr("内容矩阵与多主题产线总控（多租户加密空间）", "Content Matrix & Multi-Topic Pipeline (Encrypted Space)"))}</h2>
         <p class="banner-sub" style="margin:0 0 14px">${esc(tr(`该大屏严格隔离于公开状态页之外，仅限空间所有者账号通过 ${data.auth.providerName} 验证后查看生产漏斗与台账对账。`, `Isolated from public status views; sign in as the space owner via ${data.auth.providerName} to inspect pipeline funnels and ledger reconciliation.`))}</p>
         <div style="display:flex;gap:10px;flex-wrap:wrap">
           <a class="btn btn-primary" href="${esc(loginHrefForCurrentView(data.auth.loginUrl))}">${esc(tr(`使用 ${data.auth.providerName} 登录`, `Sign in with ${data.auth.providerName}`))}</a>

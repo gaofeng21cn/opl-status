@@ -13,11 +13,15 @@ import {
   setTenantVaultEntry,
 } from "../tenant/vault.ts";
 import type {
+  AutoCastAccountSummary,
   AutoCastDeadmanEvent,
   AutoCastDeadmanState,
   AutoCastEpisodeStage,
   AutoCastHistoryDay,
   AutoCastLedgerEntry,
+  AutoCastMatrixAccountConfig,
+  AutoCastMatrixView,
+  AutoCastMediaKind,
   AutoCastProductionPayload,
   AutoCastPublishPayload,
   AutoCastReconciledEpisode,
@@ -25,6 +29,7 @@ import type {
   AutoCastStoredProductionSnapshot,
   AutoCastStoredPublishSnapshot,
   AutoCastStyleId,
+  AutoCastTopicDomainSummary,
   AutoCastUpgradeCandidate,
   AutoCastView,
   Env,
@@ -70,14 +75,16 @@ function extractEpNumPrefix(raw: string): string {
 function isStandalonePrototypeRow(
   row: AutoCastLedgerEntry,
   occupiedCanonicalNums: Set<string>,
+  defaultAcctId: string,
 ): boolean {
+  const acctId = String(row.accountId || defaultAcctId).trim() || defaultAcctId;
   const sName = String(row.seriesDisplayName || "").trim();
   const epDir = String(row.episodeDir || "").trim();
   if (!sName || !epDir) return true;
   const num = extractEpNumPrefix(epDir);
   const lower = epDir.toLowerCase();
   if (epDir.includes("立体剪纸版") || epDir.includes("原型") || lower.includes("pilot") || lower.includes("prototype")) {
-    if (!num || occupiedCanonicalNums.has(`${sName}::${num}`)) {
+    if (!num || occupiedCanonicalNums.has(`${acctId}::${sName}::${num}`) || occupiedCanonicalNums.has(`${sName}::${num}`)) {
       return true;
     }
   }
@@ -97,6 +104,382 @@ function computeMinutesSince(iso: string | null | undefined, nowMs: number): num
   return Math.max(0, Math.round(((nowMs - ts) / 60_000) * 10) / 10);
 }
 
+function buildMatrixAggregation(
+  prod: AutoCastStoredProductionSnapshot | null,
+  pub: AutoCastStoredPublishSnapshot | null,
+  reconciledSeries: AutoCastReconciledSeries[],
+  defaultAccountId: string,
+): AutoCastMatrixView {
+  const meta = prod?.matrixMeta ?? null;
+  const matrixId = meta?.matrixId?.trim() || "content-matrix";
+  const engineSet = new Set<string>(meta?.registeredEngines ?? []);
+  for (const s of reconciledSeries) {
+    if (s.engineId) engineSet.add(s.engineId);
+  }
+  if (engineSet.size === 0) {
+    engineSet.add("med-autocast");
+  }
+
+  const acctConfigMap = new Map<string, AutoCastMatrixAccountConfig>();
+  const orderedAccountIds: string[] = [];
+  const registerAcctId = (id: string) => {
+    const clean = id.trim();
+    if (clean && !orderedAccountIds.includes(clean)) {
+      orderedAccountIds.push(clean);
+    }
+  };
+
+  for (const acfg of meta?.accounts ?? []) {
+    if (acfg?.accountId) {
+      acctConfigMap.set(acfg.accountId, acfg);
+      registerAcctId(acfg.accountId);
+    }
+  }
+  for (const s of reconciledSeries) {
+    registerAcctId(s.accountId || defaultAccountId);
+  }
+  for (const k of Object.keys(pub?.accountsPublish ?? {})) {
+    registerAcctId(k);
+  }
+  if (orderedAccountIds.length === 0) {
+    registerAcctId(defaultAccountId);
+  }
+
+  const accounts: AutoCastAccountSummary[] = orderedAccountIds.map((acctId) => {
+    const cfg = acctConfigMap.get(acctId);
+    const pubSnap = pub?.accountsPublish?.[acctId];
+    const isPrimaryPub = acctId === defaultAccountId;
+
+    const acctSeries = reconciledSeries.filter((s) => (s.accountId || defaultAccountId) === acctId);
+    const acctEngines = new Set<string>(cfg?.engines ?? []);
+    const acctMediaKinds = new Set<AutoCastMediaKind>();
+    const acctDomains = new Set<string>();
+    const acctTopics = new Set<string>();
+
+    let deliveredSeriesCount = 0;
+    let planningSeriesCount = 0;
+    let plannedEpisodes = 0;
+    let sealedEpisodes = 0;
+    let graduatedSeriesCount = 0;
+    let liveVerifiedEpisodes = 0;
+    let liveOutdatedEpisodes = 0;
+    let stagedPendingEpisodes = 0;
+    let localOnlyEpisodes = 0;
+    let vaultBytes = 0;
+    let seriesViewsSum = 0;
+    let seriesCollectsSum = 0;
+    let seriesLikesSum = 0;
+    let seriesFansSum = 0;
+
+    for (const ch of cfg?.channels ?? []) {
+      if (ch.engineId) acctEngines.add(ch.engineId);
+      if (ch.mediaKind) acctMediaKinds.add(ch.mediaKind);
+    }
+
+    for (const s of acctSeries) {
+      if (s.engineId) acctEngines.add(s.engineId);
+      if (s.mediaKind) acctMediaKinds.add(s.mediaKind);
+      if (s.topicDomainId) acctDomains.add(s.topicDomainId);
+      if (s.topicId) acctTopics.add(s.topicId);
+
+      const hasDeliv = s.sealedCount > 0 || s.liveVerifiedCount > 0 || s.liveOutdatedCount > 0;
+      if (hasDeliv) {
+        deliveredSeriesCount += 1;
+      } else {
+        planningSeriesCount += 1;
+      }
+      plannedEpisodes += s.plannedCount;
+      sealedEpisodes += s.sealedCount;
+      if (s.graduated) graduatedSeriesCount += 1;
+      liveVerifiedEpisodes += s.liveVerifiedCount;
+      liveOutdatedEpisodes += s.liveOutdatedCount;
+      stagedPendingEpisodes += s.stagedPendingCount;
+      localOnlyEpisodes += s.localOnlyCount;
+      vaultBytes += Number(s.vaultBytes || 0);
+      seriesViewsSum += s.views;
+      seriesCollectsSum += s.collects;
+      seriesLikesSum += s.likes;
+      seriesFansSum += s.riseFans;
+    }
+
+    // Fallback when summary-only snapshot has 0 series rows
+    if (acctSeries.length === 0 && isPrimaryPub && prod) {
+      deliveredSeriesCount = Number(prod.summary.sealedSeriesCount ?? prod.summary.totalSeries ?? 0);
+      planningSeriesCount = Number(prod.summary.planningSeriesCount ?? 0);
+      plannedEpisodes = Number(prod.summary.totalPlannedEpisodes ?? 0);
+      sealedEpisodes = Number(prod.summary.totalSealedEpisodes ?? 0);
+      if (pub) {
+        liveVerifiedEpisodes = Number(pub.ledgerSummary.verifiedRows ?? pub.ledgerSummary.totalLiveRows ?? 0);
+        stagedPendingEpisodes = Number(pub.queues.pendingFirstPublishCount ?? 0);
+      }
+    }
+
+    if (acctEngines.size === 0) acctEngines.add("med-autocast");
+    if (acctMediaKinds.size === 0) acctMediaKinds.add("video");
+
+    const totalViews =
+      pubSnap !== undefined
+        ? Number(pubSnap.totalViews || 0)
+        : isPrimaryPub && pub?.metrics
+          ? Number(pub.metrics.totalViews || 0)
+          : seriesViewsSum;
+    const totalCollects =
+      pubSnap !== undefined
+        ? Number(pubSnap.totalCollects || 0)
+        : isPrimaryPub && pub?.metrics
+          ? Number(pub.metrics.totalCollects || 0)
+          : seriesCollectsSum;
+    const totalLikes =
+      pubSnap !== undefined
+        ? Number(pubSnap.totalLikes || 0)
+        : isPrimaryPub && pub?.metrics
+          ? Number(pub.metrics.totalLikes || 0)
+          : seriesLikesSum;
+    const totalComments =
+      pubSnap !== undefined
+        ? Number(pubSnap.totalComments || 0)
+        : isPrimaryPub && pub?.metrics
+          ? Number(pub.metrics.totalComments || 0)
+          : 0;
+    const totalShares =
+      pubSnap !== undefined
+        ? Number(pubSnap.totalShares || 0)
+        : isPrimaryPub && pub?.metrics
+          ? Number(pub.metrics.totalShares || 0)
+          : 0;
+    const totalRiseFans =
+      pubSnap !== undefined
+        ? Number(pubSnap.totalRiseFans || 0)
+        : isPrimaryPub && pub?.metrics
+          ? Number(pub.metrics.totalRiseFans || 0)
+          : seriesFansSum;
+
+    const accountInventoryTotal =
+      pubSnap !== undefined
+        ? Number(pubSnap.inventoryTotal || 0)
+        : isPrimaryPub && pub?.account
+          ? Number(pub.account.inventoryTotal || 0)
+          : liveVerifiedEpisodes;
+
+    const runnerState =
+      pubSnap?.runnerState ??
+      (isPrimaryPub && pub?.runner ? pub.runner.state : "idle");
+    const batchLabel =
+      pubSnap?.batchLabel ??
+      (isPrimaryPub && pub?.runner ? (pub.runner.batchLabel ?? pub.runner.activeScript ?? null) : null);
+
+    const vaultGib =
+      vaultBytes > 0
+        ? Math.round((vaultBytes / 1024 ** 3) * 100) / 100
+        : isPrimaryPub && meta?.vault?.totalVaultGib && orderedAccountIds.length === 1
+          ? meta.vault.totalVaultGib
+          : 0;
+
+    const displayName =
+      cfg?.displayName ||
+      pubSnap?.displayName ||
+      (isPrimaryPub && pub?.account.name ? pub.account.name : acctId);
+    const displayNameEn =
+      cfg?.displayNameEn ||
+      pubSnap?.displayNameEn ||
+      (isPrimaryPub && pub?.account.nameEn ? pub.account.nameEn : undefined);
+
+    const status =
+      cfg?.status ||
+      pubSnap?.status ||
+      (sealedEpisodes > 0 || liveVerifiedEpisodes > 0 ? "active" : "planning");
+
+    const saveRatePct = totalViews > 0 ? Math.round((totalCollects / totalViews) * 10_000) / 100 : 0;
+
+    return {
+      accountId: acctId,
+      displayName,
+      ...(displayNameEn ? { displayNameEn } : {}),
+      status,
+      primaryPlatform: cfg?.primaryPlatform || pubSnap?.platform || "xiaohongshu",
+      secondaryPlatforms: cfg?.secondaryPlatforms ?? [],
+      ...(cfg?.audienceLabel ? { audienceLabel: cfg.audienceLabel } : {}),
+      ...(cfg?.audienceLabelEn ? { audienceLabelEn: cfg.audienceLabelEn } : {}),
+      engines: [...acctEngines],
+      mediaKinds: [...acctMediaKinds],
+      topicDomainCount: acctDomains.size,
+      topicCount: acctTopics.size,
+      deliveredSeriesCount,
+      planningSeriesCount,
+      plannedEpisodes,
+      sealedEpisodes,
+      graduatedSeriesCount,
+      liveVerifiedEpisodes,
+      liveOutdatedEpisodes,
+      stagedPendingEpisodes,
+      localOnlyEpisodes,
+      accountInventoryTotal,
+      vaultGib,
+      runnerState,
+      batchLabel,
+      totalViews,
+      totalCollects,
+      totalLikes,
+      totalComments,
+      totalShares,
+      totalRiseFans,
+      saveRatePct,
+    };
+  });
+
+  // Topic Domain Aggregation
+  const domainMap = new Map<
+    string,
+    {
+      label: string;
+      labelEn?: string;
+      accountIds: Set<string>;
+      engines: Set<string>;
+      mediaKinds: Set<AutoCastMediaKind>;
+      topics: Set<string>;
+      deliveredSeriesCount: number;
+      planningSeriesCount: number;
+      plannedEpisodes: number;
+      sealedEpisodes: number;
+      planningEpisodes: number;
+      graduatedSeriesCount: number;
+      liveVerifiedEpisodes: number;
+      stagedPendingEpisodes: number;
+      localOnlyEpisodes: number;
+      liveOutdatedEpisodes: number;
+      vaultBytes: number;
+      views: number;
+      collects: number;
+      likes: number;
+      riseFans: number;
+      topSeriesName: string | null;
+      topSeriesViews: number;
+      topSeriesScore: number;
+    }
+  >();
+
+  const globalTopics = new Set<string>();
+
+  for (const s of reconciledSeries) {
+    const domId = (s.topicDomainId || "general_content").trim();
+    const domLabel = (s.topicDomainLabel || "综合内容专题").trim();
+    const domLabelEn =
+      s.topicDomainLabelEn || (domId === "general_content" ? "General Content" : undefined);
+    const topicKey = (s.topicId || s.seriesId).trim();
+    if (topicKey) globalTopics.add(topicKey);
+
+    let agg = domainMap.get(domId);
+    if (!agg) {
+      agg = {
+        label: domLabel,
+        ...(domLabelEn ? { labelEn: domLabelEn } : {}),
+        accountIds: new Set<string>(),
+        engines: new Set<string>(),
+        mediaKinds: new Set<AutoCastMediaKind>(),
+        topics: new Set<string>(),
+        deliveredSeriesCount: 0,
+        planningSeriesCount: 0,
+        plannedEpisodes: 0,
+        sealedEpisodes: 0,
+        planningEpisodes: 0,
+        graduatedSeriesCount: 0,
+        liveVerifiedEpisodes: 0,
+        stagedPendingEpisodes: 0,
+        localOnlyEpisodes: 0,
+        liveOutdatedEpisodes: 0,
+        vaultBytes: 0,
+        views: 0,
+        collects: 0,
+        likes: 0,
+        riseFans: 0,
+        topSeriesName: null,
+        topSeriesViews: 0,
+        topSeriesScore: -1,
+      };
+      domainMap.set(domId, agg);
+    } else if (!agg.labelEn && domLabelEn) {
+      agg.labelEn = domLabelEn;
+    }
+
+    agg.accountIds.add(s.accountId || defaultAccountId);
+    if (s.engineId) agg.engines.add(s.engineId);
+    if (s.mediaKind) agg.mediaKinds.add(s.mediaKind);
+    if (topicKey) agg.topics.add(topicKey);
+
+    const hasDeliv = s.sealedCount > 0 || s.liveVerifiedCount > 0 || s.liveOutdatedCount > 0;
+    if (hasDeliv) {
+      agg.deliveredSeriesCount += 1;
+    } else {
+      agg.planningSeriesCount += 1;
+      agg.planningEpisodes += s.plannedCount;
+    }
+    agg.plannedEpisodes += s.plannedCount;
+    agg.sealedEpisodes += s.sealedCount;
+    if (s.graduated) agg.graduatedSeriesCount += 1;
+    agg.liveVerifiedEpisodes += s.liveVerifiedCount;
+    agg.stagedPendingEpisodes += s.stagedPendingCount;
+    agg.localOnlyEpisodes += s.localOnlyCount;
+    agg.liveOutdatedEpisodes += s.liveOutdatedCount;
+    agg.vaultBytes += Number(s.vaultBytes || 0);
+    agg.views += s.views;
+    agg.collects += s.collects;
+    agg.likes += s.likes;
+    agg.riseFans += s.riseFans;
+
+    const score = s.views + s.collects * 6 + s.sealedCount;
+    if (score > agg.topSeriesScore) {
+      agg.topSeriesScore = score;
+      agg.topSeriesName = s.displayName;
+      agg.topSeriesViews = s.views;
+    }
+  }
+
+  const topicDomains: AutoCastTopicDomainSummary[] = [...domainMap.entries()]
+    .map(([domainId, agg]) => ({
+      domainId,
+      label: agg.label,
+      ...(agg.labelEn ? { labelEn: agg.labelEn } : {}),
+      accountIds: [...agg.accountIds],
+      engines: agg.engines.size > 0 ? [...agg.engines] : ["med-autocast"],
+      mediaKinds: agg.mediaKinds.size > 0 ? [...agg.mediaKinds] : ["video"],
+      topicCount: agg.topics.size,
+      deliveredSeriesCount: agg.deliveredSeriesCount,
+      planningSeriesCount: agg.planningSeriesCount,
+      plannedEpisodes: agg.plannedEpisodes,
+      sealedEpisodes: agg.sealedEpisodes,
+      planningEpisodes: agg.planningEpisodes,
+      graduatedSeriesCount: agg.graduatedSeriesCount,
+      liveVerifiedEpisodes: agg.liveVerifiedEpisodes,
+      stagedPendingEpisodes: agg.stagedPendingEpisodes,
+      localOnlyEpisodes: agg.localOnlyEpisodes,
+      liveOutdatedEpisodes: agg.liveOutdatedEpisodes,
+      vaultGib: Math.round((agg.vaultBytes / 1024 ** 3) * 100) / 100,
+      views: agg.views,
+      collects: agg.collects,
+      likes: agg.likes,
+      riseFans: agg.riseFans,
+      saveRatePct: agg.views > 0 ? Math.round((agg.collects / agg.views) * 10_000) / 100 : 0,
+      topSeriesName: agg.topSeriesName,
+      topSeriesViews: agg.topSeriesViews,
+    }))
+    .sort(
+      (a, b) =>
+        b.sealedEpisodes - a.sealedEpisodes ||
+        b.views - a.views ||
+        b.plannedEpisodes - a.plannedEpisodes ||
+        a.domainId.localeCompare(b.domainId),
+    );
+
+  return {
+    matrixId,
+    registeredEngines: [...engineSet],
+    vault: meta?.vault ?? null,
+    accounts,
+    topicDomains,
+    totalTopicCount: globalTopics.size,
+  };
+}
+
 function reconcileAutoCastSnapshots(
   prod: AutoCastStoredProductionSnapshot | null,
   pub: AutoCastStoredPublishSnapshot | null,
@@ -107,12 +490,23 @@ function reconcileAutoCastSnapshots(
   headline: string;
   subheadline: string;
   funnel: AutoCastView["funnel"];
+  matrix: AutoCastMatrixView;
   reconciledSeries: AutoCastReconciledSeries[];
   upgradeCandidates: AutoCastUpgradeCandidate[];
 } {
+  const defaultAccountId =
+    prod?.matrixMeta?.accounts?.[0]?.accountId?.trim() ||
+    pub?.account?.accountId?.trim() ||
+    "default";
+  const acctCfgById = new Map<string, AutoCastMatrixAccountConfig>();
+  for (const acfg of prod?.matrixMeta?.accounts ?? []) {
+    if (acfg?.accountId) acctCfgById.set(acfg.accountId, acfg);
+  }
+
   const rawLedgerRows = pub?.ledgerEntries ?? [];
   const canonicalSeriesNums = new Set<string>();
   for (const row of rawLedgerRows) {
+    const rAcct = String(row.accountId || defaultAccountId).trim() || defaultAccountId;
     const sName = String(row.seriesDisplayName || "").trim();
     const epDir = String(row.episodeDir || "").trim();
     const num = extractEpNumPrefix(epDir);
@@ -125,14 +519,17 @@ function reconcileAutoCastSnapshots(
       !lower.includes("pilot") &&
       !lower.includes("prototype")
     ) {
-      canonicalSeriesNums.add(`${sName}::${num}`);
+      canonicalSeriesNums.add(`${rAcct}::${sName}::${num}`);
+      if (rAcct === defaultAccountId) {
+        canonicalSeriesNums.add(`${sName}::${num}`);
+      }
     }
   }
 
   let filteredPrototypeCount = Number(pub?.ledgerSummary.prototypeLiveRows ?? 0);
   const formalLedgerRows: AutoCastLedgerEntry[] = [];
   for (const row of rawLedgerRows) {
-    if (isStandalonePrototypeRow(row, canonicalSeriesNums)) {
+    if (isStandalonePrototypeRow(row, canonicalSeriesNums, defaultAccountId)) {
       if (pub?.ledgerSummary.prototypeLiveRows === undefined) {
         filteredPrototypeCount += 1;
       }
@@ -141,41 +538,67 @@ function reconcileAutoCastSnapshots(
     formalLedgerRows.push(row);
   }
 
+  const ledgerByAcctExactKey = new Map<string, AutoCastLedgerEntry>();
+  const ledgerByAcctSeriesNum = new Map<string, AutoCastLedgerEntry>();
   const ledgerByExactKey = new Map<string, AutoCastLedgerEntry>();
   const ledgerBySeriesNum = new Map<string, AutoCastLedgerEntry>();
   for (const row of formalLedgerRows) {
+    const rAcct = String(row.accountId || defaultAccountId).trim() || defaultAccountId;
     const sName = String(row.seriesDisplayName || "").trim();
     const epDir = String(row.episodeDir || "").trim();
     if (!sName || !epDir) continue;
-    ledgerByExactKey.set(`${sName}::${epDir}`, row);
+    ledgerByAcctExactKey.set(`${rAcct}::${sName}::${epDir}`, row);
     const numKey = extractEpNumPrefix(epDir);
-    if (numKey && !ledgerBySeriesNum.has(`${sName}::${numKey}`)) {
-      ledgerBySeriesNum.set(`${sName}::${numKey}`, row);
+    if (numKey && !ledgerByAcctSeriesNum.has(`${rAcct}::${sName}::${numKey}`)) {
+      ledgerByAcctSeriesNum.set(`${rAcct}::${sName}::${numKey}`, row);
+    }
+    if (rAcct === defaultAccountId) {
+      ledgerByExactKey.set(`${sName}::${epDir}`, row);
+      if (numKey && !ledgerBySeriesNum.has(`${sName}::${numKey}`)) {
+        ledgerBySeriesNum.set(`${sName}::${numKey}`, row);
+      }
     }
   }
 
+  const stagedByAcctExactSet = new Set<string>();
+  const stagedByAcctNumSet = new Set<string>();
   const stagedFirstPublishSet = new Set<string>();
   const stagedFirstPublishNumSet = new Set<string>();
   for (const item of pub?.queues.pendingFirstPublishItems ?? []) {
+    const qAcct = String(item.accountId || defaultAccountId).trim() || defaultAccountId;
     const sName = String(item.seriesDisplayName || "").trim();
     const epDir = String(item.episodeDir || "").trim();
     if (!sName) continue;
-    if (epDir) stagedFirstPublishSet.add(`${sName}::${epDir}`);
+    if (epDir) stagedByAcctExactSet.add(`${qAcct}::${sName}::${epDir}`);
     const numKey = extractEpNumPrefix(epDir || item.title);
-    if (numKey) stagedFirstPublishNumSet.add(`${sName}::${numKey}`);
+    if (numKey) stagedByAcctNumSet.add(`${qAcct}::${sName}::${numKey}`);
+    if (qAcct === defaultAccountId) {
+      if (epDir) stagedFirstPublishSet.add(`${sName}::${epDir}`);
+      if (numKey) stagedFirstPublishNumSet.add(`${sName}::${numKey}`);
+    }
   }
 
+  const trafficByAcctSeries = new Map<
+    string,
+    { views: number; collects: number; likes: number; riseFans: number }
+  >();
   const trafficBySeries = new Map<
     string,
     { views: number; collects: number; likes: number; riseFans: number }
   >();
   for (const m of pub?.metrics?.seriesMetrics ?? []) {
-    trafficBySeries.set(String(m.seriesDisplayName || "").trim(), {
+    const mAcct = String(m.accountId || defaultAccountId).trim() || defaultAccountId;
+    const sName = String(m.seriesDisplayName || "").trim();
+    const tObj = {
       views: Number(m.views || 0),
       collects: Number(m.collects || 0),
       likes: Number(m.likes || 0),
       riseFans: Number(m.riseFans || 0),
-    });
+    };
+    trafficByAcctSeries.set(`${mAcct}::${sName}`, tObj);
+    if (mAcct === defaultAccountId) {
+      trafficBySeries.set(sName, tObj);
+    }
   }
 
   const reconciledSeries: AutoCastReconciledSeries[] = [];
@@ -196,13 +619,18 @@ function reconcileAutoCastSnapshots(
 
   if (prod && Array.isArray(prod.series) && prod.series.length > 0) {
     for (const s of prod.series) {
+      const sAccountId = String(s.accountId || defaultAccountId).trim() || defaultAccountId;
+      const acctCfg = acctCfgById.get(sAccountId);
+      const isDefaultAcct = sAccountId === defaultAccountId;
       const displayName = String(s.displayName || s.seriesId).trim();
-      const traffic = trafficBySeries.get(displayName) ?? {
-        views: 0,
-        collects: 0,
-        likes: 0,
-        riseFans: 0,
-      };
+      const traffic =
+        trafficByAcctSeries.get(`${sAccountId}::${displayName}`) ??
+        (isDefaultAcct ? trafficBySeries.get(displayName) : undefined) ?? {
+          views: 0,
+          collects: 0,
+          likes: 0,
+          riseFans: 0,
+        };
       const recEps: AutoCastReconciledEpisode[] = [];
       let sLiveVerified = 0;
       let sLiveOutdated = 0;
@@ -214,11 +642,18 @@ function reconcileAutoCastSnapshots(
       for (const ep of sortedEps) {
         const epDir = String(ep.episodeDir || "").trim();
         const numKey = extractEpNumPrefix(epDir || ep.episodeId) || String(ep.number).padStart(2, "0");
+        const acctExactKey = `${sAccountId}::${displayName}::${epDir}`;
+        const acctFallbackKey = `${sAccountId}::${displayName}::${numKey}`;
         const exactKey = `${displayName}::${epDir}`;
         const fallbackKey = `${displayName}::${numKey}`;
-        const ledgerRow = ledgerByExactKey.get(exactKey) ?? ledgerBySeriesNum.get(fallbackKey) ?? null;
+        const ledgerRow =
+          ledgerByAcctExactKey.get(acctExactKey) ??
+          ledgerByAcctSeriesNum.get(acctFallbackKey) ??
+          (isDefaultAcct ? (ledgerByExactKey.get(exactKey) ?? ledgerBySeriesNum.get(fallbackKey)) : undefined) ??
+          null;
         if (ledgerRow) {
-          matchedLedgerKeys.add(`${ledgerRow.seriesDisplayName}::${ledgerRow.episodeDir}`);
+          const rAcct = String(ledgerRow.accountId || defaultAccountId).trim() || defaultAccountId;
+          matchedLedgerKeys.add(`${rAcct}::${ledgerRow.seriesDisplayName}::${ledgerRow.episodeDir}`);
         }
 
         const localSha = normalizeSha(ep.videoSha256);
@@ -249,7 +684,9 @@ function reconcileAutoCastSnapshots(
           }
         } else if (isSealed) {
           const isStaged =
-            stagedFirstPublishSet.has(exactKey) || stagedFirstPublishNumSet.has(fallbackKey);
+            stagedByAcctExactSet.has(acctExactKey) ||
+            stagedByAcctNumSet.has(acctFallbackKey) ||
+            (isDefaultAcct && (stagedFirstPublishSet.has(exactKey) || stagedFirstPublishNumSet.has(fallbackKey)));
           if (isStaged) {
             stage = "staged_pending_publish";
             sStagedPending += 1;
@@ -291,9 +728,25 @@ function reconcileAutoCastSnapshots(
       const graduated = sHasAnyDelivery && sPlanned > 0 && sLiveVerified >= sPlanned && sLiveOutdated === 0;
       if (graduated) graduatedSeriesCount += 1;
 
+      const sDomainId = (s.topicDomainId || "general_content").trim();
+      const sDomainLabel = (s.topicDomainLabel || "综合内容专题").trim();
+      const sDomainLabelEn =
+        s.topicDomainLabelEn || (sDomainId === "general_content" ? "General Content" : undefined);
+
       reconciledSeries.push({
         seriesId: s.seriesId,
         displayName,
+        accountId: sAccountId,
+        accountName: acctCfg?.displayName || (isDefaultAcct ? pub?.account.name : undefined) || sAccountId,
+        ...(acctCfg?.displayNameEn ? { accountNameEn: acctCfg.displayNameEn } : {}),
+        channelId: s.channelId || acctCfg?.channels?.[0]?.channelId || "default",
+        engineId: s.engineId || acctCfg?.engines?.[0] || "med-autocast",
+        mediaKind: s.mediaKind || acctCfg?.channels?.[0]?.mediaKind || "video",
+        topicId: (s.topicId || s.seriesId).trim(),
+        topicDomainId: sDomainId,
+        topicDomainLabel: sDomainLabel,
+        ...(sDomainLabelEn ? { topicDomainLabelEn: sDomainLabelEn } : {}),
+        vaultBytes: Number(s.vaultBytes || 0),
         styleId: s.styleId,
         plannedCount: sPlanned,
         sealedCount: sSealed,
@@ -313,17 +766,24 @@ function reconcileAutoCastSnapshots(
   } else if (pub && formalLedgerRows.length > 0) {
     const grouped = new Map<string, AutoCastLedgerEntry[]>();
     for (const row of formalLedgerRows) {
-      const list = grouped.get(row.seriesDisplayName) ?? [];
+      const rAcct = String(row.accountId || defaultAccountId).trim() || defaultAccountId;
+      const gKey = `${rAcct}::${row.seriesDisplayName}`;
+      const list = grouped.get(gKey) ?? [];
       list.push(row);
-      grouped.set(row.seriesDisplayName, list);
+      grouped.set(gKey, list);
     }
-    for (const [displayName, rows] of grouped.entries()) {
-      const traffic = trafficBySeries.get(displayName) ?? {
-        views: 0,
-        collects: 0,
-        likes: 0,
-        riseFans: 0,
-      };
+    for (const [gKey, rows] of grouped.entries()) {
+      const sepIdx = gKey.indexOf("::");
+      const rAcct = sepIdx >= 0 ? gKey.slice(0, sepIdx) : defaultAccountId;
+      const displayName = sepIdx >= 0 ? gKey.slice(sepIdx + 2) : gKey;
+      const traffic =
+        trafficByAcctSeries.get(`${rAcct}::${displayName}`) ??
+        (rAcct === defaultAccountId ? trafficBySeries.get(displayName) : undefined) ?? {
+          views: 0,
+          collects: 0,
+          likes: 0,
+          riseFans: 0,
+        };
       const sortedRows = [...rows].sort((a, b) => a.episodeDir.localeCompare(b.episodeDir));
       const eps: AutoCastReconciledEpisode[] = sortedRows.map((r, idx) => {
         const num = Number(extractEpNumPrefix(r.episodeDir) || idx);
@@ -356,6 +816,16 @@ function reconcileAutoCastSnapshots(
       reconciledSeries.push({
         seriesId: displayName,
         displayName,
+        accountId: rAcct,
+        accountName: pub.accountsPublish?.[rAcct]?.displayName || pub.account.name || rAcct,
+        channelId: "default",
+        engineId: "med-autocast",
+        mediaKind: "video",
+        topicId: displayName,
+        topicDomainId: "general_content",
+        topicDomainLabel: "综合内容专题",
+        topicDomainLabelEn: "General Content",
+        vaultBytes: 0,
         styleId,
         plannedCount: rows.length,
         sealedCount: rows.length,
@@ -413,6 +883,10 @@ function reconcileAutoCastSnapshots(
       return {
         seriesId: s.seriesId,
         displayName: s.displayName,
+        ...(s.accountId ? { accountId: s.accountId } : {}),
+        ...(s.topicDomainId ? { topicDomainId: s.topicDomainId } : {}),
+        ...(s.topicDomainLabel ? { topicDomainLabel: s.topicDomainLabel } : {}),
+        ...(s.topicDomainLabelEn ? { topicDomainLabelEn: s.topicDomainLabelEn } : {}),
         currentStyleId: s.styleId,
         episodeCount: s.plannedCount,
         outdatedOrCollageCount: s.liveOutdatedCount,
@@ -425,7 +899,9 @@ function reconcileAutoCastSnapshots(
       };
     })
     .sort((a, b) => b.priorityScore - a.priorityScore)
-    .slice(0, 10);
+    .slice(0, 20);
+
+  const matrix = buildMatrixAggregation(prod, pub, reconciledSeries, defaultAccountId);
 
   let overallState: HealthState = "unknown";
   let headline = "等待双机旁路采集器首次推送产线与台账快照";
@@ -519,6 +995,7 @@ function reconcileAutoCastSnapshots(
       papercutLiveEpisodes,
       graduatedSeriesCount,
     },
+    matrix,
     reconciledSeries,
     upgradeCandidates,
   };
@@ -532,15 +1009,29 @@ function upsertHistoryDay(
 ): AutoCastHistoryDay[] {
   const map = new Map<string, AutoCastHistoryDay>(existing.map((d) => [d.dayUtc, { ...d }]));
   const prev = map.get(dayUtc);
+  const acctPubList = Object.values(pub?.accountsPublish ?? {});
+  const aggViews =
+    acctPubList.length > 0
+      ? acctPubList.reduce((acc, a) => acc + Number(a.totalViews || 0), 0)
+      : (pub?.metrics?.totalViews ?? 0);
+  const aggCollects =
+    acctPubList.length > 0
+      ? acctPubList.reduce((acc, a) => acc + Number(a.totalCollects || 0), 0)
+      : (pub?.metrics?.totalCollects ?? 0);
+  const aggFans =
+    acctPubList.length > 0
+      ? acctPubList.reduce((acc, a) => acc + Number(a.totalRiseFans || 0), 0)
+      : (pub?.metrics?.totalRiseFans ?? 0);
+
   const nextRow: AutoCastHistoryDay = {
     dayUtc,
     sealedEpisodes: funnel.sealedEpisodes > 0 ? funnel.sealedEpisodes : (prev?.sealedEpisodes ?? 0),
     liveTotalEpisodes: funnel.liveTotalEpisodes > 0 ? funnel.liveTotalEpisodes : (prev?.liveTotalEpisodes ?? 0),
     liveAlignedEpisodes: funnel.liveAlignedEpisodes > 0 ? funnel.liveAlignedEpisodes : (prev?.liveAlignedEpisodes ?? 0),
     papercutLiveEpisodes: funnel.papercutLiveEpisodes > 0 ? funnel.papercutLiveEpisodes : (prev?.papercutLiveEpisodes ?? 0),
-    totalViews: Math.max(pub?.metrics?.totalViews ?? 0, prev?.totalViews ?? 0),
-    totalCollects: Math.max(pub?.metrics?.totalCollects ?? 0, prev?.totalCollects ?? 0),
-    totalRiseFans: Math.max(pub?.metrics?.totalRiseFans ?? 0, prev?.totalRiseFans ?? 0),
+    totalViews: Math.max(aggViews, prev?.totalViews ?? 0),
+    totalCollects: Math.max(aggCollects, prev?.totalCollects ?? 0),
+    totalRiseFans: Math.max(aggFans, prev?.totalRiseFans ?? 0),
   };
   map.set(dayUtc, nextRow);
   return [...map.values()].sort((a, b) => a.dayUtc.localeCompare(b.dayUtc)).slice(-90);
@@ -624,6 +1115,7 @@ export async function buildAutoCastView(
     prodSyncMinutes: computeMinutesSince(bundle.production?.receivedAt, nowMs),
     pubSyncMinutes: computeMinutesSince(bundle.publish?.receivedAt, nowMs),
     funnel: rec.funnel,
+    matrix: rec.matrix,
     production: bundle.production,
     publish: bundle.publish,
     reconciledSeries: rec.reconciledSeries,
@@ -716,8 +1208,8 @@ export async function persistAutoCastPublishSnapshot(
     try {
       alertRes = await sendOwnerOnlyHomeInfraAlert(env, target.tenantEmail, {
         kind: "stale_alert",
-        subject: "[红线告警] 视频产线台账检测到重复笔记或剧集 - OPL Status",
-        title: "视频产线单写者对账红线触发",
+        subject: "[红线告警] 内容矩阵台账检测到重复笔记或剧集 - OPL Status",
+        title: "内容矩阵单写者对账红线触发",
         summary: summaryText,
         details: [
           `上报节点：${stored.collectorHost}`,
@@ -753,8 +1245,8 @@ export async function persistAutoCastPublishSnapshot(
       try {
         alertRes = await sendOwnerOnlyHomeInfraAlert(env, target.tenantEmail, {
           kind: "recovered",
-          subject: "[恢复] 视频发布流水线已恢复正常 - OPL Status",
-          title: "视频产线告警解除",
+          subject: "[恢复] 内容发布流水线已恢复正常 - OPL Status",
+          title: "内容矩阵产线告警解除",
           summary: `发布节点 ${stored.collectorHost} 已恢复正常上报（当前执行态：${stored.runner.state}，正式系列线上已核验 ${rec.funnel.liveTotalEpisodes} 集）。`,
           details: [
             `原告警起点：${nextDeadman.alertSince ?? "未知"}`,
@@ -838,6 +1330,7 @@ export async function handleIngestAutoCastProduction(request: Request, env: Env)
     tenantSub: auth.tenantSub,
     side: "production",
     collectorHost: res.stored.collectorHost,
+    accountsCount: res.stored.matrixMeta?.accounts?.length ?? 1,
     seriesCount: res.stored.summary.sealedSeriesCount ?? res.stored.summary.totalSeries,
     planningSeriesCount: res.stored.summary.planningSeriesCount ?? 0,
     sealedEpisodes: res.stored.summary.totalSealedEpisodes,
@@ -923,7 +1416,7 @@ async function evaluateSingleTenantAutoCastDeadman(
     try {
       alertRes = await sendOwnerOnlyHomeInfraAlert(env, space.tenantEmail, {
         kind: "stale_alert",
-        subject: `[卡死告警] 视频发布批次停滞 (${stallMin}m) - OPL Status`,
+        subject: `[卡死告警] 内容发布批次停滞 (${stallMin}m) - OPL Status`,
         title: "活跃发布批次停滞告警",
         summary: summaryText,
         details: [
@@ -986,11 +1479,12 @@ export async function handleTestAutoCastAlert(request: Request, env: Env): Promi
 
   const result = await sendOwnerOnlyHomeInfraAlert(env, recipientEmail, {
     kind: "test",
-    subject: "[测试] 视频产线监控告警通道验证 - OPL Status",
-    title: "视频产线总控告警验证",
+    subject: "[测试] 内容矩阵产线监控告警通道验证 - OPL Status",
+    title: "内容矩阵产线总控告警验证",
     summary: `由租户 ${session.email} 触发的产线告警连通性验证（仅投递至你的专属邮件与 OPL Link HPKE 加密推送）。`,
     details: [
       `租户隔离：owner_sub=${target.tenantSub}（AES-256-GCM 密文金库）`,
+      `纳管账号：${rec.matrix.accounts.length} 个 · 主题域：${rec.matrix.topicDomains.length} 个`,
       `正式已交付：${rec.funnel.totalSeries} 季 / ${rec.funnel.sealedEpisodes} 集`,
       `线上已核验：${rec.funnel.liveTotalEpisodes} 集（SHA-256 对齐 ${rec.funnel.liveAlignedEpisodes} 集）`,
       `智能静默策略：休眠空闲零打扰，仅在活跃发布批次停滞 ≥${staleMin} 分钟或触发重复红线时推送`,
