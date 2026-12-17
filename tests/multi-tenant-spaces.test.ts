@@ -3,8 +3,10 @@ import { handleHttpRequest } from "../src/api.ts";
 import { handleOidcCallback, sha256Base64Url, sha256Hex, signPayload } from "../src/auth/oidc.ts";
 import { setKvCache } from "../src/storage.ts";
 import { openTenantJson } from "../src/tenant/vault.ts";
-import type { Env, HomeInfraPayload } from "../src/types.ts";
+import type { AutoCastView, Env, HomeInfraPayload } from "../src/types.ts";
 import { buildHomeTopologyGraph, buildMultiSiteTopologyGraph } from "../web/home-infra/graph-builder.ts";
+import { resetCachedOplLangForTests, setUiLocale } from "../web/shared/i18n.ts";
+import { renderAutoCastPage } from "../web/views/autocast.ts";
 import { createTestD1 } from "./d1-mock.ts";
 import { makeEnv } from "./helpers.ts";
 
@@ -781,6 +783,463 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
       expect(adminSyncCalls).toEqual(["operator@example.org"]);
     } finally {
       vi.restoreAllMocks();
+    }
+  });
+
+  it("aggregates multi-account & multi-topic content matrix inventory and playback metrics without cross-account collisions", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      TENANT_VAULT_KEY: "matrix-multi-acct-topic-secret-key-32c!!",
+    });
+    const cookie = await issueSignedTestSessionCookie(env, {
+      sub: "6",
+      email: "matrix-owner@example.org",
+      name: "Matrix Owner",
+      role: "admin",
+    });
+
+    const tkResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/tenant/tokens`, {
+        method: "POST",
+        headers: { Origin: env.APP_ORIGIN, Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "matrix-sync", scopes: ["autocast"] }),
+      }),
+      env,
+    );
+    const { token } = (await tkResp.json()) as { token: string };
+
+    const prodResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/ingest/autocast/production`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          collectorHost: "workshop-mac",
+          collectedAt: "2026-12-17T07:00:00Z",
+          matrixMeta: {
+            matrixId: "opl-ops-content-matrix",
+            registeredEngines: ["med-autocast", "opl-slideforge"],
+            vault: {
+              vaultId: "nas-content-vault",
+              totalVaultGib: 11.11,
+              freeTib: 41.2,
+              studioScratchMib: 0,
+              archiveBlueprintsMib: 122.04,
+            },
+            accounts: [
+              {
+                accountId: "public-health",
+                displayName: "大众健康剧场",
+                displayNameEn: "Public Health Theatre",
+                status: "active",
+                primaryPlatform: "xiaohongshu",
+                secondaryPlatforms: ["bilibili"],
+                audienceLabel: "大众慢病科普",
+                audienceLabelEn: "Public Chronic Care",
+                engines: ["med-autocast"],
+              },
+              {
+                accountId: "clinician-pro",
+                displayName: "临床循证图谱",
+                displayNameEn: "Clinical Evidence Atlas",
+                status: "planning",
+                primaryPlatform: "xiaohongshu",
+                secondaryPlatforms: ["wechat_channels"],
+                audienceLabel: "临床医师循证速览",
+                audienceLabelEn: "Clinician Evidence Briefs",
+                engines: ["med-autocast", "opl-slideforge"],
+                channels: [
+                  {
+                    channelId: "trials-and-med-ai",
+                    title: "顶刊RCT与医学AI",
+                    titleEn: "Top-Journal RCTs & Med AI",
+                    engineId: "opl-slideforge",
+                    mediaKind: "image_carousel",
+                  },
+                ],
+              },
+            ],
+          },
+          summary: {
+            totalSeries: 2,
+            sealedSeriesCount: 2,
+            planningSeriesCount: 1,
+            planningEpisodesCount: 4,
+            totalPlannedEpisodes: 4,
+            totalSealedEpisodes: 4,
+            papercutSeries: 2,
+            papercutEpisodes: 4,
+            t1VividEpisodes: 0,
+            collageEpisodes: 0,
+            catalogCheckOk: true,
+            qualityDebtCount: 0,
+            latestWaveQaAvg: 49.0,
+          },
+          series: [
+            {
+              seriesId: "cardio_bp",
+              displayName: "Hypertension Guide",
+              accountId: "public-health",
+              engineId: "med-autocast",
+              mediaKind: "video",
+              topicId: "hypertension",
+              topicDomainId: "cardio_cerebrovascular",
+              topicDomainLabel: "心脑血管与血压血脂",
+              topicDomainLabelEn: "Cardiovascular & Cerebrovascular",
+              vaultBytes: 536870912,
+              styleId: "papercut_theatre",
+              plannedCount: 2,
+              sealedCount: 2,
+              episodes: [
+                {
+                  episodeId: "01",
+                  number: 1,
+                  title: "Morning BP Peak",
+                  episodeDir: "01_morning_bp",
+                  styleId: "papercut_theatre",
+                  tier: "papercut_60s",
+                  videoSha256: "1111aaaa2222bbbb",
+                  coverSha256: null,
+                  hasPackage: true,
+                },
+                {
+                  episodeId: "02",
+                  number: 2,
+                  title: "Home Cuff Guide",
+                  episodeDir: "02_cuff_guide",
+                  styleId: "papercut_theatre",
+                  tier: "papercut_60s",
+                  videoSha256: "2222aaaa3333bbbb",
+                  coverSha256: null,
+                  hasPackage: true,
+                },
+              ],
+            },
+            {
+              seriesId: "sleep_circadian",
+              displayName: "Circadian Reset",
+              accountId: "public-health",
+              engineId: "med-autocast",
+              mediaKind: "video",
+              topicId: "insomnia",
+              topicDomainId: "neuro_mental_sleep",
+              topicDomainLabel: "神经、情绪与睡眠医学",
+              topicDomainLabelEn: "Neurology, Mood & Sleep",
+              vaultBytes: 268435456,
+              styleId: "papercut_theatre",
+              plannedCount: 2,
+              sealedCount: 2,
+              episodes: [
+                {
+                  episodeId: "01",
+                  number: 1,
+                  title: "Melatonin Window",
+                  episodeDir: "01_melatonin",
+                  styleId: "papercut_theatre",
+                  tier: "papercut_60s",
+                  videoSha256: "3333aaaa4444bbbb",
+                  coverSha256: null,
+                  hasPackage: true,
+                },
+                {
+                  episodeId: "02",
+                  number: 2,
+                  title: "CBT-I Basics",
+                  episodeDir: "02_cbti",
+                  styleId: "papercut_theatre",
+                  tier: "papercut_60s",
+                  videoSha256: "4444aaaa5555bbbb",
+                  coverSha256: null,
+                  hasPackage: true,
+                },
+              ],
+            },
+            {
+              seriesId: "pro_bp_rct",
+              displayName: "Hypertension Guide",
+              accountId: "clinician-pro",
+              channelId: "trials-and-med-ai",
+              engineId: "opl-slideforge",
+              mediaKind: "image_carousel",
+              topicId: "intensive_bp_rct",
+              topicDomainId: "clinical_evidence_ai",
+              topicDomainLabel: "临床指南、顶刊RCT与医学AI",
+              topicDomainLabelEn: "Clinical Guidelines, RCTs & Medical AI",
+              vaultBytes: 0,
+              styleId: "clinical_evidence_stage",
+              plannedCount: 4,
+              sealedCount: 0,
+              episodes: [
+                {
+                  episodeId: "01",
+                  number: 1,
+                  title: "SPRINT vs STEP Trial",
+                  episodeDir: "01_sprint_step",
+                  styleId: "clinical_evidence_stage",
+                  tier: "papercut_60s",
+                  videoSha256: null,
+                  coverSha256: null,
+                  hasPackage: false,
+                },
+              ],
+            },
+          ],
+        }),
+      }),
+      env,
+    );
+    expect(prodResp.status).toBe(200);
+    const prodJson = (await prodResp.json()) as { accountsCount: number; planningSeriesCount: number };
+    expect(prodJson.accountsCount).toBe(2);
+    expect(prodJson.planningSeriesCount).toBe(1);
+
+    await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/ingest/autocast/publish`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          collectorHost: "steward-mac",
+          collectedAt: "2026-12-17T07:01:00Z",
+          account: {
+            accountId: "public-health",
+            name: "大众健康剧场",
+            nameEn: "Public Health Theatre",
+            uid: "u-pub",
+            inventoryTotal: 120,
+          },
+          accountsPublish: {
+            "public-health": {
+              accountId: "public-health",
+              displayName: "大众健康剧场",
+              displayNameEn: "Public Health Theatre",
+              status: "active",
+              inventoryTotal: 120,
+              liveRows: 3,
+              verifiedRows: 3,
+              pendingFirstPublishCount: 1,
+              pendingUpdatesCount: 0,
+              totalViews: 95000,
+              totalCollects: 2850,
+              totalLikes: 4100,
+              totalRiseFans: 320,
+            },
+            "clinician-pro": {
+              accountId: "clinician-pro",
+              displayName: "临床循证图谱",
+              displayNameEn: "Clinical Evidence Atlas",
+              status: "planning",
+              inventoryTotal: 0,
+              liveRows: 0,
+              verifiedRows: 0,
+              pendingFirstPublishCount: 0,
+              pendingUpdatesCount: 0,
+              totalViews: 0,
+              totalCollects: 0,
+              totalLikes: 0,
+              totalRiseFans: 0,
+            },
+          },
+          ledgerSummary: {
+            totalLiveRows: 3,
+            verifiedRows: 3,
+            papercutLiveRows: 3,
+            collageLiveRows: 0,
+            dupNotes: 0,
+            dupEpisodes: 0,
+            unresolvedTasks: 0,
+            failedTasksRecent: 0,
+          },
+          queues: {
+            pendingFirstPublishCount: 1,
+            pendingFirstPublishAuthorized: true,
+            pendingFirstPublishItems: [
+              {
+                accountId: "public-health",
+                kind: "first_publish",
+                seriesDisplayName: "Circadian Reset",
+                episodeDir: "02_cbti",
+                title: "CBT-I Basics",
+              },
+            ],
+            pendingUpdatesCount: 0,
+            pendingUpdatesItems: [],
+          },
+          runner: { state: "idle", logTail: [] },
+          gates: {
+            screenLocked: false,
+            caffeinateActive: true,
+            opencliDaemonActive: true,
+            batchLockHeld: false,
+            queuePaused: false,
+            diskFreeGib: 220,
+            diskUsedPct: 38,
+            load1: 0.6,
+          },
+          ledgerEntries: [
+            {
+              accountId: "public-health",
+              seriesDisplayName: "Hypertension Guide",
+              episodeDir: "01_morning_bp",
+              noteId: "n101",
+              styleId: "papercut_theatre",
+              status: "verified",
+              videoSha256: "1111aaaa2222bbbb",
+              coverSha256: null,
+            },
+            {
+              accountId: "public-health",
+              seriesDisplayName: "Hypertension Guide",
+              episodeDir: "02_cuff_guide",
+              noteId: "n102",
+              styleId: "papercut_theatre",
+              status: "verified",
+              videoSha256: "2222aaaa3333bbbb",
+              coverSha256: null,
+            },
+            {
+              accountId: "public-health",
+              seriesDisplayName: "Circadian Reset",
+              episodeDir: "01_melatonin",
+              noteId: "n201",
+              styleId: "papercut_theatre",
+              status: "verified",
+              videoSha256: "3333aaaa4444bbbb",
+              coverSha256: null,
+            },
+          ],
+          metrics: {
+            refreshedAt: "2026-12-17T07:00:00Z",
+            accountNotesTotal: 120,
+            ledgerMatchedNotes: 3,
+            totalViews: 95000,
+            totalCollects: 2850,
+            totalLikes: 4100,
+            totalComments: 180,
+            totalShares: 620,
+            totalRiseFans: 320,
+            seriesMetrics: [
+              {
+                accountId: "public-health",
+                seriesDisplayName: "Hypertension Guide",
+                noteCount: 2,
+                views: 60000,
+                collects: 1950,
+                likes: 2700,
+                comments: 110,
+                shares: 400,
+                riseFans: 210,
+                avgViewTimeSec: 41.2,
+              },
+              {
+                accountId: "public-health",
+                seriesDisplayName: "Circadian Reset",
+                noteCount: 1,
+                views: 35000,
+                collects: 900,
+                likes: 1400,
+                comments: 70,
+                shares: 220,
+                riseFans: 110,
+                avgViewTimeSec: 38.5,
+              },
+            ],
+            topEpisodes: [
+              {
+                accountId: "public-health",
+                seriesDisplayName: "Hypertension Guide",
+                episode: "01",
+                title: "Morning BP Peak",
+                noteId: "n101",
+                views: 42000,
+                collects: 1400,
+                likes: 1900,
+                riseFans: 150,
+                avgViewTimeSec: 43.0,
+              },
+            ],
+          },
+        }),
+      }),
+      env,
+    );
+
+    const statusResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/status`, { headers: { Cookie: cookie } }),
+      env,
+    );
+    const statusJson = (await statusResp.json()) as { autoCast: AutoCastView };
+    const ac = statusJson.autoCast;
+    expect(ac.matrix).toBeDefined();
+    expect(ac.matrix!.accounts.length).toBe(2);
+    expect(ac.matrix!.topicDomains.length).toBe(3);
+    expect(ac.matrix!.registeredEngines).toEqual(["med-autocast", "opl-slideforge"]);
+
+    const pubAcct = ac.matrix!.accounts.find((a) => a.accountId === "public-health")!;
+    const proAcct = ac.matrix!.accounts.find((a) => a.accountId === "clinician-pro")!;
+    expect(pubAcct.sealedEpisodes).toBe(4);
+    expect(pubAcct.liveVerifiedEpisodes).toBe(3);
+    expect(pubAcct.stagedPendingEpisodes).toBe(1);
+    expect(pubAcct.totalViews).toBe(95000);
+    expect(pubAcct.saveRatePct).toBe(3);
+
+    // Ensure clinician-pro's "Hypertension Guide" did NOT collide with public-health's ledger or traffic!
+    expect(proAcct.planningSeriesCount).toBe(1);
+    expect(proAcct.sealedEpisodes).toBe(0);
+    expect(proAcct.liveVerifiedEpisodes).toBe(0);
+    expect(proAcct.totalViews).toBe(0);
+
+    // Verify DOM rendering in zh-CN and CJK-free en mode (including pre-launch account drilldown)
+    const mockRoot = {
+      innerHTML: "",
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement;
+
+    try {
+      setUiLocale("zh-CN");
+      renderAutoCastPage(
+        mockRoot,
+        { generatedAt: "2026-12-17T07:02:00Z", autoCast: ac },
+        {
+          filter: "delivered",
+          search: "",
+          selectedEpisodeKey: null,
+          showPendingQueues: true,
+          notice: "",
+          selectedAccountId: null,
+          selectedTopicDomainId: null,
+          topicSort: "views",
+        },
+        { onStateChange: () => {}, onTestAlert: async () => {} },
+      );
+      expect(mockRoot.innerHTML).toContain("大众健康剧场");
+      expect(mockRoot.innerHTML).toContain("临床循证图谱");
+      expect(mockRoot.innerHTML).toContain("心脑血管与血压血脂");
+      expect(mockRoot.innerHTML).toContain("opl-slideforge");
+
+      // Drill down into clinician-pro in English mode: auto-reveals planned series & emits 0 CJK
+      setUiLocale("en");
+      renderAutoCastPage(
+        mockRoot,
+        { generatedAt: "2026-12-17T07:02:00Z", autoCast: ac },
+        {
+          filter: "delivered",
+          search: "",
+          selectedEpisodeKey: null,
+          showPendingQueues: false,
+          notice: "",
+          selectedAccountId: "clinician-pro",
+          selectedTopicDomainId: null,
+          topicSort: "inventory",
+        },
+        { onStateChange: () => {}, onTestAlert: async () => {} },
+      );
+      expect(mockRoot.innerHTML).toContain("Clinical Evidence Atlas");
+      expect(mockRoot.innerHTML).toContain("Clinical Guidelines, RCTs &amp; Medical AI");
+      expect(mockRoot.innerHTML).toContain("Carousel");
+      expect(mockRoot.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
+    } finally {
+      setUiLocale("zh-CN");
+      resetCachedOplLangForTests();
     }
   });
 });

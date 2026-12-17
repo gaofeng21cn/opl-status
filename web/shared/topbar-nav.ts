@@ -68,16 +68,18 @@ export function collectPrivateSpaceMenuItems(
 
   if (data.autoCast || currentView === "autocast") {
     const ac = data.autoCast;
-    const badge =
+    const acctCount = ac?.matrix?.accounts.length ?? 0;
+    const epRatio =
       ac && ac.funnel.liveTotalEpisodes > 0
         ? `${ac.funnel.liveTotalEpisodes}/${ac.funnel.sealedEpisodes || ac.funnel.liveTotalEpisodes}`
         : "";
+    const badge = acctCount > 1 && epRatio ? `${acctCount} · ${epRatio}` : epRatio;
     items.push({
       view: "autocast",
       href: "/autocast",
-      label: tr("科普视频产线", "Content Pipeline"),
-      shortLabel: tr("科普产线", "Pipeline"),
-      subtitle: tr("生产漏斗、封板剧集与全平台发布对账", "Production funnel & publishing ledger"),
+      label: tr("内容矩阵产线", "Content Matrix"),
+      shortLabel: tr("内容矩阵", "Matrix"),
+      subtitle: tr("多账号矩阵、多主题库存与播放总控", "Multi-account & multi-topic content matrix"),
       ...(badge ? { badge } : {}),
       dotState: ac?.overallState ?? "unknown",
     });

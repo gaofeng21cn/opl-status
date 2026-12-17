@@ -904,13 +904,51 @@ export interface HomeInfraView {
   sharedSpace?: SharedSpaceMeta;
 }
 
-export type AutoCastStyleId = "papercut_theatre" | "paper_collage" | (string & {});
+export type AutoCastStyleId = "papercut_theatre" | "paper_collage" | "clinical_evidence_stage" | (string & {});
+export type AutoCastMediaKind = "video" | "image_carousel" | "article" | "deck_pdf" | "audio" | (string & {});
 export type AutoCastEpisodeStage =
   | "live_verified"
   | "live_outdated"
   | "staged_pending_publish"
   | "local_sealed_only"
   | "planned";
+
+export interface AutoCastMatrixChannelConfig {
+  channelId: string;
+  title: string;
+  titleEn?: string;
+  engineId?: string;
+  mediaKind?: AutoCastMediaKind;
+}
+
+export interface AutoCastMatrixAccountConfig {
+  accountId: string;
+  displayName: string;
+  displayNameEn?: string;
+  status: "active" | "planning" | "paused" | (string & {});
+  primaryPlatform: string;
+  secondaryPlatforms?: string[];
+  audienceLabel?: string;
+  audienceLabelEn?: string;
+  engines?: string[];
+  channels?: AutoCastMatrixChannelConfig[];
+}
+
+export interface AutoCastMatrixVaultInfo {
+  vaultId: string;
+  nasDevice?: string | null;
+  totalVaultGib: number;
+  freeTib?: number | null;
+  studioScratchMib?: number | null;
+  archiveBlueprintsMib?: number | null;
+}
+
+export interface AutoCastMatrixMeta {
+  matrixId: string;
+  registeredEngines: string[];
+  vault?: AutoCastMatrixVaultInfo | null;
+  accounts: AutoCastMatrixAccountConfig[];
+}
 
 export interface AutoCastProductionEpisodeItem {
   episodeId: string;
@@ -929,7 +967,15 @@ export interface AutoCastProductionEpisodeItem {
 export interface AutoCastProductionSeriesItem {
   seriesId: string;
   displayName: string;
+  accountId?: string;
+  channelId?: string;
+  engineId?: string;
+  mediaKind?: AutoCastMediaKind;
   topicId?: string;
+  topicDomainId?: string;
+  topicDomainLabel?: string;
+  topicDomainLabelEn?: string;
+  vaultBytes?: number;
   styleId: AutoCastStyleId;
   plannedCount: number;
   sealedCount: number;
@@ -939,6 +985,7 @@ export interface AutoCastProductionSeriesItem {
 export interface AutoCastProductionPayload {
   collectorHost: string;
   collectedAt: string;
+  matrixMeta?: AutoCastMatrixMeta | null;
   summary: {
     totalSeries: number;
     sealedSeriesCount?: number;
@@ -977,6 +1024,7 @@ export interface AutoCastStoredProductionSnapshot extends AutoCastProductionPayl
 }
 
 export interface AutoCastLedgerEntry {
+  accountId?: string;
   seriesDisplayName: string;
   episodeDir: string;
   noteId: string;
@@ -988,6 +1036,7 @@ export interface AutoCastLedgerEntry {
 }
 
 export interface AutoCastPendingQueueItem {
+  accountId?: string;
   kind: "first_publish" | "in_place_update";
   seriesDisplayName: string;
   episodeDir: string;
@@ -1001,6 +1050,7 @@ export interface AutoCastPendingQueueItem {
 }
 
 export interface AutoCastSeriesTrafficItem {
+  accountId?: string;
   seriesDisplayName: string;
   noteCount: number;
   views: number;
@@ -1013,6 +1063,7 @@ export interface AutoCastSeriesTrafficItem {
 }
 
 export interface AutoCastTopEpisodeTrafficItem {
+  accountId?: string;
   seriesDisplayName: string;
   episode: string;
   title: string;
@@ -1026,14 +1077,40 @@ export interface AutoCastTopEpisodeTrafficItem {
   styleId?: AutoCastStyleId | null;
 }
 
+export interface AutoCastAccountPublishSnapshot {
+  accountId: string;
+  displayName: string;
+  displayNameEn?: string;
+  uid?: string;
+  platform?: string;
+  status?: "active" | "planning" | "paused" | (string & {});
+  inventoryTotal: number;
+  liveRows: number;
+  verifiedRows: number;
+  pendingFirstPublishCount: number;
+  pendingUpdatesCount: number;
+  runnerState?: "idle" | "running" | "stalled" | "paused";
+  batchLabel?: string | null;
+  totalViews: number;
+  totalCollects: number;
+  totalLikes: number;
+  totalComments?: number;
+  totalShares?: number;
+  totalRiseFans: number;
+  refreshedAt?: string | null;
+}
+
 export interface AutoCastPublishPayload {
   collectorHost: string;
   collectedAt: string;
   account: {
+    accountId?: string;
     name: string;
+    nameEn?: string;
     uid: string;
     inventoryTotal: number;
   };
+  accountsPublish?: Record<string, AutoCastAccountPublishSnapshot>;
   ledgerSummary: {
     totalLiveRows: number;
     prototypeLiveRows?: number;
@@ -1117,6 +1194,17 @@ export interface AutoCastReconciledEpisode {
 export interface AutoCastReconciledSeries {
   seriesId: string;
   displayName: string;
+  accountId?: string;
+  accountName?: string;
+  accountNameEn?: string;
+  channelId?: string;
+  engineId?: string;
+  mediaKind?: AutoCastMediaKind;
+  topicId?: string;
+  topicDomainId?: string;
+  topicDomainLabel?: string;
+  topicDomainLabelEn?: string;
+  vaultBytes?: number;
   styleId: AutoCastStyleId;
   plannedCount: number;
   sealedCount: number;
@@ -1136,6 +1224,10 @@ export interface AutoCastReconciledSeries {
 export interface AutoCastUpgradeCandidate {
   seriesId: string;
   displayName: string;
+  accountId?: string;
+  topicDomainId?: string;
+  topicDomainLabel?: string;
+  topicDomainLabelEn?: string;
   currentStyleId: AutoCastStyleId;
   episodeCount: number;
   outdatedOrCollageCount: number;
@@ -1145,6 +1237,78 @@ export interface AutoCastUpgradeCandidate {
   riseFans: number;
   priorityScore: number;
   recommendation: string;
+}
+
+export interface AutoCastAccountSummary {
+  accountId: string;
+  displayName: string;
+  displayNameEn?: string;
+  status: "active" | "planning" | "paused" | (string & {});
+  primaryPlatform: string;
+  secondaryPlatforms: string[];
+  audienceLabel?: string;
+  audienceLabelEn?: string;
+  engines: string[];
+  mediaKinds: AutoCastMediaKind[];
+  topicDomainCount: number;
+  topicCount: number;
+  deliveredSeriesCount: number;
+  planningSeriesCount: number;
+  plannedEpisodes: number;
+  sealedEpisodes: number;
+  graduatedSeriesCount: number;
+  liveVerifiedEpisodes: number;
+  liveOutdatedEpisodes: number;
+  stagedPendingEpisodes: number;
+  localOnlyEpisodes: number;
+  accountInventoryTotal: number;
+  vaultGib: number;
+  runnerState: "idle" | "running" | "stalled" | "paused";
+  batchLabel?: string | null;
+  totalViews: number;
+  totalCollects: number;
+  totalLikes: number;
+  totalComments: number;
+  totalShares: number;
+  totalRiseFans: number;
+  saveRatePct: number;
+}
+
+export interface AutoCastTopicDomainSummary {
+  domainId: string;
+  label: string;
+  labelEn?: string;
+  accountIds: string[];
+  engines: string[];
+  mediaKinds: AutoCastMediaKind[];
+  topicCount: number;
+  deliveredSeriesCount: number;
+  planningSeriesCount: number;
+  plannedEpisodes: number;
+  sealedEpisodes: number;
+  planningEpisodes: number;
+  graduatedSeriesCount: number;
+  liveVerifiedEpisodes: number;
+  stagedPendingEpisodes: number;
+  localOnlyEpisodes: number;
+  liveOutdatedEpisodes: number;
+  vaultGib: number;
+  views: number;
+  collects: number;
+  likes: number;
+  riseFans: number;
+  saveRatePct: number;
+  topSeriesName: string | null;
+  topSeriesViews: number;
+}
+
+export interface AutoCastMatrixView {
+  matrixId: string;
+  registeredEngines: string[];
+  vault: AutoCastMatrixVaultInfo | null;
+  accounts: AutoCastAccountSummary[];
+  topicDomains: AutoCastTopicDomainSummary[];
+  totalTopicCount: number;
 }
 
 export interface AutoCastHistoryDay {
@@ -1200,6 +1364,7 @@ export interface AutoCastView {
     planningSeriesCount?: number;
     planningEpisodesCount?: number;
   };
+  matrix?: AutoCastMatrixView;
   production: AutoCastStoredProductionSnapshot | null;
   publish: AutoCastStoredPublishSnapshot | null;
   reconciledSeries: AutoCastReconciledSeries[];
