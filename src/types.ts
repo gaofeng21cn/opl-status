@@ -921,11 +921,44 @@ export interface AutoCastMatrixChannelConfig {
   mediaKind?: AutoCastMediaKind;
 }
 
+export interface AutoCastWorkshopInfo {
+  workshopId: string;
+  name: string;
+  nameEn?: string;
+  specialty?: string;
+  specialtyEn?: string;
+  accountIds: string[];
+  engines: string[];
+  nodeSlot?: string | null;
+  status?: "active" | "standby" | "planning" | (string & {});
+}
+
+export interface AutoCastPublishStationInfo {
+  stationId: string;
+  name: string;
+  nameEn?: string;
+  specialty?: string;
+  specialtyEn?: string;
+  accountIds: string[];
+  nodeSlot?: string | null;
+  runnerState?: "idle" | "running" | "stalled" | "paused";
+  batchLabel?: string | null;
+  screenLocked?: boolean;
+  opencliDaemonActive?: boolean;
+  online?: boolean;
+}
+
 export interface AutoCastMatrixAccountConfig {
   accountId: string;
   displayName: string;
   displayNameEn?: string;
   status: "active" | "planning" | "paused" | (string & {});
+  workshopId?: string;
+  workshopName?: string;
+  workshopNameEn?: string;
+  publishStationId?: string;
+  publishStationName?: string;
+  publishStationNameEn?: string;
   primaryPlatform: string;
   secondaryPlatforms?: string[];
   audienceLabel?: string;
@@ -947,6 +980,8 @@ export interface AutoCastMatrixMeta {
   matrixId: string;
   registeredEngines: string[];
   vault?: AutoCastMatrixVaultInfo | null;
+  workshops?: AutoCastWorkshopInfo[];
+  publishStations?: AutoCastPublishStationInfo[];
   accounts: AutoCastMatrixAccountConfig[];
 }
 
@@ -1103,6 +1138,7 @@ export interface AutoCastAccountPublishSnapshot {
 export interface AutoCastPublishPayload {
   collectorHost: string;
   collectedAt: string;
+  publishStations?: AutoCastPublishStationInfo[];
   account: {
     accountId?: string;
     name: string;
@@ -1244,6 +1280,12 @@ export interface AutoCastAccountSummary {
   displayName: string;
   displayNameEn?: string;
   status: "active" | "planning" | "paused" | (string & {});
+  workshopId?: string;
+  workshopName?: string;
+  workshopNameEn?: string;
+  publishStationId?: string;
+  publishStationName?: string;
+  publishStationNameEn?: string;
   primaryPlatform: string;
   secondaryPlatforms: string[];
   audienceLabel?: string;
@@ -1306,6 +1348,8 @@ export interface AutoCastMatrixView {
   matrixId: string;
   registeredEngines: string[];
   vault: AutoCastMatrixVaultInfo | null;
+  workshops?: AutoCastWorkshopInfo[];
+  publishStations?: AutoCastPublishStationInfo[];
   accounts: AutoCastAccountSummary[];
   topicDomains: AutoCastTopicDomainSummary[];
   totalTopicCount: number;
