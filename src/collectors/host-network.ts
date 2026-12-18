@@ -5,11 +5,12 @@ import type { HostNetworkMetrics, HostTelemetryPayload, IncidentTransition, Regi
 
 const TRAFFIC_STATE_TTL_SEC = 90 * 86_400;
 const GIB = 1024 ** 3;
-const RETRANS_WARN_PCT = 3.0;
+const RETRANS_WARN_PCT = 6.0;
 const RETRANS_MIN_OUT_SEGS = 100;
-const RETRANS_ALERT_MIN_OUT_SEGS = 200;
+const RETRANS_ALERT_MIN_OUT_SEGS = 5000;
 const SENDQ_WARN_BYTES = 262_144; // 256 KiB
 const STREAK_REQUIRED = 2;
+const RETRANS_STREAK_REQUIRED = 3;
 
 interface RecentTrafficDelta {
   tsMs: number;
@@ -200,7 +201,7 @@ export async function processHostNetworkTelemetry(
       (typeof burstHourGibLimit === "number" && hourTotalGib >= burstHourGibLimit);
     burstStreak = isBurst ? burstStreak + 1 : 0;
 
-    if (retransStreak >= STREAK_REQUIRED) {
+    if (retransStreak >= RETRANS_STREAK_REQUIRED) {
       activeNetAlerts["net:tcp_retrans"] = `TCP 重传率 ${tcpRetransPct}% 连续 ${retransStreak} 次 >= ${RETRANS_WARN_PCT}%`;
     }
     if (sendqStreak >= STREAK_REQUIRED) {

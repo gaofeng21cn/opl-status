@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -728,5 +729,150 @@ describe("Wave 5 Explicit State-Machine & Concurrent Persistence Regressions (SM
     };
     expect(failoverData.spaceView.sharedSpace?.hideIpForViewers).toBe(false);
     expect(failoverData.spaceView.snapshot?.pveHosts?.map((h) => h.hostName)).toEqual(["gpu-live"]);
+  });
+
+  it("recovers remoteGeneration via MD5 verification after upload timeout, preserves concurrent writes, and still fences real remote overwrites", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "opl-status-gcs-timeout-heal-"));
+    tempDirs.push(tmpDir);
+    const migrationsDir = path.resolve(process.cwd(), "migrations");
+
+    let remoteBytes: Uint8Array | null = null;
+    let remoteGen = 0;
+    let remoteMd5 = "";
+    let mode: "ok" | "timeout_commit" | "timeout_other_writer" = "ok";
+    const seenMatches: Array<string | null> = [];
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (method === "GET" && url.includes("alt=media")) {
+        if (!remoteBytes) return new Response("Not Found", { status: 404 });
+        return new Response(remoteBytes.slice(), {
+          status: 200,
+          headers: { "x-goog-generation": String(remoteGen) },
+        });
+      }
+      if (method === "GET" && url.includes("fields=generation")) {
+        return new Response(
+          JSON.stringify({ generation: String(remoteGen), md5Hash: remoteMd5 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "POST" && url.includes("/upload/storage/v1/")) {
+        const expected = new URL(url).searchParams.get("ifGenerationMatch");
+        seenMatches.push(expected);
+        if (expected !== null && expected !== String(remoteGen)) {
+          return new Response("Precondition Failed", { status: 412 });
+        }
+        const buf = new Uint8Array(await (init?.body as Blob).arrayBuffer());
+        if (mode === "timeout_commit") {
+          mode = "ok";
+          remoteBytes = buf;
+          remoteGen += 101;
+          remoteMd5 = crypto.createHash("md5").update(buf).digest("base64");
+          throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+        }
+        if (mode === "timeout_other_writer") {
+          mode = "ok";
+          remoteBytes = new Uint8Array([1, 2, 3, 4]);
+          remoteGen += 202;
+          remoteMd5 = crypto.createHash("md5").update(remoteBytes).digest("base64");
+          throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+        }
+        remoteBytes = buf;
+        remoteGen += 101;
+        remoteMd5 = crypto.createHash("md5").update(buf).digest("base64");
+        return new Response(JSON.stringify({ generation: String(remoteGen) }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected URL: ${method} ${url}`);
+    };
+
+    const store = new GcsSqliteStore({
+      bucket: "status-bucket",
+      objectName: "state/opl-status.db",
+      localPath: path.join(tmpDir, "heal.db"),
+      migrationsDir,
+      fetchFn: mockFetch,
+      tokenProvider: async () => "tok-heal",
+      debounceMs: 5000,
+    });
+
+    try {
+      expect(await store.restoreOnBoot()).toBe("fresh");
+      const db = store.openDatabase();
+
+      // Case 1: Upload times out locally after GCS committed our bytes -> MD5 matches -> self-heals generation without fencing
+      mode = "timeout_commit";
+      await db.prepare(`INSERT INTO kv_cache (cache_key, value_json, expires_at) VALUES ('t1', '{"v":1}', '2099-01-01T00:00:00Z')`).run();
+      await expect(store.flushNow("cron")).resolves.toBe(true);
+      expect(store.getRemoteGeneration()).toBe("101");
+      expect(store.isFenced()).toBe(false);
+      expect(store.isDirty()).toBe(false);
+
+      // Next flush uses healed generation 101 seamlessly
+      await db.prepare(`INSERT INTO kv_cache (cache_key, value_json, expires_at) VALUES ('t2', '{"v":2}', '2099-01-01T00:00:00Z')`).run();
+      await expect(store.flushNow("manual")).resolves.toBe(true);
+      expect(store.getRemoteGeneration()).toBe("202");
+      expect(seenMatches).toEqual(["0", "101"]);
+
+      // Case 2: Concurrent write occurs while upload times out after GCS commit -> generation heals AND dirty stays true
+      await db.prepare(`INSERT INTO kv_cache (cache_key, value_json, expires_at) VALUES ('t3', '{"v":3}', '2099-01-01T00:00:00Z')`).run();
+      const origUpload = mockFetch;
+      const concurrentStore = new GcsSqliteStore({
+        bucket: "status-bucket",
+        objectName: "state/opl-status.db",
+        localPath: path.join(tmpDir, "concurrent.db"),
+        migrationsDir,
+        tokenProvider: async () => "tok-c",
+        debounceMs: 5000,
+        fetchFn: async (input, init) => {
+          const url = String(input);
+          if ((init?.method ?? "GET").toUpperCase() === "POST" && url.includes("/upload/")) {
+            // Simulate concurrent DB write during in-flight upload that later times out
+            await concurrentDb
+              .prepare(`INSERT INTO kv_cache (cache_key, value_json, expires_at) VALUES ('during_upload', '{"v":4}', '2099-01-01T00:00:00Z')`)
+              .run();
+            mode = "timeout_commit";
+          }
+          return origUpload(input, init);
+        },
+      });
+      expect(await concurrentStore.restoreOnBoot()).toBe("restored");
+      const concurrentDb = concurrentStore.openDatabase();
+      await concurrentDb
+        .prepare(`INSERT INTO kv_cache (cache_key, value_json, expires_at) VALUES ('before_upload', '{"v":3}', '2099-01-01T00:00:00Z')`)
+        .run();
+      await expect(concurrentStore.flushNow("cron")).resolves.toBe(true);
+      expect(concurrentStore.getRemoteGeneration()).toBe("303");
+      expect(concurrentStore.isDirty()).toBe(true);
+      concurrentStore.close();
+
+      // Case 3: Upload times out AND a different remote writer actually overwrote GCS -> MD5 mismatches -> next flush hits 412 fence
+      mode = "timeout_other_writer";
+      // Re-sync store from 303 first
+      const storeFence = new GcsSqliteStore({
+        bucket: "status-bucket",
+        objectName: "state/opl-status.db",
+        localPath: path.join(tmpDir, "fence.db"),
+        migrationsDir,
+        fetchFn: mockFetch,
+        tokenProvider: async () => "tok-f",
+        debounceMs: 5000,
+      });
+      expect(await storeFence.restoreOnBoot()).toBe("restored");
+      const dbFence = storeFence.openDatabase();
+      await dbFence.prepare(`INSERT INTO kv_cache (cache_key, value_json, expires_at) VALUES ('t5', '{"v":5}', '2099-01-01T00:00:00Z')`).run();
+      await expect(storeFence.flushNow("cron")).rejects.toThrow("aborted due to timeout");
+      expect(storeFence.isFenced()).toBe(false);
+      expect(storeFence.getRemoteGeneration()).toBe("303");
+      await expect(storeFence.flushNow("manual")).rejects.toBeInstanceOf(GcsGenerationConflictError);
+      expect(storeFence.isFenced()).toBe(true);
+      storeFence.close();
+    } finally {
+      store.close();
+    }
   });
 });

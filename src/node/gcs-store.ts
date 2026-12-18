@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { getKvCache, setKvCache } from "../storage.ts";
@@ -302,15 +303,47 @@ export class GcsSqliteStore {
     }
   }
 
+  private async fetchRemoteObjectMeta(
+    objectName: string,
+  ): Promise<{ generation: string | null; md5Hash: string | null } | null> {
+    try {
+      const token = await this.tokenProvider();
+      const url = `https://storage.googleapis.com/storage/v1/b/${encodeURIComponent(this.bucket)}/o/${encodeURIComponent(objectName)}?fields=generation,md5Hash`;
+      const resp = await this.fetchFn(url, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!resp.ok) {
+        await resp.body?.cancel();
+        return null;
+      }
+      const payload = (await resp.json().catch(() => null)) as {
+        generation?: string | number;
+        md5Hash?: string;
+      } | null;
+      if (!payload) return null;
+      const generation =
+        payload.generation !== undefined && payload.generation !== null
+          ? String(payload.generation).trim() || null
+          : null;
+      const md5Hash = typeof payload.md5Hash === "string" && payload.md5Hash.trim() ? payload.md5Hash.trim() : null;
+      return { generation, md5Hash };
+    } catch {
+      return null;
+    }
+  }
+
   private async performFlush(reason: string): Promise<boolean> {
     const db = this.getDb();
     const snapPath = `${this.localPath}.snap-${process.pid}-${Date.now()}`;
     this.dirty = false;
     this.firstDirtyAtMs = 0;
+    let bytes: Uint8Array | null = null;
 
     try {
       db.createAtomicSnapshot(snapPath);
-      const bytes = await fs.promises.readFile(snapPath);
+      bytes = await fs.promises.readFile(snapPath);
       const nextGeneration = await this.uploadSnapshotBytes(this.objectName, bytes, {
         ifGenerationMatch: this.remoteGeneration,
       });
@@ -334,6 +367,30 @@ export class GcsSqliteStore {
       }
       return true;
     } catch (err) {
+      if (!(err instanceof GcsGenerationConflictError) && bytes !== null) {
+        const localMd5 = crypto.createHash("md5").update(bytes).digest("base64");
+        const meta = await this.fetchRemoteObjectMeta(this.objectName);
+        if (meta?.md5Hash === localMd5 && meta.generation) {
+          this.remoteGeneration = meta.generation;
+          this.lastFlushedAtMs = Date.now();
+          this.retryAttempts = 0;
+          console.log(
+            JSON.stringify({
+              message: "gcs_state_flushed_recovered_after_error",
+              reason,
+              bucket: this.bucket,
+              object: this.objectName,
+              generation: this.remoteGeneration,
+              bytes: bytes.byteLength,
+              origError: err instanceof Error ? err.message : String(err),
+            }),
+          );
+          if (this.dirty && this.debounceTimer === null) {
+            this.markDirtyAndSchedule();
+          }
+          return true;
+        }
+      }
       this.dirty = true;
       if (!this.firstDirtyAtMs) this.firstDirtyAtMs = Date.now();
       if (err instanceof GcsGenerationConflictError) {

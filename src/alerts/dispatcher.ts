@@ -641,9 +641,135 @@ export interface SealedApnsDeliveryItem {
   ctB64Url: string;
 }
 
+export interface ApnsHttpTransportResult {
+  ok: boolean;
+  status: number;
+  reason?: string;
+}
+
+export type ApnsHttpTransport = (
+  host: string,
+  apnsToken: string,
+  headers: Record<string, string>,
+  body: string,
+  timeoutMs: number,
+) => Promise<ApnsHttpTransportResult>;
+
+function extractApnsReason(rawText: string): string | undefined {
+  const trimmed = rawText.trim();
+  if (!trimmed) return undefined;
+  try {
+    const parsed = JSON.parse(trimmed) as { reason?: unknown };
+    if (typeof parsed.reason === "string" && parsed.reason.trim()) {
+      return parsed.reason.trim();
+    }
+  } catch {
+    // Ignore non-JSON body
+  }
+  return undefined;
+}
+
+export async function sendApnsViaNodeHttp2(
+  host: string,
+  apnsToken: string,
+  headers: Record<string, string>,
+  body: string,
+  timeoutMs = 6000,
+): Promise<ApnsHttpTransportResult> {
+  const http2Module = "node:" + "http2";
+  const http2 = (await import(http2Module)) as typeof import("node:http2");
+  const authority = host.includes("://") ? host : `https://${host}`;
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let client: import("node:http2").ClientHttp2Session | null = null;
+    let req: import("node:http2").ClientHttp2Stream | null = null;
+
+    const finish = (err: unknown, result?: ApnsHttpTransportResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (req && !req.destroyed) {
+        try {
+          req.close();
+        } catch {
+          // ignore
+        }
+      }
+      if (client && !client.destroyed) {
+        try {
+          client.close();
+        } catch {
+          try {
+            client.destroy();
+          } catch {
+            // ignore
+          }
+        }
+      }
+      if (err !== null && err !== undefined) {
+        reject(err instanceof Error ? err : new Error(String(err)));
+      } else {
+        resolve(result!);
+      }
+    };
+
+    const timer = setTimeout(() => {
+      finish(new Error("APNs HTTP/2 timeout"));
+    }, timeoutMs);
+
+    try {
+      client = http2.connect(authority);
+      client.on("error", (err) => finish(err));
+
+      const bodyBuf = Buffer.from(body, "utf8");
+      req = client.request({
+        ":method": "POST",
+        ":path": `/3/device/${apnsToken}`,
+        ...headers,
+        "content-length": String(bodyBuf.byteLength),
+      });
+
+      const chunks: Buffer[] = [];
+      let status = 0;
+
+      req.on("response", (respHeaders) => {
+        const rawStatus = respHeaders[":status"];
+        status = typeof rawStatus === "number" ? rawStatus : Number(rawStatus) || 500;
+      });
+      req.on("data", (chunk: Buffer | string) => {
+        chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+      });
+      req.on("end", () => {
+        const rawText = Buffer.concat(chunks).toString("utf8");
+        const reason = extractApnsReason(rawText);
+        finish(null, {
+          ok: status >= 200 && status < 300,
+          status: status || 500,
+          ...(reason ? { reason } : {}),
+        });
+      });
+      req.on("error", (err) => finish(err));
+
+      req.end(bodyBuf);
+    } catch (err) {
+      finish(err);
+    }
+  });
+}
+
+function shouldUseNodeHttp2Apns(env: Env): boolean {
+  return (
+    env.RUNTIME_KIND === "gcp-cloud-run" &&
+    typeof process !== "undefined" &&
+    Boolean(process.versions?.node)
+  );
+}
+
 export async function deliverLocalApnsSealedBatch(
   env: Env,
   items: SealedApnsDeliveryItem[],
+  opts?: { transport?: ApnsHttpTransport },
 ): Promise<{ status: "sent" | "failed" | "skipped"; targetSummary: string; detail: string }> {
   if (items.length === 0) {
     return { status: "skipped", targetSummary: "0 台设备", detail: "未启用任何 OPL Link iOS 设备" };
@@ -665,6 +791,9 @@ export async function deliverLocalApnsSealedBatch(
   }
 
   const defaultSandbox = env.APNS_SANDBOX?.trim() === "true";
+  const transport: ApnsHttpTransport | null =
+    opts?.transport ?? (shouldUseNodeHttp2Apns(env) ? sendApnsViaNodeHttp2 : null);
+
   const results = await Promise.all(
     items.map(async (item) => {
       try {
@@ -681,19 +810,36 @@ export async function deliverLocalApnsSealedBatch(
           },
         });
         const host = item.sandbox || defaultSandbox ? "api.sandbox.push.apple.com" : "api.push.apple.com";
+        const headers = {
+          "apns-push-type": "alert",
+          "apns-topic": bundleId,
+          authorization: `bearer ${jwt}`,
+          "content-type": "application/json",
+        };
+        if (transport) {
+          const res = await transport(host, item.apnsToken, headers, body, 6000);
+          if (!res.ok) {
+            return {
+              ok: false,
+              name: item.name,
+              msg: `HTTP ${res.status}${res.reason ? ` (${res.reason})` : ""}`,
+            };
+          }
+          return { ok: true, name: item.name, msg: "APNs 200" };
+        }
         const resp = await fetch(`https://${host}/3/device/${item.apnsToken}`, {
           method: "POST",
-          headers: {
-            "apns-push-type": "alert",
-            "apns-topic": bundleId,
-            authorization: `bearer ${jwt}`,
-            "content-type": "application/json",
-          },
+          headers,
           body,
           signal: AbortSignal.timeout(6000),
         });
         if (!resp.ok) {
-          return { ok: false, name: item.name, msg: `HTTP ${resp.status}` };
+          const reason = extractApnsReason(await resp.text().catch(() => ""));
+          return {
+            ok: false,
+            name: item.name,
+            msg: `HTTP ${resp.status}${reason ? ` (${reason})` : ""}`,
+          };
         }
         return { ok: true, name: item.name, msg: "APNs 200" };
       } catch (err) {
@@ -712,10 +858,11 @@ export async function deliverLocalApnsSealedBatch(
   };
 }
 
-async function sendOplLinkPushChannel(
+export async function sendOplLinkPushChannel(
   env: Env,
   targets: OplLinkPushTarget[],
   content: AlertMessageContent,
+  opts?: { transport?: ApnsHttpTransport },
 ): Promise<{ status: "sent" | "failed" | "skipped"; targetSummary: string; detail: string }> {
   const active = targets.filter((t) => t.enabled);
   if (active.length === 0) {
@@ -762,7 +909,12 @@ async function sendOplLinkPushChannel(
   }
 
   if (localApns) {
-    return deliverLocalApnsSealedBatch(env, sealedItems);
+    const localRes = await deliverLocalApnsSealedBatch(env, sealedItems, opts);
+    if (localRes.status === "failed" && !/HTTP [45]\d\d/.test(localRes.detail) && canFederateToEdge(env)) {
+      const federatedFallback = await federateApnsViaEdge(env, sealedItems);
+      if (federatedFallback) return federatedFallback;
+    }
+    return localRes;
   }
 
   const federated = await federateApnsViaEdge(env, sealedItems);

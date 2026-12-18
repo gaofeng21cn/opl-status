@@ -1,7 +1,16 @@
+import http2 from "node:http2";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { evaluateRuntimeEnvironment } from "../config/environment.config.ts";
-import { defaultAlertSettings, deliverLocalEmailChannel, getAlertChannelStatus } from "../src/alerts/dispatcher.ts";
+import {
+  defaultAlertSettings,
+  deliverLocalApnsSealedBatch,
+  deliverLocalEmailChannel,
+  getAlertChannelStatus,
+  sendApnsViaNodeHttp2,
+  sendOplLinkPushChannel,
+} from "../src/alerts/dispatcher.ts";
 import { encodeBase64UrlNoPad, openOplLinkPush, sealOplLinkPush, x25519BasePoint } from "../src/alerts/hpke.ts";
+import { processHostNetworkTelemetry } from "../src/collectors/host-network.ts";
 import { handleWorkerFetch } from "../src/worker.ts";
 import { createTestD1 } from "./d1-mock.ts";
 import { makeEnv } from "./helpers.ts";
@@ -315,5 +324,204 @@ describe("Dual-Cloud Active-Passive Failover, Edge Federation, Email Fallback & 
       "cloud:owner@example.com:dev1",
       "qr:iphone-pro",
     ]);
+  });
+
+  it("delivers APNs over Node HTTP/2 (including JSON reason extraction) and falls back to Edge federation only on transport errors", async () => {
+    let nextStatus = 200;
+    let nextBody = "";
+    const server = http2.createServer((req, res) => {
+      res.writeHead(nextStatus, { "content-type": "application/json" });
+      res.end(nextBody);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+
+    try {
+      const okRes = await sendApnsViaNodeHttp2(
+        `http://127.0.0.1:${port}`,
+        "aa".repeat(32),
+        { "apns-push-type": "alert", "apns-topic": "com.example.link", authorization: "bearer jwt" },
+        '{"aps":{"alert":"hi"}}',
+        3000,
+      );
+      expect(okRes).toEqual({ ok: true, status: 200 });
+
+      nextStatus = 400;
+      nextBody = JSON.stringify({ reason: "BadDeviceToken" });
+      const errRes = await sendApnsViaNodeHttp2(
+        `http://127.0.0.1:${port}`,
+        "aa".repeat(32),
+        { "apns-push-type": "alert", "apns-topic": "com.example.link", authorization: "bearer jwt" },
+        '{"aps":{"alert":"hi"}}',
+        3000,
+      );
+      expect(errRes).toEqual({ ok: false, status: 400, reason: "BadDeviceToken" });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+
+    // Generate ephemeral P-256 PKCS8 PEM in-memory for JWT signing tests
+    const kp = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]);
+    const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", kp.privateKey));
+    const b64 = Buffer.from(pkcs8).toString("base64").replace(/(.{64})/g, "$1\n");
+    const pemHeader = ["-----BEGIN", " PRIVATE KEY-----"].join("");
+    const pemFooter = ["-----END", " PRIVATE KEY-----"].join("");
+    const testPem = `${pemHeader}\n${b64}\n${pemFooter}`;
+    const pubKey = encodeBase64UrlNoPad(x25519BasePoint(crypto.getRandomValues(new Uint8Array(32))));
+
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      RUNTIME_KIND: "gcp-cloud-run",
+      PRIMARY_PROXY_SECRET: "edge-proxy-secret-0123456789",
+      APNS_TEAM_ID: "TEAM123456",
+      APNS_KEY_ID: "KEY1234567",
+      APNS_PRIVATE_KEY: testPem,
+      APNS_BUNDLE_ID: "com.example.link",
+    });
+
+    const edgeFetch = vi.fn(async () =>
+      new Response(
+        JSON.stringify({ ok: true, status: "sent", targetSummary: "iPhone", detail: "iPhone:APNs 200" }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    vi.stubGlobal("fetch", edgeFetch);
+
+    const targets = [
+      {
+        id: "ios-1",
+        name: "iPhone",
+        apnsToken: "bb".repeat(32),
+        publicKey: pubKey,
+        sandbox: false,
+        enabled: true,
+        source: "opl_cloud" as const,
+      },
+    ];
+    const content = {
+      eventType: "incident_open" as const,
+      serviceId: "ppu-frps",
+      title: "Test",
+      subject: "[Test]",
+      bodyText: "body",
+      bodyHtml: "<p>body</p>",
+    };
+
+    // 1. Transport error falls back to Edge federation
+    const fallbackRes = await sendOplLinkPushChannel(env, targets, content, {
+      transport: async () => {
+        throw new Error("fetch failed");
+      },
+    });
+    expect(fallbackRes.status).toBe("sent");
+    expect(fallbackRes.detail).toBe("iPhone:APNs 200");
+    expect(edgeFetch).toHaveBeenCalledTimes(1);
+
+    // 2. Explicit Apple HTTP 400 BadDeviceToken is surfaced directly without redundant Edge retry
+    edgeFetch.mockClear();
+    const rejectRes = await sendOplLinkPushChannel(env, targets, content, {
+      transport: async () => ({ ok: false, status: 400, reason: "BadDeviceToken" }),
+    });
+    expect(rejectRes.status).toBe("failed");
+    expect(rejectRes.detail).toContain("HTTP 400 (BadDeviceToken)");
+    expect(edgeFetch).not.toHaveBeenCalled();
+
+    // 3. Direct batch succeeds via injected HTTP/2 transport
+    const batchOk = await deliverLocalApnsSealedBatch(
+      env,
+      [{ name: "iPhone", apnsToken: "bb".repeat(32), sandbox: false, encB64Url: "a", ctB64Url: "b" }],
+      { transport: async () => ({ ok: true, status: 200 }) },
+    );
+    expect(batchOk).toEqual({ status: "sent", targetSummary: "iPhone", detail: "iPhone:APNs 200" });
+  });
+
+  it("filters low-volume cross-border TCP retrans noise and alerts only after 3 consecutive >=6% samples with >=5000 outSegs", async () => {
+    const db = createTestD1();
+    const makePayload = (ts: string, outSegs: number, retransSegs: number) => ({
+      hostId: "opl-hub-hk",
+      region: "hk" as const,
+      collectedAt: ts,
+      verdict: "OK" as const,
+      host: {
+        load1: 0.1,
+        load5: 0.1,
+        load15: 0.1,
+        memTotalMib: 2000,
+        memAvailableMib: 1000,
+        memUsedMib: 1000,
+        diskFreeGib: 20,
+        diskUsedPct: 40,
+      },
+      network: {
+        iface: "eth0",
+        rxBytes: 1_000_000,
+        txBytes: 1_000_000,
+        tcpOutSegs: outSegs,
+        tcpRetransSegs: retransSegs,
+        maxSendQBytes: 0,
+      },
+    });
+
+    // Baseline
+    await processHostNetworkTelemetry(db, "opl-hub-hk", "hk", makePayload("2026-12-18T10:00:00Z", 10_000, 100), "2026-12-18T10:00:00Z");
+
+    // 1. Low packet volume (2000 outSegs, 10% retrans) -> must NOT alert
+    let outSegs = 12_000;
+    let retransSegs = 300;
+    for (let i = 1; i <= 3; i += 1) {
+      outSegs += 2_000;
+      retransSegs += 200;
+      const ts = `2026-12-18T10:${String(i * 5).padStart(2, "0")}:00Z`;
+      const r = await processHostNetworkTelemetry(
+        db,
+        "opl-hub-hk",
+        "hk",
+        makePayload(ts, outSegs, retransSegs),
+        ts,
+      );
+      expect(r.transitions).toEqual([]);
+      expect(r.payload.alerts?.["net:tcp_retrans"]).toBeUndefined();
+    }
+
+    // 2. High volume (>=5000) but moderate retrans (4.5% < 6%) -> must NOT alert
+    for (let i = 4; i <= 6; i += 1) {
+      outSegs += 10_000;
+      retransSegs += 450;
+      const ts = `2026-12-18T10:${String(i * 5).padStart(2, "0")}:00Z`;
+      const r = await processHostNetworkTelemetry(
+        db,
+        "opl-hub-hk",
+        "hk",
+        makePayload(ts, outSegs, retransSegs),
+        ts,
+      );
+      expect(r.transitions).toEqual([]);
+    }
+
+    // 3. Sustained >=6% with >=5000 outSegs across 3 consecutive windows -> triggers on 3rd
+    outSegs += 10_000;
+    retransSegs += 700;
+    const s1 = await processHostNetworkTelemetry(db, "opl-hub-hk", "hk", makePayload("2026-12-18T10:35:00Z", outSegs, retransSegs), "2026-12-18T10:35:00Z");
+    expect(s1.transitions).toEqual([]);
+
+    outSegs += 10_000;
+    retransSegs += 700;
+    const s2 = await processHostNetworkTelemetry(db, "opl-hub-hk", "hk", makePayload("2026-12-18T10:40:00Z", outSegs, retransSegs), "2026-12-18T10:40:00Z");
+    expect(s2.transitions).toEqual([]);
+
+    outSegs += 10_000;
+    retransSegs += 700;
+    const s3 = await processHostNetworkTelemetry(db, "opl-hub-hk", "hk", makePayload("2026-12-18T10:45:00Z", outSegs, retransSegs), "2026-12-18T10:45:00Z");
+    expect(s3.transitions).toHaveLength(1);
+    expect(s3.transitions[0]?.eventType).toBe("incident_open");
+    expect(s3.payload.alerts?.["net:tcp_retrans"]).toContain("连续 3 次 >= 6%");
+
+    // 4. Recovery emits incident_resolved
+    outSegs += 10_000;
+    retransSegs += 50;
+    const rec = await processHostNetworkTelemetry(db, "opl-hub-hk", "hk", makePayload("2026-12-18T10:50:00Z", outSegs, retransSegs), "2026-12-18T10:50:00Z");
+    expect(rec.transitions).toHaveLength(1);
+    expect(rec.transitions[0]?.eventType).toBe("incident_resolved");
   });
 });
