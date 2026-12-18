@@ -123,6 +123,23 @@ describe("3-Axis Decoupling, Bilingual UI Localization, CLI Init & Zero-Disclosu
     const htmlAcEn = buildTopbarNavHtml(authStatus, "autocast");
     expect(htmlAcEn).toContain("Private · Matrix");
     expect(htmlAcEn).not.toMatch(/[\u4e00-\u9fff]/);
+
+    // Lightweight privateSpacesSummary renders identical menu & badges even when homeInfra/autoCast are omitted
+    const summaryOnlyStatus: StatusResponse = {
+      ...authStatus,
+      homeInfra: undefined,
+      autoCast: undefined,
+      privateSpacesSummary: {
+        homeInfra: { overallState: "operational", onlineNodes: 4, totalNodes: 5, receivedAt: "2026-12-12T00:04:00Z" },
+        autoCast: { overallState: "degraded", accountCount: 3, liveTotalEpisodes: 80, sealedEpisodes: 80, runnerState: "idle" },
+      },
+    };
+    setUiLocale("zh-CN");
+    const summaryHtmlZh = buildTopbarNavHtml(summaryOnlyStatus, "status");
+    expect(summaryHtmlZh).toContain("data-private-menu-toggle");
+    expect(summaryHtmlZh).toContain("4/5");
+    expect(summaryHtmlZh).toContain("3 · 80/80");
+    expect(summaryHtmlZh).toContain("nav-dot status-degraded");
     setUiLocale("zh-CN");
   });
 

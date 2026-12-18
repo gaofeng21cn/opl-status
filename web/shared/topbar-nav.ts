@@ -44,15 +44,25 @@ export function collectPrivateSpaceMenuItems(
   currentView: ActiveView,
 ): PrivateSpaceMenuItem[] {
   const items: PrivateSpaceMenuItem[] = [];
+  const homeSummary = data.privateSpacesSummary?.homeInfra;
 
-  if (data.homeInfra) {
-    const snap = data.homeInfra.snapshot;
+  if (data.homeInfra || homeSummary) {
     let badge = "";
-    if (snap) {
-      const totalNodes = snap.localNodes.length;
-      const onlineNodes = snap.localNodes.filter((n) => n.ok).length;
-      if (totalNodes > 0) {
-        badge = `${onlineNodes}/${totalNodes}`;
+    let dotState: HealthState = "unknown";
+    if (data.homeInfra) {
+      dotState = data.homeInfra.overallState;
+      const snap = data.homeInfra.snapshot;
+      if (snap) {
+        const totalNodes = snap.localNodes.length;
+        const onlineNodes = snap.localNodes.filter((n) => n.ok).length;
+        if (totalNodes > 0) {
+          badge = `${onlineNodes}/${totalNodes}`;
+        }
+      }
+    } else if (homeSummary) {
+      dotState = homeSummary.overallState;
+      if (homeSummary.totalNodes > 0) {
+        badge = `${homeSummary.onlineNodes}/${homeSummary.totalNodes}`;
       }
     }
     items.push({
@@ -62,17 +72,17 @@ export function collectPrivateSpaceMenuItems(
       shortLabel: tr("家庭与设备", "Home & Infra"),
       subtitle: tr("多站点家庭网络、宿主机与私有监控", "Multi-site LAN, hosts & private endpoints"),
       ...(badge ? { badge } : {}),
-      dotState: data.homeInfra.overallState,
+      dotState,
     });
   }
 
-  if (data.autoCast || currentView === "autocast") {
+  const acSummary = data.privateSpacesSummary?.autoCast;
+  if (data.autoCast || acSummary || currentView === "autocast") {
     const ac = data.autoCast;
-    const acctCount = ac?.matrix?.accounts.length ?? 0;
-    const epRatio =
-      ac && ac.funnel.liveTotalEpisodes > 0
-        ? `${ac.funnel.liveTotalEpisodes}/${ac.funnel.sealedEpisodes || ac.funnel.liveTotalEpisodes}`
-        : "";
+    const acctCount = ac ? (ac.matrix?.accounts.length ?? 0) : (acSummary?.accountCount ?? 0);
+    const liveEps = ac ? ac.funnel.liveTotalEpisodes : (acSummary?.liveTotalEpisodes ?? 0);
+    const sealedEps = ac ? ac.funnel.sealedEpisodes : (acSummary?.sealedEpisodes ?? 0);
+    const epRatio = liveEps > 0 ? `${liveEps}/${sealedEps || liveEps}` : "";
     const badge = acctCount > 1 && epRatio ? `${acctCount} · ${epRatio}` : epRatio;
     items.push({
       view: "autocast",
@@ -81,7 +91,7 @@ export function collectPrivateSpaceMenuItems(
       shortLabel: tr("内容矩阵", "Matrix"),
       subtitle: tr("多账号矩阵、多主题库存与播放总控", "Multi-account & multi-topic content matrix"),
       ...(badge ? { badge } : {}),
-      dotState: ac?.overallState ?? "unknown",
+      dotState: ac?.overallState ?? acSummary?.overallState ?? "unknown",
     });
   }
 

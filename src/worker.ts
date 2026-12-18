@@ -1,5 +1,5 @@
 import { getAlertSettings, normalizeAlertSettings, saveAlertSettings } from "./alerts/dispatcher.ts";
-import { handleHttpRequest, handleScheduledRun } from "./api.ts";
+import { handleHttpRequest, handleScheduledRun, tryServeStaticAsset } from "./api.ts";
 import { getActiveSession, timingSafeEqualStrings } from "./auth/oidc.ts";
 import { computeConfiguredFixedMonthlyCny, TENCENT_STATIC_BASELINE } from "./catalog.ts";
 import { handleEdgeCapabilityRequest } from "./edge/federation.ts";
@@ -672,6 +672,15 @@ export async function handleWorkerFetch(
         status: edgeAuthResp.status,
         statusText: edgeAuthResp.statusText,
         headers: cloneHeadersWithBackend(edgeAuthResp.headers, "edge-auth"),
+      });
+    }
+
+    const edgeStaticResp = tryServeStaticAsset(request, url, method);
+    if (edgeStaticResp) {
+      return new Response(edgeStaticResp.body, {
+        status: edgeStaticResp.status,
+        statusText: edgeStaticResp.statusText,
+        headers: cloneHeadersWithBackend(edgeStaticResp.headers, "edge-static"),
       });
     }
 

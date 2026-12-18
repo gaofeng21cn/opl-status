@@ -2,7 +2,7 @@ import { CAPABILITIES_CONFIG } from "../config/capabilities.config.ts";
 import { INSTANCE_CONFIG } from "../config/instance.config.ts";
 import type { AutoCastView, HomeInfraView, SharedSpaceSummaryItem, TenantSpaceView } from "../src/types.ts";
 import { initOplAppSwitcher } from "./brand-kit/opl-switcher.ts";
-import { renderHomeInfraPage, type HomeInfraPageState } from "./home-infra.ts";
+import type { HomeInfraPageState } from "./home-infra.ts";
 import { buildDateSeries, deliveryStatusMeta, esc, fmtRelativeSync } from "./shared/format.ts";
 import { initOplLangToggle, pickLocale, tr } from "./shared/i18n.ts";
 import { initThemeToggle } from "./shared/theme.ts";
@@ -10,10 +10,63 @@ import { initTooltipController } from "./shared/tooltip.ts";
 import { buildTopbarNavHtml, NAV_LOCK_ICON_SVG } from "./shared/topbar-nav.ts";
 import { createStatusLoader } from "./shared/status-loader.ts";
 import type { ActiveView, StatusResponse } from "./shared/types.ts";
-import { createAlertsController } from "./views/alerts-config.ts";
-import { renderAutoCastPage, type AutoCastPageState } from "./views/autocast.ts";
+import type { createAlertsController } from "./views/alerts-config.ts";
+import type { AutoCastPageState } from "./views/autocast.ts";
 import type { CloudTopologyState } from "./views/cloud-topology.ts";
 import { renderStatusDashboardView } from "./views/status-dashboard.ts";
+
+type HomeInfraModule = typeof import("./home-infra.ts");
+type AutoCastModule = typeof import("./views/autocast.ts");
+type AlertsModule = typeof import("./views/alerts-config.ts");
+type AlertsController = ReturnType<typeof createAlertsController>;
+
+let homeInfraModPromise: Promise<HomeInfraModule> | null = null;
+let homeInfraModCached: HomeInfraModule | null = null;
+let autoCastModPromise: Promise<AutoCastModule> | null = null;
+let autoCastModCached: AutoCastModule | null = null;
+let alertsModPromise: Promise<AlertsModule> | null = null;
+
+function loadHomeInfraMod(): Promise<HomeInfraModule> {
+  if (homeInfraModCached) return Promise.resolve(homeInfraModCached);
+  if (!homeInfraModPromise) {
+    homeInfraModPromise = import("./home-infra.ts")
+      .then((mod) => {
+        homeInfraModCached = mod;
+        return mod;
+      })
+      .catch((err) => {
+        homeInfraModPromise = null;
+        throw err;
+      });
+  }
+  return homeInfraModPromise;
+}
+
+function loadAutoCastMod(): Promise<AutoCastModule> {
+  if (autoCastModCached) return Promise.resolve(autoCastModCached);
+  if (!autoCastModPromise) {
+    autoCastModPromise = import("./views/autocast.ts")
+      .then((mod) => {
+        autoCastModCached = mod;
+        return mod;
+      })
+      .catch((err) => {
+        autoCastModPromise = null;
+        throw err;
+      });
+  }
+  return autoCastModPromise;
+}
+
+function loadAlertsMod(): Promise<AlertsModule> {
+  if (!alertsModPromise) {
+    alertsModPromise = import("./views/alerts-config.ts").catch((err) => {
+      alertsModPromise = null;
+      throw err;
+    });
+  }
+  return alertsModPromise;
+}
 
 function parseViewFromLocation(): ActiveView {
   const path = window.location.pathname.replace(/\/+$/, "") || "/";
@@ -41,6 +94,7 @@ let currentView: ActiveView = parseViewFromLocation();
 let currentData: StatusResponse | null = null;
 let dashboardNotice = "";
 let lastStatusFetchAt = 0;
+let viewRenderSeq = 0;
 const statusLoader = createStatusLoader();
 
 const expandedPanels = new Set<string>();
@@ -139,13 +193,31 @@ function syncInitialSkeletonCopy(): void {
   }
 }
 
-const alertsController = createAlertsController({
-  appRoot,
-  getCurrentData: () => currentData,
-  getCurrentView: () => currentView,
-  renderAuthControls,
-  navigateToView: (view) => navigateToView(view),
-});
+let alertsControllerInstance: AlertsController | null = null;
+
+async function getAlertsController(): Promise<AlertsController> {
+  if (alertsControllerInstance) return alertsControllerInstance;
+  const mod = await loadAlertsMod();
+  if (!alertsControllerInstance) {
+    alertsControllerInstance = mod.createAlertsController({
+      appRoot,
+      getCurrentData: () => currentData,
+      getCurrentView: () => currentView,
+      renderAuthControls,
+      navigateToView: (view) => navigateToView(view),
+    });
+  }
+  return alertsControllerInstance;
+}
+
+function renderChunkLoadingPlaceholder(text: string): void {
+  appRoot.innerHTML = `<section class="section-card"><p class="banner-sub" style="margin:0">${esc(text)}</p></section>`;
+}
+
+function renderChunkLoadError(titleText: string): void {
+  appRoot.innerHTML = `<section class="banner banner-outage"><div class="banner-left"><span class="status-dot-wrap status-dot-wrap-outage"><span class="status-dot status-outage"></span></span><div><h1>${esc(titleText)}</h1><p class="banner-sub">${esc(tr("网络波动导致脚本分包未能下载，请点击刷新页面重试。", "Network glitch prevented module download. Refresh the page to retry."))}</p><button type="button" id="retry-chunk-reload-btn" class="btn btn-primary" style="margin-top:10px">${esc(tr("重新加载", "Reload"))}</button></div></div></section>`;
+  document.getElementById("retry-chunk-reload-btn")?.addEventListener("click", () => window.location.reload());
+}
 
 function isSharedSpaceView(view: ActiveView): view is `space:${string}` {
   return view.startsWith("space:");
@@ -168,7 +240,7 @@ function loginHrefForCurrentView(baseLoginUrl: string): string {
 }
 
 function confirmLeaveAlertsIfDirty(): boolean {
-  if (currentView !== "alerts" || !alertsController.hasUnsavedChanges()) {
+  if (currentView !== "alerts" || !alertsControllerInstance?.hasUnsavedChanges()) {
     return true;
   }
   return window.confirm(
@@ -185,9 +257,10 @@ function navigateToView(view: ActiveView, opts: { replace?: boolean; skipDirtyCh
   }
   setPrivateMenuOpenState(false);
   if (currentView === "alerts" && view !== "alerts") {
-    alertsController.stopPolling();
+    alertsControllerInstance?.stopPolling();
   }
   if (currentView !== view) statusLoader.cancel();
+  viewRenderSeq += 1;
   currentView = view;
   const targetPath = pathForView(view);
   if (window.location.pathname !== targetPath || window.location.hash) {
@@ -197,20 +270,40 @@ function navigateToView(view: ActiveView, opts: { replace?: boolean; skipDirtyCh
   syncChromeForView();
   if (view === "alerts") {
     if (currentData?.authenticated && currentData.isAdmin !== false) {
-      void alertsController.load();
+      const seq = viewRenderSeq;
+      renderChunkLoadingPlaceholder(tr("正在加载告警与通知控制台…", "Loading Alerts Console…"));
+      void getAlertsController()
+        .then((ctrl) => {
+          if (seq !== viewRenderSeq || currentView !== "alerts") return;
+          return ctrl.load();
+        })
+        .catch(() => {
+          if (seq === viewRenderSeq && currentView === "alerts") {
+            renderChunkLoadError(tr("告警与通知模块加载失败", "Failed to load Alerts Console module"));
+          }
+        });
     } else if (currentData) {
       renderDashboard(currentData);
+    } else {
+      void loadStatus();
     }
     return;
   }
   if (isSharedSpaceView(view) && currentData?.authenticated) {
     const slug = view.slice(6);
     if (!sharedSpaceViews.has(slug)) {
+      renderChunkLoadingPlaceholder(tr("正在加载共享状态大屏…", "Loading shared space…"));
       void loadStatus();
       return;
     }
   }
+  if (view === "home-infra" && currentData?.authenticated && !currentData.homeInfra) {
+    renderChunkLoadingPlaceholder(tr("正在加载私人监控空间…", "Loading private space…"));
+    void loadStatus();
+    return;
+  }
   if (view === "autocast" && currentData?.authenticated && !currentData.autoCast) {
+    renderChunkLoadingPlaceholder(tr("正在加载内容矩阵产线…", "Loading content matrix…"));
     void loadStatus();
     return;
   }
@@ -313,7 +406,7 @@ function renderAuthControls(data: StatusResponse): void {
       return;
     }
     statusLoader.cancel();
-    alertsController.reset();
+    alertsControllerInstance?.reset();
     currentData = null;
     dashboardNotice = "";
     sharedSpaceViews.clear();
@@ -547,222 +640,242 @@ function renderSharedSpaceDedicatedView(data: StatusResponse, slug: string): voi
     }
   };
 
-  renderHomeInfraPage(
-    appRoot,
-    { generatedAt: data.generatedAt, homeInfra: spaceView },
-    state,
-    buildDateSeries,
-    {
-      onStateChange: () => {
-        if (currentData && currentView === `space:${slug}`) {
-          const prevY = window.scrollY;
-          renderSharedSpaceDedicatedView(currentData, slug);
-          window.scrollTo({ top: prevY });
-        }
-      },
-      onCreateToken: async (label, scopes) => {
-        const resp = await fetch(`${baseApi}/tokens`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ label, scopes }),
-        });
-        if (resp.ok) {
-          const res = (await resp.json()) as { token?: string; spaceView?: HomeInfraView };
-          state.newTokenPlaintext = res.token ?? null;
-          state.showTenantAccess = true;
-          state.notice = tr(
-            "已签发直属该共享大屏的上报令牌，请妥善复制保存。",
-            "Issued a probe token for this shared space. Copy and store it securely.",
-          );
-          applyUpdatedSpace(res);
-        } else {
-          state.notice = `${tr("签发令牌失败", "Failed to issue token")} (HTTP ${resp.status})`;
-          applyUpdatedSpace({});
-        }
-      },
-      onRevokeToken: async (tokenId) => {
-        const resp = await fetch(`${baseApi}/tokens?id=${encodeURIComponent(tokenId)}`, { method: "DELETE" });
-        if (resp.ok) {
-          const res = (await resp.json()) as { spaceView?: HomeInfraView };
-          state.newTokenPlaintext = null;
-          state.notice = tr("已吊销该共享大屏上报令牌。", "Revoked shared space probe token.");
-          applyUpdatedSpace(res);
-        } else {
-          state.notice = `${tr("吊销令牌失败", "Failed to revoke token")} (HTTP ${resp.status})`;
-          applyUpdatedSpace({});
-        }
-      },
-      onLoadDemoSnapshot: async () => {
-        const resp = await fetch(`${baseApi}/demo-snapshot`, { method: "POST" });
-        if (resp.ok) {
-          const res = (await resp.json()) as {
-            spaceView?: HomeInfraView;
-            sharedSpaces?: SharedSpaceSummaryItem[];
-          };
-          state.showTenantAccess = true;
-          state.notice = tr(
-            "已生成算力集群示例预览（含 CPU / AI / 存储三大总池与用户级占用台账）；可随时清除或由真实探针上报覆盖。",
-            "Loaded sample compute cluster preview (CPU / AI / Storage pools & per-user ledger); clear anytime or overwrite with live probes.",
-          );
-          applyUpdatedSpace(res);
-        } else {
-          state.notice = `${tr("生成示例失败", "Failed to load demo preview")} (HTTP ${resp.status})`;
-          applyUpdatedSpace({});
-        }
-      },
-      onClearDemoSnapshot: async () => {
-        const resp = await fetch(`${baseApi}/demo-snapshot`, { method: "DELETE" });
-        if (resp.ok) {
-          const res = (await resp.json()) as {
-            spaceView?: HomeInfraView;
-            sharedSpaces?: SharedSpaceSummaryItem[];
-          };
-          state.notice = tr("已清除示例预览，当前大屏恢复为空白待接入状态。", "Cleared demo preview; space reset to awaiting probe onboarding.");
-          applyUpdatedSpace(res);
-        } else {
-          state.notice = `${tr("清除示例失败", "Failed to clear demo preview")} (HTTP ${resp.status})`;
-          applyUpdatedSpace({});
-        }
-      },
-      onSaveCloudTargets: async (siteName, targetsText) => {
-        const targets = parseCloudTargetsText(targetsText);
-        const resp = await fetch(`${baseApi}/cloud-targets`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ siteName, targets }),
-        });
-        if (resp.ok) {
-          const res = (await resp.json()) as {
-            spaceView?: HomeInfraView;
-            sharedSpaces?: SharedSpaceSummaryItem[];
-          };
-          state.notice =
-            targets.length > 0
-              ? tr(
-                  `已保存 ${targets.length} 项共享监控地址并完成首轮探活，云端每 5 分钟自动巡检。`,
-                  `Saved ${targets.length} cloud-probed endpoints and completed initial check (probed every 5 minutes).`,
-                )
-              : tr("已清空云端零探针监控列表。", "Cleared agentless cloud probe list.");
-          applyUpdatedSpace(res);
-        } else {
-          const err = (await resp.json().catch(() => null)) as { message?: string } | null;
-          state.notice = err?.message || `${tr("保存失败", "Save failed")} (HTTP ${resp.status})`;
-          applyUpdatedSpace({});
-        }
-      },
-      onSaveSharedSpaceSettings: async (patch) => {
-        const resp = await fetch(baseApi, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(patch),
-        });
-        if (resp.ok) {
-          const res = (await resp.json()) as {
-            spaceView?: HomeInfraView;
-            sharedSpaces?: SharedSpaceSummaryItem[];
-          };
-          state.notice = tr("已保存共享大屏可见范围与查看者脱敏策略。", "Saved shared space visibility and IP redaction settings.");
-          applyUpdatedSpace(res);
-        } else {
-          const err = (await resp.json().catch(() => null)) as { message?: string } | null;
-          state.notice = err?.message || `${tr("保存设置失败", "Failed to save settings")} (HTTP ${resp.status})`;
-          applyUpdatedSpace({});
-        }
-      },
-      onAddSharedSpaceMembers: async (emailsText, role) => {
-        const resp = await fetch(`${baseApi}/members`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ emails: emailsText, role }),
-        });
-        if (resp.ok) {
-          const res = (await resp.json()) as { addedCount?: number; spaceView?: HomeInfraView };
-          state.notice = tr(
-            `已更新 ${res.addedCount ?? 1} 位成员权限（${role === "admin" ? "空间管理" : "只读查看"}）。`,
-            `Updated ${res.addedCount ?? 1} member(s) (${role === "admin" ? "Admin" : "Viewer"}).`,
-          );
-          applyUpdatedSpace(res);
-        } else {
-          const err = (await resp.json().catch(() => null)) as { message?: string } | null;
-          state.notice = err?.message || `${tr("更新成员失败", "Failed to update members")} (HTTP ${resp.status})`;
-          applyUpdatedSpace({});
-        }
-      },
-      onRemoveSharedSpaceMember: async (email) => {
-        const resp = await fetch(`${baseApi}/members?email=${encodeURIComponent(email)}`, {
-          method: "DELETE",
-        });
-        if (resp.ok) {
-          const res = (await resp.json()) as { spaceView?: HomeInfraView };
-          state.notice = tr(`已移除成员 ${email}。`, `Removed member ${email}.`);
-          applyUpdatedSpace(res);
-        } else {
-          const err = (await resp.json().catch(() => null)) as { message?: string } | null;
-          state.notice = err?.message || `${tr("移除成员失败", "Failed to remove member")} (HTTP ${resp.status})`;
-          applyUpdatedSpace({});
-        }
-      },
-      onRemoveCollectorHost: async (collectorHost) => {
-        const resp = await fetch(`${baseApi}/collectors?host=${encodeURIComponent(collectorHost)}`, {
-          method: "DELETE",
-        });
-        if (resp.ok) {
-          const res = (await resp.json()) as {
-            spaceView?: HomeInfraView;
-            sharedSpaces?: SharedSpaceSummaryItem[];
-          };
-          state.notice = tr(`已从共享大屏移除离线算力节点 ${collectorHost}。`, `Removed offline node ${collectorHost} from shared space.`);
-          applyUpdatedSpace(res);
-        } else {
-          const err = (await resp.json().catch(() => null)) as { message?: string } | null;
-          state.notice = err?.message || `${tr("移除节点失败", "Failed to remove node")} (HTTP ${resp.status})`;
-          applyUpdatedSpace({});
-        }
-      },
-      onDeleteSharedSpace: async () => {
-        const resp = await fetch(baseApi, { method: "DELETE" });
-        if (resp.ok) {
-          const res = (await resp.json()) as { sharedSpaces?: SharedSpaceSummaryItem[] };
-          sharedSpaceViews.delete(slug);
-          sharedSpaceStates.delete(slug);
-          if (currentData && res.sharedSpaces) {
-            currentData.sharedSpaces = res.sharedSpaces;
+  const renderWithModule = (mod: HomeInfraModule): void => {
+    mod.renderHomeInfraPage(
+      appRoot,
+      { generatedAt: data.generatedAt, homeInfra: spaceView },
+      state,
+      buildDateSeries,
+      {
+        onStateChange: () => {
+          if (currentData && currentView === `space:${slug}`) {
+            const prevY = window.scrollY;
+            renderSharedSpaceDedicatedView(currentData, slug);
+            window.scrollTo({ top: prevY });
           }
-          navigateToView("status", { replace: true });
-        } else {
-          const err = (await resp.json().catch(() => null)) as { message?: string } | null;
-          state.notice = err?.message || `${tr("删除共享大屏失败", "Failed to delete shared space")} (HTTP ${resp.status})`;
-          applyUpdatedSpace({});
-        }
-      },
-      onTestAlert: async (btn) => {
-        btn.disabled = true;
-        btn.textContent = tr("发送中…", "Sending…");
-        try {
-          const resp = await fetch(`${baseApi}/test-alert`, { method: "POST" });
+        },
+        onCreateToken: async (label, scopes) => {
+          const resp = await fetch(`${baseApi}/tokens`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ label, scopes }),
+          });
+          if (resp.ok) {
+            const res = (await resp.json()) as { token?: string; spaceView?: HomeInfraView };
+            state.newTokenPlaintext = res.token ?? null;
+            state.showTenantAccess = true;
+            state.notice = tr(
+              "已签发直属该共享大屏的上报令牌，请妥善复制保存。",
+              "Issued a probe token for this shared space. Copy and store it securely.",
+            );
+            applyUpdatedSpace(res);
+          } else {
+            state.notice = `${tr("签发令牌失败", "Failed to issue token")} (HTTP ${resp.status})`;
+            applyUpdatedSpace({});
+          }
+        },
+        onRevokeToken: async (tokenId) => {
+          const resp = await fetch(`${baseApi}/tokens?id=${encodeURIComponent(tokenId)}`, { method: "DELETE" });
+          if (resp.ok) {
+            const res = (await resp.json()) as { spaceView?: HomeInfraView };
+            state.newTokenPlaintext = null;
+            state.notice = tr("已吊销该共享大屏上报令牌。", "Revoked shared space probe token.");
+            applyUpdatedSpace(res);
+          } else {
+            state.notice = `${tr("吊销令牌失败", "Failed to revoke token")} (HTTP ${resp.status})`;
+            applyUpdatedSpace({});
+          }
+        },
+        onLoadDemoSnapshot: async () => {
+          const resp = await fetch(`${baseApi}/demo-snapshot`, { method: "POST" });
           if (resp.ok) {
             const res = (await resp.json()) as {
-              result?: { status?: string; detail?: string };
-              recipients?: string[];
-              deadman?: HomeInfraView["deadman"];
+              spaceView?: HomeInfraView;
+              sharedSpaces?: SharedSpaceSummaryItem[];
             };
-            const cur = sharedSpaceViews.get(slug);
-            if (cur && res.deadman) cur.deadman = res.deadman;
-            const meta = deliveryStatusMeta(res.result?.status ?? "sent");
-            const rcpt = (res.recipients ?? []).join(", ") || tr("空间管理员", "Space Admins");
+            state.showTenantAccess = true;
             state.notice = tr(
-              `共享大屏测试告警（收件管理员 ${rcpt}）· ${meta.label}`,
-              `Shared space test alert (recipients: ${rcpt}) · ${meta.label}`,
+              "已生成算力集群示例预览（含 CPU / AI / 存储三大总池与用户级占用台账）；可随时清除或由真实探针上报覆盖。",
+              "Loaded sample compute cluster preview (CPU / AI / Storage pools & per-user ledger); clear anytime or overwrite with live probes.",
             );
+            applyUpdatedSpace(res);
           } else {
-            state.notice = `${tr("测试告警失败", "Test alert failed")} (HTTP ${resp.status})`;
+            state.notice = `${tr("生成示例失败", "Failed to load demo preview")} (HTTP ${resp.status})`;
+            applyUpdatedSpace({});
           }
-        } finally {
-          applyUpdatedSpace({});
-        }
+        },
+        onClearDemoSnapshot: async () => {
+          const resp = await fetch(`${baseApi}/demo-snapshot`, { method: "DELETE" });
+          if (resp.ok) {
+            const res = (await resp.json()) as {
+              spaceView?: HomeInfraView;
+              sharedSpaces?: SharedSpaceSummaryItem[];
+            };
+            state.notice = tr("已清除示例预览，当前大屏恢复为空白待接入状态。", "Cleared demo preview; space reset to awaiting probe onboarding.");
+            applyUpdatedSpace(res);
+          } else {
+            state.notice = `${tr("清除示例失败", "Failed to clear demo preview")} (HTTP ${resp.status})`;
+            applyUpdatedSpace({});
+          }
+        },
+        onSaveCloudTargets: async (siteName, targetsText) => {
+          const targets = parseCloudTargetsText(targetsText);
+          const resp = await fetch(`${baseApi}/cloud-targets`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ siteName, targets }),
+          });
+          if (resp.ok) {
+            const res = (await resp.json()) as {
+              spaceView?: HomeInfraView;
+              sharedSpaces?: SharedSpaceSummaryItem[];
+            };
+            state.notice =
+              targets.length > 0
+                ? tr(
+                    `已保存 ${targets.length} 项共享监控地址并完成首轮探活，云端每 5 分钟自动巡检。`,
+                    `Saved ${targets.length} cloud-probed endpoints and completed initial check (probed every 5 minutes).`,
+                  )
+                : tr("已清空云端零探针监控列表。", "Cleared agentless cloud probe list.");
+            applyUpdatedSpace(res);
+          } else {
+            const err = (await resp.json().catch(() => null)) as { message?: string } | null;
+            state.notice = err?.message || `${tr("保存失败", "Save failed")} (HTTP ${resp.status})`;
+            applyUpdatedSpace({});
+          }
+        },
+        onSaveSharedSpaceSettings: async (patch) => {
+          const resp = await fetch(baseApi, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(patch),
+          });
+          if (resp.ok) {
+            const res = (await resp.json()) as {
+              spaceView?: HomeInfraView;
+              sharedSpaces?: SharedSpaceSummaryItem[];
+            };
+            state.notice = tr("已保存共享大屏可见范围与查看者脱敏策略。", "Saved shared space visibility and IP redaction settings.");
+            applyUpdatedSpace(res);
+          } else {
+            const err = (await resp.json().catch(() => null)) as { message?: string } | null;
+            state.notice = err?.message || `${tr("保存设置失败", "Failed to save settings")} (HTTP ${resp.status})`;
+            applyUpdatedSpace({});
+          }
+        },
+        onAddSharedSpaceMembers: async (emailsText, role) => {
+          const resp = await fetch(`${baseApi}/members`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ emails: emailsText, role }),
+          });
+          if (resp.ok) {
+            const res = (await resp.json()) as { addedCount?: number; spaceView?: HomeInfraView };
+            state.notice = tr(
+              `已更新 ${res.addedCount ?? 1} 位成员权限（${role === "admin" ? "空间管理" : "只读查看"}）。`,
+              `Updated ${res.addedCount ?? 1} member(s) (${role === "admin" ? "Admin" : "Viewer"}).`,
+            );
+            applyUpdatedSpace(res);
+          } else {
+            const err = (await resp.json().catch(() => null)) as { message?: string } | null;
+            state.notice = err?.message || `${tr("更新成员失败", "Failed to update members")} (HTTP ${resp.status})`;
+            applyUpdatedSpace({});
+          }
+        },
+        onRemoveSharedSpaceMember: async (email) => {
+          const resp = await fetch(`${baseApi}/members?email=${encodeURIComponent(email)}`, {
+            method: "DELETE",
+          });
+          if (resp.ok) {
+            const res = (await resp.json()) as { spaceView?: HomeInfraView };
+            state.notice = tr(`已移除成员 ${email}。`, `Removed member ${email}.`);
+            applyUpdatedSpace(res);
+          } else {
+            const err = (await resp.json().catch(() => null)) as { message?: string } | null;
+            state.notice = err?.message || `${tr("移除成员失败", "Failed to remove member")} (HTTP ${resp.status})`;
+            applyUpdatedSpace({});
+          }
+        },
+        onRemoveCollectorHost: async (collectorHost) => {
+          const resp = await fetch(`${baseApi}/collectors?host=${encodeURIComponent(collectorHost)}`, {
+            method: "DELETE",
+          });
+          if (resp.ok) {
+            const res = (await resp.json()) as {
+              spaceView?: HomeInfraView;
+              sharedSpaces?: SharedSpaceSummaryItem[];
+            };
+            state.notice = tr(`已从共享大屏移除离线算力节点 ${collectorHost}。`, `Removed offline node ${collectorHost} from shared space.`);
+            applyUpdatedSpace(res);
+          } else {
+            const err = (await resp.json().catch(() => null)) as { message?: string } | null;
+            state.notice = err?.message || `${tr("移除节点失败", "Failed to remove node")} (HTTP ${resp.status})`;
+            applyUpdatedSpace({});
+          }
+        },
+        onDeleteSharedSpace: async () => {
+          const resp = await fetch(baseApi, { method: "DELETE" });
+          if (resp.ok) {
+            const res = (await resp.json()) as { sharedSpaces?: SharedSpaceSummaryItem[] };
+            sharedSpaceViews.delete(slug);
+            sharedSpaceStates.delete(slug);
+            if (currentData && res.sharedSpaces) {
+              currentData.sharedSpaces = res.sharedSpaces;
+            }
+            navigateToView("status", { replace: true });
+          } else {
+            const err = (await resp.json().catch(() => null)) as { message?: string } | null;
+            state.notice = err?.message || `${tr("删除共享大屏失败", "Failed to delete shared space")} (HTTP ${resp.status})`;
+            applyUpdatedSpace({});
+          }
+        },
+        onTestAlert: async (btn) => {
+          btn.disabled = true;
+          btn.textContent = tr("发送中…", "Sending…");
+          try {
+            const resp = await fetch(`${baseApi}/test-alert`, { method: "POST" });
+            if (resp.ok) {
+              const res = (await resp.json()) as {
+                result?: { status?: string; detail?: string };
+                recipients?: string[];
+                deadman?: HomeInfraView["deadman"];
+              };
+              const cur = sharedSpaceViews.get(slug);
+              if (cur && res.deadman) cur.deadman = res.deadman;
+              const meta = deliveryStatusMeta(res.result?.status ?? "sent");
+              const rcpt = (res.recipients ?? []).join(", ") || tr("空间管理员", "Space Admins");
+              state.notice = tr(
+                `共享大屏测试告警（收件管理员 ${rcpt}）· ${meta.label}`,
+                `Shared space test alert (recipients: ${rcpt}) · ${meta.label}`,
+              );
+            } else {
+              state.notice = `${tr("测试告警失败", "Test alert failed")} (HTTP ${resp.status})`;
+            }
+          } finally {
+            applyUpdatedSpace({});
+          }
+        },
       },
-    },
-  );
+    );
+  };
+
+  if (homeInfraModCached) {
+    renderWithModule(homeInfraModCached);
+    return;
+  }
+  const seq = viewRenderSeq;
+  renderChunkLoadingPlaceholder(tr("正在加载共享大屏视图…", "Loading shared space view…"));
+  void loadHomeInfraMod()
+    .then((mod) => {
+      if (seq === viewRenderSeq && currentView === `space:${slug}` && sharedSpaceViews.has(slug)) {
+        renderWithModule(mod);
+      }
+    })
+    .catch(() => {
+      if (seq === viewRenderSeq && currentView === `space:${slug}`) {
+        renderChunkLoadError(tr("共享大屏模块加载失败", "Failed to load Shared Space module"));
+      }
+    });
 }
 
 function renderHomeInfraDedicatedView(data: StatusResponse): void {
@@ -797,139 +910,160 @@ function renderHomeInfraDedicatedView(data: StatusResponse): void {
   }
 
   document.title = pickLocale(INSTANCE_CONFIG.brand.homeInfraTitle, INSTANCE_CONFIG.brand.homeInfraTitleEn);
-  renderHomeInfraPage(
-    appRoot,
-    { generatedAt: data.generatedAt, homeInfra: data.homeInfra },
-    homeInfraState,
-    buildDateSeries,
-    {
-      onStateChange: () => {
-        if (currentData && currentView === "home-infra") {
-          const prevY = window.scrollY;
-          renderHomeInfraDedicatedView(currentData);
-          window.scrollTo({ top: prevY });
-        }
-      },
-      onOpenCreateSharedSpace: data.canCreateSharedSpace ? () => navigateToView("new-space") : undefined,
-      onCreateToken: async (label, scopes) => {
-        const resp = await fetch("/api/tenant/tokens", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ label, scopes }),
-        });
-        if (resp.ok) {
-          const res = (await resp.json()) as {
-            ok: boolean;
-            token?: string;
-            space?: TenantSpaceView;
-          };
-          if (currentData?.homeInfra && res.space) {
-            currentData.homeInfra.tenantSpace = res.space;
+  const homeInfraData = data.homeInfra;
+  const renderWithModule = (mod: HomeInfraModule): void => {
+    mod.renderHomeInfraPage(
+      appRoot,
+      { generatedAt: data.generatedAt, homeInfra: homeInfraData },
+      homeInfraState,
+      buildDateSeries,
+      {
+        onStateChange: () => {
+          if (currentData && currentView === "home-infra") {
+            const prevY = window.scrollY;
+            renderHomeInfraDedicatedView(currentData);
+            window.scrollTo({ top: prevY });
           }
-          homeInfraState.newTokenPlaintext = res.token ?? null;
-          homeInfraState.showTenantAccess = true;
-          homeInfraState.notice = tr(
-            "已成功签发私人空间上报令牌，请妥善复制保存。",
-            "Issued private space probe token. Copy and store it securely.",
-          );
-        } else {
-          homeInfraState.notice = `${tr("签发令牌失败", "Failed to issue token")} (HTTP ${resp.status})`;
-        }
-        if (currentData && currentView === "home-infra") {
-          renderHomeInfraDedicatedView(currentData);
-        }
-      },
-      onRevokeToken: async (tokenId) => {
-        const resp = await fetch(`/api/tenant/tokens?id=${encodeURIComponent(tokenId)}`, {
-          method: "DELETE",
-        });
-        if (resp.ok) {
-          const res = (await resp.json()) as { space?: TenantSpaceView };
-          if (currentData?.homeInfra && res.space) {
-            currentData.homeInfra.tenantSpace = res.space;
-          }
-          homeInfraState.newTokenPlaintext = null;
-          homeInfraState.notice = tr("已吊销该上报令牌。", "Revoked probe token.");
-        } else {
-          homeInfraState.notice = `${tr("吊销令牌失败", "Failed to revoke token")} (HTTP ${resp.status})`;
-        }
-        if (currentData && currentView === "home-infra") {
-          renderHomeInfraDedicatedView(currentData);
-        }
-      },
-      onLoadDemoSnapshot: async () => {
-        const resp = await fetch("/api/tenant/demo-snapshot", { method: "POST" });
-        if (resp.ok) {
-          const res = (await resp.json()) as { homeInfra?: HomeInfraView };
-          if (currentData && res.homeInfra) {
-            currentData.homeInfra = res.homeInfra;
-          }
-          homeInfraState.showTenantAccess = true;
-          homeInfraState.notice = tr(
-            "已生成加密示例拓扑预览（仅你本人可见）；保存云端监控地址或接入内网探针后会自动覆盖。",
-            "Generated encrypted sample topology preview (visible only to you); automatically overwritten once endpoints or probes report.",
-          );
-        } else {
-          homeInfraState.notice = `${tr("生成示例拓扑失败", "Failed to load sample topology")} (HTTP ${resp.status})`;
-        }
-        if (currentData && currentView === "home-infra") {
-          renderHomeInfraDedicatedView(currentData);
-        }
-      },
-      onSaveCloudTargets: async (siteName, targetsText) => {
-        const targets = parseCloudTargetsText(targetsText);
-        const resp = await fetch("/api/tenant/cloud-targets", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ siteName, targets }),
-        });
-        if (resp.ok) {
-          const res = (await resp.json()) as { homeInfra?: HomeInfraView };
-          if (currentData && res.homeInfra) {
-            currentData.homeInfra = res.homeInfra;
-          }
-          homeInfraState.notice =
-            targets.length > 0
-              ? tr(
-                  `已保存 ${targets.length} 项私有监控地址并完成首轮探活，云端将每 5 分钟自动加密巡检。`,
-                  `Saved ${targets.length} private endpoints and completed initial check (encrypted cloud probe every 5 minutes).`,
-                )
-              : tr("已清空云端零探针监控列表。", "Cleared agentless cloud probe list.");
-        } else {
-          const err = (await resp.json().catch(() => null)) as { message?: string } | null;
-          homeInfraState.notice = err?.message || `${tr("保存失败", "Save failed")} (HTTP ${resp.status})`;
-        }
-        if (currentData && currentView === "home-infra") {
-          renderHomeInfraDedicatedView(currentData);
-        }
-      },
-      onTestAlert: async (btn) => {
-        btn.disabled = true;
-        btn.textContent = tr("发送中…", "Sending…");
-        try {
-          const resp = await fetch("/api/tenant/home-infra/test-alert", { method: "POST" });
+        },
+        onOpenCreateSharedSpace: data.canCreateSharedSpace ? () => navigateToView("new-space") : undefined,
+        onCreateToken: async (label, scopes) => {
+          const resp = await fetch("/api/tenant/tokens", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ label, scopes }),
+          });
           if (resp.ok) {
             const res = (await resp.json()) as {
-              result?: { status?: string; detail?: string };
-              deadman?: HomeInfraView["deadman"];
+              ok: boolean;
+              token?: string;
+              space?: TenantSpaceView;
             };
-            if (currentData?.homeInfra && res.deadman) {
-              currentData.homeInfra.deadman = res.deadman;
+            if (currentData?.homeInfra && res.space) {
+              currentData.homeInfra.tenantSpace = res.space;
             }
-            const meta = deliveryStatusMeta(res.result?.status ?? "sent");
-            const owner = currentData?.homeInfra?.ownerEmail ?? tr("所有者", "Owner");
-            homeInfraState.notice = `${tr(`私人测试告警（收件人 ${owner}）`, `Private test alert (to ${owner})`)} · ${meta.label}${res.result?.detail ? `: ${res.result.detail}` : ""}`;
+            homeInfraState.newTokenPlaintext = res.token ?? null;
+            homeInfraState.showTenantAccess = true;
+            homeInfraState.notice = tr(
+              "已成功签发私人空间上报令牌，请妥善复制保存。",
+              "Issued private space probe token. Copy and store it securely.",
+            );
           } else {
-            homeInfraState.notice = `${tr("私人测试告警请求失败", "Private test alert failed")} (HTTP ${resp.status})`;
+            homeInfraState.notice = `${tr("签发令牌失败", "Failed to issue token")} (HTTP ${resp.status})`;
           }
-        } finally {
           if (currentData && currentView === "home-infra") {
             renderHomeInfraDedicatedView(currentData);
           }
-        }
+        },
+        onRevokeToken: async (tokenId) => {
+          const resp = await fetch(`/api/tenant/tokens?id=${encodeURIComponent(tokenId)}`, {
+            method: "DELETE",
+          });
+          if (resp.ok) {
+            const res = (await resp.json()) as { space?: TenantSpaceView };
+            if (currentData?.homeInfra && res.space) {
+              currentData.homeInfra.tenantSpace = res.space;
+            }
+            homeInfraState.newTokenPlaintext = null;
+            homeInfraState.notice = tr("已吊销该上报令牌。", "Revoked probe token.");
+          } else {
+            homeInfraState.notice = `${tr("吊销令牌失败", "Failed to revoke token")} (HTTP ${resp.status})`;
+          }
+          if (currentData && currentView === "home-infra") {
+            renderHomeInfraDedicatedView(currentData);
+          }
+        },
+        onLoadDemoSnapshot: async () => {
+          const resp = await fetch("/api/tenant/demo-snapshot", { method: "POST" });
+          if (resp.ok) {
+            const res = (await resp.json()) as { homeInfra?: HomeInfraView };
+            if (currentData && res.homeInfra) {
+              currentData.homeInfra = res.homeInfra;
+            }
+            homeInfraState.showTenantAccess = true;
+            homeInfraState.notice = tr(
+              "已生成加密示例拓扑预览（仅你本人可见）；保存云端监控地址或接入内网探针后会自动覆盖。",
+              "Generated encrypted sample topology preview (visible only to you); automatically overwritten once endpoints or probes report.",
+            );
+          } else {
+            homeInfraState.notice = `${tr("生成示例拓扑失败", "Failed to load sample topology")} (HTTP ${resp.status})`;
+          }
+          if (currentData && currentView === "home-infra") {
+            renderHomeInfraDedicatedView(currentData);
+          }
+        },
+        onSaveCloudTargets: async (siteName, targetsText) => {
+          const targets = parseCloudTargetsText(targetsText);
+          const resp = await fetch("/api/tenant/cloud-targets", {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ siteName, targets }),
+          });
+          if (resp.ok) {
+            const res = (await resp.json()) as { homeInfra?: HomeInfraView };
+            if (currentData && res.homeInfra) {
+              currentData.homeInfra = res.homeInfra;
+            }
+            homeInfraState.notice =
+              targets.length > 0
+                ? tr(
+                    `已保存 ${targets.length} 项私有监控地址并完成首轮探活，云端将每 5 分钟自动加密巡检。`,
+                    `Saved ${targets.length} private endpoints and completed initial check (encrypted cloud probe every 5 minutes).`,
+                  )
+                : tr("已清空云端零探针监控列表。", "Cleared agentless cloud probe list.");
+          } else {
+            const err = (await resp.json().catch(() => null)) as { message?: string } | null;
+            homeInfraState.notice = err?.message || `${tr("保存失败", "Save failed")} (HTTP ${resp.status})`;
+          }
+          if (currentData && currentView === "home-infra") {
+            renderHomeInfraDedicatedView(currentData);
+          }
+        },
+        onTestAlert: async (btn) => {
+          btn.disabled = true;
+          btn.textContent = tr("发送中…", "Sending…");
+          try {
+            const resp = await fetch("/api/tenant/home-infra/test-alert", { method: "POST" });
+            if (resp.ok) {
+              const res = (await resp.json()) as {
+                result?: { status?: string; detail?: string };
+                deadman?: HomeInfraView["deadman"];
+              };
+              if (currentData?.homeInfra && res.deadman) {
+                currentData.homeInfra.deadman = res.deadman;
+              }
+              const meta = deliveryStatusMeta(res.result?.status ?? "sent");
+              const owner = currentData?.homeInfra?.ownerEmail ?? tr("所有者", "Owner");
+              homeInfraState.notice = `${tr(`私人测试告警（收件人 ${owner}）`, `Private test alert (to ${owner})`)} · ${meta.label}${res.result?.detail ? `: ${res.result.detail}` : ""}`;
+            } else {
+              homeInfraState.notice = `${tr("私人测试告警请求失败", "Private test alert failed")} (HTTP ${resp.status})`;
+            }
+          } finally {
+            if (currentData && currentView === "home-infra") {
+              renderHomeInfraDedicatedView(currentData);
+            }
+          }
+        },
       },
-    },
-  );
+    );
+  };
+
+  if (homeInfraModCached) {
+    renderWithModule(homeInfraModCached);
+    return;
+  }
+  const seq = viewRenderSeq;
+  renderChunkLoadingPlaceholder(tr("正在加载私人监控空间…", "Loading private space…"));
+  void loadHomeInfraMod()
+    .then((mod) => {
+      if (seq === viewRenderSeq && currentView === "home-infra" && currentData?.homeInfra) {
+        renderWithModule(mod);
+      }
+    })
+    .catch(() => {
+      if (seq === viewRenderSeq && currentView === "home-infra") {
+        renderChunkLoadError(tr("私人监控空间模块加载失败", "Failed to load Private Space module"));
+      }
+    });
 }
 
 function renderAutoCastDedicatedView(data: StatusResponse): void {
@@ -966,48 +1100,70 @@ function renderAutoCastDedicatedView(data: StatusResponse): void {
   document.title =
     pickLocale(INSTANCE_CONFIG.autoCast?.pageTitle, INSTANCE_CONFIG.autoCast?.pageTitleEn) ||
     `${tr("产线总控", "Content Pipeline")} · ${baseTitle}`;
-  renderAutoCastPage(
-    appRoot,
-    { generatedAt: data.generatedAt, autoCast: data.autoCast },
-    autoCastState,
-    {
-      onStateChange: () => {
-        if (currentData && currentView === "autocast") {
-          const prevY = window.scrollY;
-          renderAutoCastDedicatedView(currentData);
-          window.scrollTo({ top: prevY });
-        }
-      },
-      onTestAlert: async (btn) => {
-        btn.disabled = true;
-        btn.textContent = tr("发送中…", "Sending…");
-        try {
-          const resp = await fetch("/api/tenant/autocast/test-alert", { method: "POST" });
-          if (resp.ok) {
-            const res = (await resp.json()) as {
-              result?: { status?: string; detail?: string };
-              deadman?: AutoCastView["deadman"];
-            };
-            if (currentData?.autoCast && res.deadman) {
-              currentData.autoCast.deadman = res.deadman;
-            }
-            const meta = deliveryStatusMeta(res.result?.status ?? "sent");
-            const owner = currentData?.autoCast?.ownerEmail ?? tr("所有者", "Owner");
-            autoCastState.notice = `${tr(`产线测试告警（收件人 ${owner}）`, `Pipeline test alert (to ${owner})`)} · ${meta.label}${res.result?.detail ? `: ${res.result.detail}` : ""}`;
-          } else {
-            autoCastState.notice = `${tr("产线测试告警请求失败", "Pipeline test alert failed")} (HTTP ${resp.status})`;
-          }
-        } finally {
+  const autoCastData = data.autoCast;
+  const renderWithModule = (mod: AutoCastModule): void => {
+    mod.renderAutoCastPage(
+      appRoot,
+      { generatedAt: data.generatedAt, autoCast: autoCastData },
+      autoCastState,
+      {
+        onStateChange: () => {
           if (currentData && currentView === "autocast") {
+            const prevY = window.scrollY;
             renderAutoCastDedicatedView(currentData);
+            window.scrollTo({ top: prevY });
           }
-        }
+        },
+        onTestAlert: async (btn) => {
+          btn.disabled = true;
+          btn.textContent = tr("发送中…", "Sending…");
+          try {
+            const resp = await fetch("/api/tenant/autocast/test-alert", { method: "POST" });
+            if (resp.ok) {
+              const res = (await resp.json()) as {
+                result?: { status?: string; detail?: string };
+                deadman?: AutoCastView["deadman"];
+              };
+              if (currentData?.autoCast && res.deadman) {
+                currentData.autoCast.deadman = res.deadman;
+              }
+              const meta = deliveryStatusMeta(res.result?.status ?? "sent");
+              const owner = currentData?.autoCast?.ownerEmail ?? tr("所有者", "Owner");
+              autoCastState.notice = `${tr(`产线测试告警（收件人 ${owner}）`, `Pipeline test alert (to ${owner})`)} · ${meta.label}${res.result?.detail ? `: ${res.result.detail}` : ""}`;
+            } else {
+              autoCastState.notice = `${tr("产线测试告警请求失败", "Pipeline test alert failed")} (HTTP ${resp.status})`;
+            }
+          } finally {
+            if (currentData && currentView === "autocast") {
+              renderAutoCastDedicatedView(currentData);
+            }
+          }
+        },
       },
-    },
-  );
+    );
+  };
+
+  if (autoCastModCached) {
+    renderWithModule(autoCastModCached);
+    return;
+  }
+  const seq = viewRenderSeq;
+  renderChunkLoadingPlaceholder(tr("正在加载内容矩阵产线…", "Loading content matrix…"));
+  void loadAutoCastMod()
+    .then((mod) => {
+      if (seq === viewRenderSeq && currentView === "autocast" && currentData?.autoCast) {
+        renderWithModule(mod);
+      }
+    })
+    .catch(() => {
+      if (seq === viewRenderSeq && currentView === "autocast") {
+        renderChunkLoadError(tr("内容矩阵模块加载失败", "Failed to load Content Matrix module"));
+      }
+    });
 }
 
 function renderDashboard(data: StatusResponse, opts: { preserveWindowScroll?: boolean } = {}): void {
+  viewRenderSeq += 1;
   const prevScrollY = opts.preserveWindowScroll ? window.scrollY : null;
   currentData = data;
   syncChromeForView();
@@ -1074,11 +1230,21 @@ function renderDashboard(data: StatusResponse, opts: { preserveWindowScroll?: bo
       document.getElementById("gate-back-status-btn")?.addEventListener("click", () => navigateToView("status"));
       return;
     }
-    if (!alertsController.hasData()) {
-      void alertsController.load();
-    } else {
-      alertsController.render();
-    }
+    const seq = viewRenderSeq;
+    renderChunkLoadingPlaceholder(tr("正在加载告警与通知控制台…", "Loading Alerts Console…"));
+    void getAlertsController()
+      .then((ctrl) => {
+        if (seq !== viewRenderSeq || currentView !== "alerts") return;
+        if (!ctrl.hasData()) {
+          return ctrl.load();
+        }
+        ctrl.render();
+      })
+      .catch(() => {
+        if (seq === viewRenderSeq && currentView === "alerts") {
+          renderChunkLoadError(tr("告警与通知模块加载失败", "Failed to load Alerts Console module"));
+        }
+      });
     return;
   }
 
@@ -1219,7 +1385,7 @@ document.addEventListener("keydown", (e) => {
 });
 
 window.addEventListener("beforeunload", (e) => {
-  if (currentView === "alerts" && alertsController.hasUnsavedChanges()) {
+  if (currentView === "alerts" && alertsControllerInstance?.hasUnsavedChanges()) {
     e.preventDefault();
     e.returnValue = "";
   }
@@ -1231,10 +1397,26 @@ window.addEventListener("popstate", () => {
     window.history.pushState({ view: "alerts" }, "", pathForView("alerts"));
     return;
   }
-  if (currentView === "alerts" && next !== "alerts") alertsController.stopPolling();
+  if (currentView === "alerts" && next !== "alerts") alertsControllerInstance?.stopPolling();
   if (currentView !== next) statusLoader.cancel();
+  viewRenderSeq += 1;
   currentView = next;
   syncChromeForView();
+  if (next === "home-infra" && currentData?.authenticated && !currentData.homeInfra) {
+    renderChunkLoadingPlaceholder(tr("正在加载私人监控空间…", "Loading private space…"));
+    void loadStatus();
+    return;
+  }
+  if (next === "autocast" && currentData?.authenticated && !currentData.autoCast) {
+    renderChunkLoadingPlaceholder(tr("正在加载内容矩阵产线…", "Loading content matrix…"));
+    void loadStatus();
+    return;
+  }
+  if (isSharedSpaceView(next) && currentData?.authenticated && !sharedSpaceViews.has(next.slice(6))) {
+    renderChunkLoadingPlaceholder(tr("正在加载共享状态大屏…", "Loading shared space…"));
+    void loadStatus();
+    return;
+  }
   if (currentData) renderDashboard(currentData);
   else void loadStatus();
 });

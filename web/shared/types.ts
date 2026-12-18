@@ -1,15 +1,18 @@
 import type {
   AlertChannelStatus,
   AlertDeliveryRecord,
+  AutoCastNavSummary,
   AutoCastView,
   BillingBaselineItem,
   DegradedModeInfo,
   GcpBillingSnapshot,
   HealthState,
+  HomeInfraNavSummary,
   HomeInfraView,
   HostNetworkMetrics,
   HostTelemetryPayload,
   OplLinkBoundAccount,
+  PrivateSpacesNavSummary,
   RegionId,
   RegionSectionSpec,
   RollupDay,
@@ -28,15 +31,18 @@ import type {
 export type {
   AlertChannelStatus,
   AlertDeliveryRecord,
+  AutoCastNavSummary,
   AutoCastView,
   BillingBaselineItem,
   DegradedModeInfo,
   GcpBillingSnapshot,
   HealthState,
+  HomeInfraNavSummary,
   HomeInfraView,
   HostNetworkMetrics,
   HostTelemetryPayload,
   OplLinkBoundAccount,
+  PrivateSpacesNavSummary,
   RegionId,
   RegionSectionSpec,
   RollupDay,
@@ -124,6 +130,7 @@ export interface StatusResponse {
   canCreateSharedSpace?: boolean;
   user?: UserSession;
   sharedSpaces?: SharedSpaceSummaryItem[];
+  privateSpacesSummary?: PrivateSpacesNavSummary;
   homeInfra?: HomeInfraView;
   autoCast?: AutoCastView;
   windowDays: number;

@@ -5,6 +5,15 @@ type SpaceResult =
   | { slug: string; view: HomeInfraView }
   | { slug: string; status: number; message?: string };
 
+function queryViewParam(view: ActiveView): string {
+  if (view === "autocast") return "autocast";
+  if (view === "home-infra") return "home-infra";
+  if (view === "alerts") return "alerts";
+  if (view === "new-space") return "new-space";
+  if (view.startsWith("space:")) return "space";
+  return "status";
+}
+
 // A space and the status response that authorized it belong to the same refresh.
 export function createStatusLoader() {
   let active: { key: string; control: AbortController; done: Promise<void> } | undefined;
@@ -29,8 +38,8 @@ export function createStatusLoader() {
     const options = { cache: "no-store", signal } as const;
 
     async function read() {
-      const query = view === "autocast" ? "&view=autocast" : "";
-      const response = await fetch(`/api/status?days=${days}${query}`, options);
+      const viewParam = queryViewParam(view);
+      const response = await fetch(`/api/status?days=${days}&view=${encodeURIComponent(viewParam)}`, options);
       if (!response.ok) return { status: response.status };
       const data = (await response.json()) as StatusResponse;
       signal.throwIfAborted();

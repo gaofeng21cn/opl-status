@@ -18,6 +18,7 @@ import type {
 
 const VAULT_HKDF_SALT = "opl-status-tenant-vault-v1";
 const VAULT_HKDF_INFO = "opl-status-private-space-aes256gcm";
+const VAULT_GZIP_THRESHOLD_BYTES = 1024;
 const VALID_SCOPES = new Set<TenantIngestScope>(["home_infra", "autocast"]);
 const VAULT_READ_CACHE_TTL_MS = 15_000;
 const VAULT_READ_CACHE_MAX_ENTRIES = 256;
@@ -102,8 +103,26 @@ function deriveTenantAesKey(env: Env, usage: "encrypt" | "decrypt"): Promise<Cry
   return pending;
 }
 
-function buildVaultAad(tenantSub: string, entryKey: string): Uint8Array<ArrayBuffer> {
-  return new TextEncoder().encode(`v1:${tenantSub}:${entryKey}`);
+function buildVaultAad(version: "v1" | "v2", tenantSub: string, entryKey: string): Uint8Array<ArrayBuffer> {
+  return new TextEncoder().encode(`${version}:${tenantSub}:${entryKey}`);
+}
+
+async function gzipBytes(input: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+  const cs = new CompressionStream("gzip");
+  const writer = cs.writable.getWriter();
+  const readPromise = new Response(cs.readable).arrayBuffer();
+  const writePromise = writer.write(input).then(() => writer.close());
+  const [buf] = await Promise.all([readPromise, writePromise]);
+  return new Uint8Array(buf);
+}
+
+async function gunzipBytes(input: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+  const ds = new DecompressionStream("gzip");
+  const writer = ds.writable.getWriter();
+  const readPromise = new Response(ds.readable).arrayBuffer();
+  const writePromise = writer.write(input).then(() => writer.close());
+  const [buf] = await Promise.all([readPromise, writePromise]);
+  return new Uint8Array(buf);
 }
 
 export async function sealTenantJson(
@@ -115,15 +134,28 @@ export async function sealTenantJson(
   const iv = new Uint8Array(12);
   crypto.getRandomValues(iv);
   const key = await deriveTenantAesKey(env, "encrypt");
-  const plaintext = new TextEncoder().encode(JSON.stringify(value));
+  const rawBytes = new TextEncoder().encode(JSON.stringify(value));
+  let version: "v1" | "v2" = "v1";
+  let payloadBytes: Uint8Array<ArrayBuffer> = rawBytes;
+  if (rawBytes.byteLength >= VAULT_GZIP_THRESHOLD_BYTES && typeof CompressionStream !== "undefined") {
+    try {
+      const compressed = await gzipBytes(rawBytes);
+      if (compressed.byteLength < rawBytes.byteLength) {
+        version = "v2";
+        payloadBytes = compressed;
+      }
+    } catch {
+      // Fallback to uncompressed v1 encoding if CompressionStream is unavailable
+    }
+  }
   const ct = new Uint8Array(
     await crypto.subtle.encrypt(
-      { name: "AES-GCM", iv, additionalData: buildVaultAad(tenantSub, entryKey) },
+      { name: "AES-GCM", iv, additionalData: buildVaultAad(version, tenantSub, entryKey) },
       key,
-      plaintext,
+      payloadBytes,
     ),
   );
-  return `v1.${base64UrlEncode(iv)}.${base64UrlEncode(ct)}`;
+  return `${version}.${base64UrlEncode(iv)}.${base64UrlEncode(ct)}`;
 }
 
 export async function openTenantJson<T>(
@@ -133,7 +165,8 @@ export async function openTenantJson<T>(
   sealed: string,
 ): Promise<T | null> {
   const parts = sealed.split(".");
-  if (parts.length !== 3 || parts[0] !== "v1") return null;
+  if (parts.length !== 3 || (parts[0] !== "v1" && parts[0] !== "v2")) return null;
+  const version = parts[0];
   const [, ivB64, ctB64] = parts as [string, string, string];
   if (!ivB64 || !ctB64) return null;
   try {
@@ -141,12 +174,14 @@ export async function openTenantJson<T>(
     if (iv.byteLength !== 12) return null;
     const ct = base64UrlDecode(ctB64);
     const key = await deriveTenantAesKey(env, "decrypt");
-    const plain = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv, additionalData: buildVaultAad(tenantSub, entryKey) },
+    const plainBuf = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv, additionalData: buildVaultAad(version, tenantSub, entryKey) },
       key,
       ct,
     );
-    return JSON.parse(new TextDecoder().decode(plain)) as T;
+    const plainBytes =
+      version === "v2" ? await gunzipBytes(new Uint8Array(plainBuf)) : new Uint8Array(plainBuf);
+    return JSON.parse(new TextDecoder().decode(plainBytes)) as T;
   } catch {
     return null;
   }
@@ -725,4 +760,46 @@ export async function buildTenantSpaceView(
     encryption: "AES-256-GCM",
     tokens,
   };
+}
+
+export async function pruneSupersededEmailTenantSpaces(db: D1Database): Promise<number> {
+  try {
+    const candidates = await db
+      .prepare(
+        `SELECT ts.tenant_sub AS tenant_sub
+         FROM tenant_spaces ts
+         WHERE ts.tenant_sub = 'email:' || LOWER(ts.tenant_email)
+           AND EXISTS (
+             SELECT 1
+             FROM tenant_spaces oidc
+             INNER JOIN tenant_vault_entries tve ON tve.tenant_sub = oidc.tenant_sub
+             WHERE LOWER(oidc.tenant_email) = LOWER(ts.tenant_email)
+               AND oidc.tenant_sub NOT LIKE 'email:%'
+               AND oidc.tenant_sub NOT LIKE 'shared:%'
+           )
+           AND NOT EXISTS (
+             SELECT 1
+             FROM tenant_ingest_tokens tok
+             WHERE tok.tenant_sub = ts.tenant_sub
+           )`,
+      )
+      .all<{ tenant_sub: string }>();
+
+    const subs = (candidates.results ?? []).map((r) => r.tenant_sub).filter(Boolean);
+    if (subs.length === 0) return 0;
+
+    const stmts: D1PreparedStatement[] = [];
+    for (const sub of subs) {
+      stmts.push(db.prepare(`DELETE FROM tenant_vault_entries WHERE tenant_sub = ?1`).bind(sub));
+      stmts.push(db.prepare(`DELETE FROM tenant_spaces WHERE tenant_sub = ?1`).bind(sub));
+    }
+    await db.batch(stmts);
+    for (const sub of subs) {
+      invalidateTenantVaultCache(db, sub);
+    }
+    return subs.length;
+  } catch (err) {
+    if (isD1QuotaError(err)) return 0;
+    return 0;
+  }
 }

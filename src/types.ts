@@ -1463,3 +1463,24 @@ export interface AutoCastView {
   history: AutoCastHistoryDay[];
   deadman: AutoCastDeadmanState;
 }
+
+export interface HomeInfraNavSummary {
+  overallState: HealthState;
+  onlineNodes: number;
+  totalNodes: number;
+  receivedAt: string | null;
+  collectorHost?: string | null;
+}
+
+export interface AutoCastNavSummary {
+  overallState: HealthState;
+  accountCount: number;
+  liveTotalEpisodes: number;
+  sealedEpisodes: number;
+  runnerState: string;
+}
+
+export interface PrivateSpacesNavSummary {
+  homeInfra?: HomeInfraNavSummary;
+  autoCast?: AutoCastNavSummary;
+}

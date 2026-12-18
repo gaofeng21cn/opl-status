@@ -49,6 +49,7 @@ import type {
   HealthState,
   HomeInfraView,
   IncidentTransition,
+  PrivateSpacesNavSummary,
   RollupDay,
   ServiceCheckRecord,
   ServiceTier,
@@ -56,8 +57,8 @@ import type {
   TencentBillingSnapshot,
   UserSession,
 } from "../types.ts";
-import { buildAutoCastView } from "./autocast.ts";
-import { buildHomeInfraView } from "./home-infra.ts";
+import { buildAutoCastView, readAutoCastNavSummary } from "./autocast.ts";
+import { buildHomeInfraView, readHomeInfraNavSummary } from "./home-infra.ts";
 import { buildD1QuotaDegradedInfo, jsonResponse, requireAdminSession, securityHeaders } from "./http.ts";
 
 const STATUS_CACHE_TTL_MS = 60_000;
@@ -493,10 +494,11 @@ async function resolveSessionPrivateSpaces(
   env: Env,
   session: UserSession,
   nowMs: number,
-  includeEmptyAutoCast = false,
+  requestedViewParam = "",
 ): Promise<{
   homeInfra?: HomeInfraView;
   autoCast?: AutoCastView;
+  privateSpacesSummary?: PrivateSpacesNavSummary;
   sharedSpaces: SharedSpaceSummaryItem[];
 }> {
   const canAccessTenantSpaces =
@@ -505,38 +507,82 @@ async function resolveSessionPrivateSpaces(
     return { sharedSpaces: [] };
   }
 
+  const homeEnabled = INSTANCE_CONFIG.homeInfra.enabled && CAPABILITIES_CONFIG.extensions.homeInfra.enabled;
+  const autoCastEnabled = Boolean(INSTANCE_CONFIG.autoCast?.enabled && CAPABILITIES_CONFIG.extensions.autoCast?.enabled);
+  const needFullHomeInfra = !requestedViewParam || requestedViewParam === "home-infra";
+  const needFullAutoCast = !requestedViewParam || requestedViewParam === "autocast";
+  const includeEmptyAutoCast = requestedViewParam === "autocast";
+
   let homeInfra: HomeInfraView | undefined;
   let sharedSpaces: SharedSpaceSummaryItem[] = [];
-  if (INSTANCE_CONFIG.homeInfra.enabled && CAPABILITIES_CONFIG.extensions.homeInfra.enabled) {
+  const summary: PrivateSpacesNavSummary = {};
+
+  if (homeEnabled) {
     try {
-      [homeInfra, sharedSpaces] = await Promise.all([
-        buildHomeInfraView(env, nowMs, session),
+      const [homeRes, sharedRes] = await Promise.all([
+        needFullHomeInfra
+          ? buildHomeInfraView(env, nowMs, session)
+          : readHomeInfraNavSummary(env, nowMs, session),
         listAccessibleSharedSpaceSummaries(env, session, nowMs),
       ]);
+      sharedSpaces = sharedRes;
+      if (needFullHomeInfra) {
+        homeInfra = homeRes as HomeInfraView;
+        const nodes = homeInfra.snapshot?.localNodes ?? [];
+        summary.homeInfra = {
+          overallState: homeInfra.overallState,
+          onlineNodes: nodes.filter((n) => n.ok).length,
+          totalNodes: nodes.length,
+          receivedAt: homeInfra.snapshot?.receivedAt ?? null,
+          collectorHost: homeInfra.snapshot?.collectorHost ?? null,
+        };
+      } else {
+        summary.homeInfra = homeRes as PrivateSpacesNavSummary["homeInfra"];
+      }
     } catch (err) {
       if (!isD1QuotaError(err)) throw err;
     }
   }
 
   let autoCast: AutoCastView | undefined;
-  if (INSTANCE_CONFIG.autoCast?.enabled && CAPABILITIES_CONFIG.extensions.autoCast?.enabled) {
+  if (autoCastEnabled) {
     try {
-      autoCast = await buildAutoCastView(env, nowMs, session, {
-        onlyIfActive: !includeEmptyAutoCast,
-      });
+      if (needFullAutoCast) {
+        autoCast = await buildAutoCastView(env, nowMs, session, {
+          onlyIfActive: !includeEmptyAutoCast,
+        });
+        if (autoCast) {
+          summary.autoCast = {
+            overallState: autoCast.overallState,
+            accountCount: autoCast.matrix?.accounts.length ?? 0,
+            liveTotalEpisodes: autoCast.funnel.liveTotalEpisodes,
+            sealedEpisodes: autoCast.funnel.sealedEpisodes,
+            runnerState: autoCast.publish?.runner.state ?? "idle",
+          };
+        }
+      } else {
+        const acSummary = await readAutoCastNavSummary(env, nowMs, session, {
+          onlyIfActive: true,
+        });
+        if (acSummary) {
+          summary.autoCast = acSummary;
+        }
+      }
     } catch (err) {
       if (!isD1QuotaError(err)) throw err;
     }
   }
 
-  return { homeInfra, autoCast, sharedSpaces };
+  const privateSpacesSummary =
+    summary.homeInfra || summary.autoCast ? summary : undefined;
+  return { homeInfra, autoCast, privateSpacesSummary, sharedSpaces };
 }
 
 export async function handleStatusApi(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const url = new URL(request.url);
   const daysParam = Number(url.searchParams.get("days") ?? "90");
   const windowDays = daysParam === 30 ? 30 : 90;
-  const includeEmptyAutoCast = url.searchParams.get("view") === "autocast";
+  const viewParam = (url.searchParams.get("view") ?? "").trim().toLowerCase();
 
   let session: UserSession | null = null;
   if (hasSessionCookie(request)) {
@@ -563,11 +609,11 @@ export async function handleStatusApi(request: Request, env: Env, ctx?: Executio
       : isAuthorizedAdmin(session.role, session.email, env);
   const normalizedUser: UserSession = { ...session, isAdmin };
   const canCreateSharedSpace = canUserCreateSharedSpace(normalizedUser, env);
-  const { homeInfra, autoCast, sharedSpaces } = await resolveSessionPrivateSpaces(
+  const { homeInfra, autoCast, privateSpacesSummary, sharedSpaces } = await resolveSessionPrivateSpaces(
     env,
     normalizedUser,
     nowMs,
-    includeEmptyAutoCast,
+    viewParam,
   );
 
   // Regular authenticated OIDC tenant (non-admin): receives strictly sanitized public service views
@@ -584,6 +630,7 @@ export async function handleStatusApi(request: Request, env: Env, ctx?: Executio
       canCreateSharedSpace,
       user: normalizedUser,
       sharedSpaces,
+      ...(privateSpacesSummary ? { privateSpacesSummary } : {}),
       ...(homeInfra ? { homeInfra } : {}),
       ...(autoCast ? { autoCast } : {}),
       auth: {
@@ -657,6 +704,7 @@ export async function handleStatusApi(request: Request, env: Env, ctx?: Executio
     canCreateSharedSpace,
     user: normalizedUser,
     sharedSpaces,
+    ...(privateSpacesSummary ? { privateSpacesSummary } : {}),
     ...(homeInfra ? { homeInfra } : {}),
     ...(autoCast ? { autoCast } : {}),
     windowDays,
