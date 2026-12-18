@@ -3,7 +3,7 @@ import { handleHttpRequest } from "../src/api.ts";
 import { handleOidcCallback, sha256Base64Url, sha256Hex, signPayload } from "../src/auth/oidc.ts";
 import { setKvCache } from "../src/storage.ts";
 import { openTenantJson } from "../src/tenant/vault.ts";
-import type { AutoCastView, Env, HomeInfraPayload } from "../src/types.ts";
+import type { AutoCastView, Env, HomeInfraPayload, HomeInfraView } from "../src/types.ts";
 import { buildHomeTopologyGraph, buildMultiSiteTopologyGraph } from "../web/home-infra/graph-builder.ts";
 import { resetCachedOplLangForTests, setUiLocale } from "../web/shared/i18n.ts";
 import { renderAutoCastPage } from "../web/views/autocast.ts";
@@ -328,7 +328,7 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
       .all<{ tenant_sub: string; entry_key: string; ciphertext: string }>();
     expect((rawVaultRows.results ?? []).length).toBeGreaterThanOrEqual(4);
     for (const row of rawVaultRows.results ?? []) {
-      expect(row.ciphertext.startsWith("v1.")).toBe(true);
+      expect(/^v[12]\./.test(row.ciphertext)).toBe(true);
       expect(row.ciphertext).not.toContain("10.10.0.1");
       expect(row.ciphertext).not.toContain("172.16.8.10");
       expect(row.ciphertext).not.toContain("Alice 主宅核心网");
@@ -1566,5 +1566,210 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
       setUiLocale("zh-CN");
       resetCachedOplLangForTests();
     }
+  });
+
+  it("strips raw production.series and publish.ledgerEntries from buildAutoCastView and scopes /api/status payload by ?view=", async () => {
+    const { pruneSupersededEmailTenantSpaces, sealTenantJson } = await import("../src/tenant/vault.ts");
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      TENANT_VAULT_KEY: "test-tenant-vault-key-32-bytes-minimum!",
+    });
+
+    const nowIso = new Date().toISOString();
+    const cookie = await issueSignedTestSessionCookie(env, {
+      sub: "77",
+      email: "scope@example.org",
+      name: "Scope User",
+      role: "admin",
+    });
+
+    const tokResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/tenant/tokens`, {
+        method: "POST",
+        headers: { Origin: env.APP_ORIGIN, Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "scope-probe", scopes: ["home_infra", "autocast"] }),
+      }),
+      env,
+    );
+    const { token } = (await tokResp.json()) as { token: string };
+
+    await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/ingest/home-infra`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          collectorHost: "scope-node",
+          collectedAt: nowIso,
+          localNodes: [{ id: "n1", name: "N1", category: "pve", ip: "10.0.0.5", ok: true, state: "operational", summary: "ok" }],
+          sites: [],
+          backups: [],
+        }),
+      }),
+      env,
+    );
+
+    await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/ingest/autocast/production`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          collectorHost: "ac-prod",
+          collectedAt: nowIso,
+          summary: { totalSeries: 1, totalPlannedEpisodes: 2, totalSealedEpisodes: 2, catalogCheckOk: true, qualityDebtCount: 0 },
+          series: [
+            {
+              seriesId: "s01",
+              displayName: "Series One",
+              styleId: "papercut_theatre",
+              plannedCount: 2,
+              sealedCount: 2,
+              episodes: [
+                { episodeId: "01", episodeDir: "01_ep", number: 1, title: "Ep 1", styleId: "papercut_theatre", tier: "t1_vivid", hasPackage: true, videoSha256: "aaaa1111bbbb2222", coverSha256: null },
+                { episodeId: "02", episodeDir: "02_ep", number: 2, title: "Ep 2", styleId: "papercut_theatre", tier: "t1_vivid", hasPackage: true, videoSha256: "cccc3333dddd4444", coverSha256: null },
+              ],
+            },
+          ],
+        }),
+      }),
+      env,
+    );
+
+    await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/ingest/autocast/publish`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          collectorHost: "ac-pub",
+          collectedAt: nowIso,
+          account: { accountId: "default", name: "Main", platform: "xiaohongshu", inventoryTotal: 2 },
+          runner: { state: "idle", batchLabel: null, activeScript: null, currentItem: null, updatedAt: nowIso },
+          gates: { screenLocked: false, caffeinateActive: false, opencliDaemonActive: true },
+          queues: { pendingFirstPublishCount: 0, pendingFirstPublishItems: [], pendingUpdatesCount: 0, pendingUpdatesItems: [] },
+          ledgerSummary: { totalLiveRows: 2, verifiedRows: 2, staleRows: 0, dupNotes: 0, dupEpisodes: 0, unresolvedTasks: 0 },
+          ledgerEntries: [
+            { seriesDisplayName: "Series One", episodeDir: "01_ep", title: "Ep 1", sha256: "aaaa1111bbbb2222", status: "published" },
+            { seriesDisplayName: "Series One", episodeDir: "02_ep", title: "Ep 2", sha256: "cccc3333dddd4444", status: "published" },
+          ],
+        }),
+      }),
+      env,
+    );
+
+    // 1. Default omitted ?view= returns both homeInfra & autoCast (backward compatible) with raw series/ledgerEntries stripped
+    const defaultResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/status?days=90`, { headers: { Cookie: cookie } }),
+      env,
+    );
+    const defaultJson = (await defaultResp.json()) as {
+      homeInfra?: HomeInfraView;
+      autoCast?: AutoCastView;
+      privateSpacesSummary?: { homeInfra?: { onlineNodes: number; totalNodes: number }; autoCast?: { liveTotalEpisodes: number; sealedEpisodes: number } };
+    };
+    expect(defaultJson.homeInfra).toBeDefined();
+    expect(defaultJson.autoCast).toBeDefined();
+    expect(defaultJson.autoCast?.production?.series).toEqual([]);
+    expect(defaultJson.autoCast?.publish?.ledgerEntries).toEqual([]);
+    expect(defaultJson.autoCast?.reconciledSeries.length).toBe(1);
+    expect(defaultJson.autoCast?.reconciledSeries[0]?.episodes.length).toBe(2);
+    expect(defaultJson.privateSpacesSummary?.homeInfra?.totalNodes).toBe(1);
+    expect(defaultJson.privateSpacesSummary?.autoCast?.liveTotalEpisodes).toBe(2);
+
+    // 2. ?view=status omits heavy homeInfra & autoCast payloads and preserves lightweight privateSpacesSummary
+    const statusViewResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/status?days=90&view=status`, { headers: { Cookie: cookie } }),
+      env,
+    );
+    const statusViewJson = (await statusViewResp.json()) as typeof defaultJson;
+    expect(statusViewJson.homeInfra).toBeUndefined();
+    expect(statusViewJson.autoCast).toBeUndefined();
+    expect(statusViewJson.privateSpacesSummary?.homeInfra?.onlineNodes).toBe(1);
+    expect(statusViewJson.privateSpacesSummary?.autoCast?.sealedEpisodes).toBe(2);
+
+    // 3. ?view=home-infra includes homeInfra only; ?view=autocast includes autoCast only
+    const hiResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/status?days=90&view=home-infra`, { headers: { Cookie: cookie } }),
+      env,
+    );
+    const hiJson = (await hiResp.json()) as typeof defaultJson;
+    expect(hiJson.homeInfra).toBeDefined();
+    expect(hiJson.autoCast).toBeUndefined();
+    expect(hiJson.privateSpacesSummary?.autoCast?.liveTotalEpisodes).toBe(2);
+
+    const acResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/status?days=90&view=autocast`, { headers: { Cookie: cookie } }),
+      env,
+    );
+    const acJson = (await acResp.json()) as typeof defaultJson;
+    expect(acJson.autoCast).toBeDefined();
+    expect(acJson.homeInfra).toBeUndefined();
+    expect(acJson.privateSpacesSummary?.homeInfra?.onlineNodes).toBe(1);
+
+    // 4. Vault v2 gzip compression shrinks >10KB payloads and coexists with legacy v1 payloads
+    const bigPayload = {
+      items: Array.from({ length: 200 }, (_, i) => ({
+        id: `series_${i}`,
+        title: "Repeated structured telemetry payload entry for compression benchmark",
+        sha: "0123456789abcdef0123456789abcdef",
+      })),
+    };
+    const sealedV2 = await sealTenantJson(env, "77", "bench:big", bigPayload);
+    expect(sealedV2.startsWith("v2.")).toBe(true);
+    expect(sealedV2.length).toBeLessThan(JSON.stringify(bigPayload).length / 4);
+    expect(await openTenantJson<typeof bigPayload>(env, "77", "bench:big", sealedV2)).toEqual(bigPayload);
+
+    // Construct legacy v1 payload manually & verify backward-compatible openTenantJson
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const enc = new TextEncoder();
+    const baseKey = await crypto.subtle.importKey("raw", enc.encode(env.TENANT_VAULT_KEY!), "HKDF", false, ["deriveKey"]);
+    const aesKey = await crypto.subtle.deriveKey(
+      { name: "HKDF", hash: "SHA-256", salt: enc.encode("opl-status-tenant-vault-v1"), info: enc.encode("opl-status-private-space-aes256gcm") },
+      baseKey,
+      { name: "AES-GCM", length: 256 },
+      false,
+      ["encrypt"],
+    );
+    const legacyCt = new Uint8Array(
+      await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv, additionalData: enc.encode("v1:77:legacy:key") },
+        aesKey,
+        enc.encode(JSON.stringify({ legacy: true })),
+      ),
+    );
+    const toB64Url = (u: Uint8Array) => Buffer.from(u).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const sealedV1 = `v1.${toB64Url(iv)}.${toB64Url(legacyCt)}`;
+    expect(await openTenantJson<{ legacy: boolean }>(env, "77", "legacy:key", sealedV1)).toEqual({ legacy: true });
+
+    // 5. pruneSupersededEmailTenantSpaces deletes stale email:* rows with OIDC successor & no tokens, while keeping token-bound or sole email:* rows
+    await db
+      .prepare(
+        `INSERT INTO tenant_spaces (tenant_sub, tenant_email, display_name, stale_threshold_minutes, autocast_stale_minutes, alerts_enabled, created_at, updated_at)
+         VALUES ('email:scope@example.org', 'scope@example.org', '', 15, 20, 1, ?1, ?1),
+                ('email:solo@example.org', 'solo@example.org', '', 15, 20, 1, ?1, ?1)`,
+      )
+      .bind(nowIso)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO tenant_vault_entries (tenant_sub, entry_key, ciphertext, updated_at, expires_at)
+         VALUES ('email:scope@example.org', 'autocast:pub', 'v1.dead.beef', ?1, '2099-01-01T00:00:00Z'),
+                ('email:solo@example.org', 'autocast:pub', 'v1.keep.alive', ?1, '2099-01-01T00:00:00Z')`,
+      )
+      .bind(nowIso)
+      .run();
+
+    const prunedCount = await pruneSupersededEmailTenantSpaces(db);
+    expect(prunedCount).toBe(1);
+    const staleRow = await db
+      .prepare(`SELECT 1 AS ok FROM tenant_vault_entries WHERE tenant_sub = 'email:scope@example.org'`)
+      .first();
+    expect(staleRow).toBeNull();
+    const soloRow = await db
+      .prepare(`SELECT 1 AS ok FROM tenant_vault_entries WHERE tenant_sub = 'email:solo@example.org'`)
+      .first<{ ok: number }>();
+    expect(soloRow?.ok).toBe(1);
+    const activeOidcRow = await db
+      .prepare(`SELECT COUNT(*) AS cnt FROM tenant_vault_entries WHERE tenant_sub = '77'`)
+      .first<{ cnt: number }>();
+    expect((activeOidcRow?.cnt ?? 0) >= 2).toBe(true);
   });
 });

@@ -207,6 +207,10 @@ export function createNodeRequestHandler(
   env: Env,
   store: GcsSqliteStore,
 ): (req: http.IncomingMessage, res: http.ServerResponse) => Promise<void> {
+  const parsedCoalesceMs = Number(process.env.INGEST_FLUSH_COALESCE_MS);
+  const ingestFlushCoalesceMs = Number.isFinite(parsedCoalesceMs)
+    ? Math.max(20, Math.min(2000, Math.round(parsedCoalesceMs)))
+    : 250;
   return async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
     try {
       const proto = firstHeaderToken(req.headers["x-forwarded-proto"]) || "https";
@@ -371,7 +375,7 @@ export function createNodeRequestHandler(
             );
           });
         } else if (isCoalescedIngestPath(method, reqUrl.pathname)) {
-          await store.flushCoalesced("ingest_commit", 60).catch((err) => {
+          await store.flushCoalesced("ingest_commit", ingestFlushCoalesceMs).catch((err) => {
             if (err instanceof GcsGenerationConflictError || store.isFenced()) {
               throw err;
             }

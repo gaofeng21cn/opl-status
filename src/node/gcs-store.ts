@@ -241,6 +241,10 @@ export class GcsSqliteStore {
   }
 
   async flushCoalesced(reason: string, windowMs = 60): Promise<boolean> {
+    if (this.debounceTimer !== null) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
     if (!this.bucket) {
       this.dirty = false;
       return false;
@@ -306,7 +310,7 @@ export class GcsSqliteStore {
 
     try {
       db.createAtomicSnapshot(snapPath);
-      const bytes = fs.readFileSync(snapPath);
+      const bytes = await fs.promises.readFile(snapPath);
       const nextGeneration = await this.uploadSnapshotBytes(this.objectName, bytes, {
         ifGenerationMatch: this.remoteGeneration,
       });
@@ -364,7 +368,7 @@ export class GcsSqliteStore {
         "Content-Type": "application/vnd.sqlite3",
       },
       body,
-      signal: AbortSignal.timeout(15_000),
+      signal: AbortSignal.timeout(25_000),
     });
     if (resp.status === 412) {
       const text = await resp.text().catch(() => "");
@@ -402,7 +406,7 @@ export class GcsSqliteStore {
     const snapPath = `${this.localPath}.daily-${process.pid}-${Date.now()}`;
     try {
       db.createAtomicSnapshot(snapPath);
-      const bytes = fs.readFileSync(snapPath);
+      const bytes = await fs.promises.readFile(snapPath);
       const backupObject = `daily-backups/opl-status-${dayUtc}.db`;
       await this.uploadSnapshotBytes(backupObject, bytes);
       this.lastBackupDayUtc = dayUtc;

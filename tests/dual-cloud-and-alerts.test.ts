@@ -48,6 +48,35 @@ describe("Dual-Cloud Active-Passive Failover, Edge Federation, Email Fallback & 
     expect(Array.isArray(fallbackJson.services)).toBe(true);
   });
 
+  it("serves SPA HTML, app.js, split chunks, and static assets directly at the edge (X-OPL-Backend: edge-static) with inline theme boot and zero upstream fetches", async () => {
+    const { EMBEDDED_ASSETS } = await import("../src/ui/embedded-assets.generated.ts");
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      PRIMARY_ORIGIN: "https://primary.example.test",
+      PRIMARY_PROXY_SECRET: "shared-edge-bridge-key-0123456789",
+    });
+
+    const upstreamFetch = vi.fn(async () => new Response("should not be called", { status: 500 }));
+    vi.stubGlobal("fetch", upstreamFetch);
+
+    expect(EMBEDDED_ASSETS.indexHtml).not.toContain('src="/theme-boot.js"');
+    expect(EMBEDDED_ASSETS.indexHtml).toContain("<script>");
+
+    const chunkNames = Object.keys((EMBEDDED_ASSETS as { chunks?: Record<string, string> }).chunks ?? {});
+    expect(chunkNames.length).toBeGreaterThanOrEqual(1);
+    const sampleChunk = chunkNames[0]!;
+
+    for (const reqPath of ["/", "/autocast", "/app.js?v=test", `/chunks/${sampleChunk}`, "/styles.css?v=test"]) {
+      const resp = await handleWorkerFetch(new Request(`${env.APP_ORIGIN}${reqPath}`), env);
+      expect(resp.status).toBe(200);
+      expect(resp.headers.get("X-OPL-Backend")).toBe("edge-static");
+      if (reqPath.startsWith("/chunks/")) {
+        expect(resp.headers.get("Cache-Control")).toContain("immutable");
+      }
+    }
+    expect(upstreamFetch).not.toHaveBeenCalled();
+  });
+
   it("validates /internal/edge-capability bridge auth and evaluates runtime environment without secret leakage", async () => {
     const db = createTestD1();
     const bridgeKey = "shared-edge-bridge-key-0123456789";

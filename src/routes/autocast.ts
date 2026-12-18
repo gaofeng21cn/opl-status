@@ -4,6 +4,7 @@ import { INSTANCE_CONFIG } from "../catalog.ts";
 import { invalidateStatusCache } from "../storage.ts";
 import {
   authenticateTenantIngestRequest,
+  deleteTenantVaultEntry,
   ensureTenantSpace,
   getTenantVaultEntry,
   listAllTenantSpaces,
@@ -22,6 +23,7 @@ import type {
   AutoCastMatrixAccountConfig,
   AutoCastMatrixView,
   AutoCastMediaKind,
+  AutoCastNavSummary,
   AutoCastProductionPayload,
   AutoCastPublishPayload,
   AutoCastPublishStationInfo,
@@ -45,10 +47,44 @@ const VAULT_PROD_KEY = "autocast:prod";
 const VAULT_PUB_KEY = "autocast:pub";
 const VAULT_HISTORY_KEY = "autocast:history";
 const VAULT_DEADMAN_KEY = "autocast:deadman";
+const VAULT_SUMMARY_KEY = "autocast:summary";
 
 const AUTOCAST_SNAPSHOT_TTL_SEC = 90 * 86_400;
 const AUTOCAST_HISTORY_TTL_SEC = 120 * 86_400;
+const AUTOCAST_NAV_CACHE_TTL_MS = 60_000;
 const DEFAULT_AUTOCAST_STALE_MINUTES: number = INSTANCE_CONFIG.autoCast?.staleRunningMinutes ?? 20;
+
+const autoCastNavFallbackCache = new WeakMap<
+  D1Database,
+  Map<string, { value: AutoCastNavSummary | null; cachedUntilMs: number }>
+>();
+
+function getAutoCastNavCacheMap(
+  db: D1Database,
+): Map<string, { value: AutoCastNavSummary | null; cachedUntilMs: number }> {
+  let map = autoCastNavFallbackCache.get(db);
+  if (!map) {
+    map = new Map();
+    autoCastNavFallbackCache.set(db, map);
+  }
+  return map;
+}
+
+function toAutoCastNavSummary(
+  overallState: HealthState,
+  accountCount: number,
+  liveTotalEpisodes: number,
+  sealedEpisodes: number,
+  runnerState: string,
+): AutoCastNavSummary {
+  return {
+    overallState,
+    accountCount,
+    liveTotalEpisodes,
+    sealedEpisodes,
+    runnerState,
+  };
+}
 
 function defaultAutoCastDeadman(): AutoCastDeadmanState {
   return {
@@ -1244,13 +1280,90 @@ export async function buildAutoCastView(
     pubSyncMinutes: computeMinutesSince(bundle.publish?.receivedAt, nowMs),
     funnel: rec.funnel,
     matrix: rec.matrix,
-    production: bundle.production,
-    publish: bundle.publish,
+    // Raw series and ledgerEntries are already reconciled into reconciledSeries; strip them from view responses to cut payload size.
+    production: bundle.production ? { ...bundle.production, series: [] } : null,
+    publish: bundle.publish ? { ...bundle.publish, ledgerEntries: [] } : null,
     reconciledSeries: rec.reconciledSeries,
     upgradeCandidates: rec.upgradeCandidates,
     history: bundle.history,
     deadman: bundle.deadman,
   };
+}
+
+export async function readAutoCastNavSummary(
+  env: Env,
+  nowMs: number,
+  session?: Pick<UserSession, "sub" | "email"> | null,
+  opts: { onlyIfActive?: boolean } = {},
+): Promise<AutoCastNavSummary | undefined> {
+  const nowIso = new Date(nowMs).toISOString();
+  const target = session
+    ? await resolveTenantTargetForSession(env, session, nowIso)
+    : await resolveFallbackSingleTenant(env, nowIso);
+
+  const storedSummary = await getTenantVaultEntry<AutoCastNavSummary>(
+    env,
+    target.tenantSub,
+    VAULT_SUMMARY_KEY,
+    nowIso,
+  );
+  if (storedSummary) {
+    return storedSummary;
+  }
+
+  const cacheMap = getAutoCastNavCacheMap(env.DB);
+  const cached = cacheMap.get(target.tenantSub);
+  if (cached && cached.cachedUntilMs > nowMs) {
+    return cached.value ?? undefined;
+  }
+
+  let hasSnapshotRows = false;
+  try {
+    const row = await env.DB.prepare(
+      `SELECT 1 AS ok FROM tenant_vault_entries
+       WHERE tenant_sub = ?1 AND entry_key IN ('autocast:prod', 'autocast:pub') AND expires_at > ?2
+       LIMIT 1`,
+    )
+      .bind(target.tenantSub, nowIso)
+      .first<{ ok: number }>();
+    hasSnapshotRows = row?.ok === 1;
+  } catch {
+    hasSnapshotRows = true;
+  }
+
+  if (!hasSnapshotRows) {
+    if (opts.onlyIfActive) {
+      const tokens = await listTenantIngestTokens(env.DB, target.tenantSub);
+      const hasExplicitAutoCastToken = tokens.some(
+        (t) => t.scopes.includes("autocast") && t.lastUsedAt !== null,
+      );
+      if (!hasExplicitAutoCastToken) {
+        cacheMap.set(target.tenantSub, { value: null, cachedUntilMs: nowMs + AUTOCAST_NAV_CACHE_TTL_MS });
+        return undefined;
+      }
+    }
+  }
+
+  const fullView = await buildAutoCastView(env, nowMs, session, opts);
+  if (!fullView) {
+    cacheMap.set(target.tenantSub, { value: null, cachedUntilMs: nowMs + AUTOCAST_NAV_CACHE_TTL_MS });
+    return undefined;
+  }
+
+  const summary = toAutoCastNavSummary(
+    fullView.overallState,
+    fullView.matrix?.accounts.length ?? 0,
+    fullView.funnel.liveTotalEpisodes,
+    fullView.funnel.sealedEpisodes,
+    fullView.publish?.runner.state ?? "idle",
+  );
+  cacheMap.set(target.tenantSub, { value: summary, cachedUntilMs: nowMs + AUTOCAST_NAV_CACHE_TTL_MS });
+  return summary;
+}
+
+export async function clearAutoCastNavSummary(env: Env, tenantSub: string): Promise<void> {
+  getAutoCastNavCacheMap(env.DB).delete(tenantSub);
+  await deleteTenantVaultEntry(env.DB, tenantSub, VAULT_SUMMARY_KEY);
 }
 
 export async function persistAutoCastProductionSnapshot(
@@ -1280,11 +1393,23 @@ export async function persistAutoCastProductionSnapshot(
     target.space.autocastStaleMinutes || DEFAULT_AUTOCAST_STALE_MINUTES,
   );
   const nextHistory = upsertHistoryDay(bundle.history, nowIso.slice(0, 10), rec.funnel, bundle.publish);
+  const navSummary = toAutoCastNavSummary(
+    rec.overallState,
+    rec.matrix.accounts.length,
+    rec.funnel.liveTotalEpisodes,
+    rec.funnel.sealedEpisodes,
+    bundle.publish?.runner.state ?? "idle",
+  );
 
   const modes = await Promise.all([
     setTenantVaultEntry(env, target.tenantSub, VAULT_PROD_KEY, stored, AUTOCAST_SNAPSHOT_TTL_SEC, nowMs),
     setTenantVaultEntry(env, target.tenantSub, VAULT_HISTORY_KEY, nextHistory, AUTOCAST_HISTORY_TTL_SEC, nowMs),
+    setTenantVaultEntry(env, target.tenantSub, VAULT_SUMMARY_KEY, navSummary, AUTOCAST_SNAPSHOT_TTL_SEC, nowMs),
   ]);
+  getAutoCastNavCacheMap(env.DB).set(target.tenantSub, {
+    value: navSummary,
+    cachedUntilMs: nowMs + AUTOCAST_NAV_CACHE_TTL_MS,
+  });
   invalidateStatusCache(env.DB);
   return {
     stored,
@@ -1415,11 +1540,23 @@ export async function persistAutoCastPublishSnapshot(
     };
   }
 
+  const navSummary = toAutoCastNavSummary(
+    rec.overallState,
+    rec.matrix.accounts.length,
+    rec.funnel.liveTotalEpisodes,
+    rec.funnel.sealedEpisodes,
+    stored.runner.state,
+  );
   const modes = await Promise.all([
     setTenantVaultEntry(env, target.tenantSub, VAULT_PUB_KEY, stored, AUTOCAST_SNAPSHOT_TTL_SEC, nowMs),
     setTenantVaultEntry(env, target.tenantSub, VAULT_HISTORY_KEY, nextHistory, AUTOCAST_HISTORY_TTL_SEC, nowMs),
     setTenantVaultEntry(env, target.tenantSub, VAULT_DEADMAN_KEY, nextDeadman, AUTOCAST_HISTORY_TTL_SEC, nowMs),
+    setTenantVaultEntry(env, target.tenantSub, VAULT_SUMMARY_KEY, navSummary, AUTOCAST_SNAPSHOT_TTL_SEC, nowMs),
   ]);
+  getAutoCastNavCacheMap(env.DB).set(target.tenantSub, {
+    value: navSummary,
+    cachedUntilMs: nowMs + AUTOCAST_NAV_CACHE_TTL_MS,
+  });
   invalidateStatusCache(env.DB);
   return {
     stored,

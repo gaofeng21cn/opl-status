@@ -43,6 +43,7 @@ import {
   handleUpdateTenantSpace,
 } from "./routes/tenant.ts";
 import { isD1QuotaError, pruneOldChecks } from "./storage.ts";
+import { pruneSupersededEmailTenantSpaces } from "./tenant/vault.ts";
 import type { Env } from "./types.ts";
 import { EMBEDDED_ASSETS } from "./ui/embedded-assets.generated.ts";
 
@@ -121,6 +122,151 @@ function serveStaticBinaryAsset(
   }
   const bytes = method === "HEAD" ? null : getDecodedBinaryAsset(key, b64);
   return new Response(bytes, { status: 200, headers });
+}
+
+function getEmbeddedChunkAssets(): Record<string, string> {
+  const raw = EMBEDDED_ASSETS as { chunks?: Record<string, string> };
+  return raw.chunks && typeof raw.chunks === "object" ? raw.chunks : {};
+}
+
+export function tryServeStaticAsset(request: Request, url: URL, method: string): Response | null {
+  const isGetOrHead = method === "GET" || method === "HEAD";
+  if (!isGetOrHead) return null;
+  const path = url.pathname;
+  const isSharedSpaceSpaRoute = /^\/spaces\/[a-zA-Z0-9_-]+\/?$/.test(path);
+  if (SPA_HTML_ROUTES.has(path) || isSharedSpaceSpaRoute) {
+    return serveStaticTextAsset(
+      request,
+      method,
+      "index.html",
+      EMBEDDED_ASSETS.indexHtml,
+      "text/html; charset=utf-8",
+      "no-cache, must-revalidate",
+    );
+  }
+  const hasVersionQuery = url.searchParams.has("v");
+  const assetCacheControl = hasVersionQuery ? "public, max-age=31536000, immutable" : "no-cache, must-revalidate";
+  if (path === "/app.js") {
+    return serveStaticTextAsset(
+      request,
+      method,
+      "app.js",
+      EMBEDDED_ASSETS.appJs,
+      "application/javascript; charset=utf-8",
+      assetCacheControl,
+    );
+  }
+  if (path.startsWith("/chunks/")) {
+    const chunkName = path.slice("/chunks/".length);
+    const chunkMap = getEmbeddedChunkAssets();
+    if (
+      chunkName &&
+      !chunkName.includes("/") &&
+      !chunkName.includes("..") &&
+      Object.prototype.hasOwnProperty.call(chunkMap, chunkName)
+    ) {
+      return serveStaticTextAsset(
+        request,
+        method,
+        `chunks/${chunkName}`,
+        chunkMap[chunkName]!,
+        "application/javascript; charset=utf-8",
+        "public, max-age=31536000, immutable",
+      );
+    }
+    return null;
+  }
+  if (path === "/theme-boot.js") {
+    return serveStaticTextAsset(
+      request,
+      method,
+      "theme-boot.js",
+      EMBEDDED_ASSETS.themeBootJs,
+      "application/javascript; charset=utf-8",
+      assetCacheControl,
+    );
+  }
+  if (path === "/styles.css") {
+    return serveStaticTextAsset(
+      request,
+      method,
+      "styles.css",
+      EMBEDDED_ASSETS.stylesCss,
+      "text/css; charset=utf-8",
+      assetCacheControl,
+    );
+  }
+  if (path === "/opl-app-icon.webp" || path === "/favicon.webp") {
+    return serveStaticBinaryAsset(
+      request,
+      method,
+      "icon.webp",
+      EMBEDDED_ASSETS.iconWebpBase64,
+      "image/webp",
+      assetCacheControl,
+    );
+  }
+  if (path === "/opl-app-icon-dark.webp") {
+    return serveStaticBinaryAsset(
+      request,
+      method,
+      "icon-dark.webp",
+      EMBEDDED_ASSETS.iconDarkWebpBase64,
+      "image/webp",
+      assetCacheControl,
+    );
+  }
+  if (path === "/apple-touch-icon.png") {
+    return serveStaticBinaryAsset(
+      request,
+      method,
+      "apple-touch-icon.png",
+      EMBEDDED_ASSETS.appleTouchIconBase64,
+      "image/png",
+      assetCacheControl,
+    );
+  }
+  if (path === "/opl-og-card.png") {
+    return serveStaticBinaryAsset(
+      request,
+      method,
+      "og-card.png",
+      EMBEDDED_ASSETS.ogCardPngBase64,
+      "image/png",
+      assetCacheControl,
+    );
+  }
+  if (path === "/manifest.webmanifest") {
+    return serveStaticTextAsset(
+      request,
+      method,
+      "manifest.webmanifest",
+      EMBEDDED_ASSETS.manifestJson,
+      "application/manifest+json; charset=utf-8",
+      "public, max-age=3600",
+    );
+  }
+  if (path === "/agents/private-probe.py") {
+    return serveStaticTextAsset(
+      request,
+      method,
+      "private-probe.py",
+      EMBEDDED_ASSETS.privateProbePy,
+      "text/x-python; charset=utf-8",
+      "public, max-age=300",
+    );
+  }
+  if (path === "/agents/install-private-probe.sh") {
+    return serveStaticTextAsset(
+      request,
+      method,
+      "install-private-probe.sh",
+      EMBEDDED_ASSETS.installPrivateProbeSh,
+      "text/x-shellscript; charset=utf-8",
+      "public, max-age=300",
+    );
+  }
+  return null;
 }
 
 const TENANT_ROUTES: ReadonlyMap<string, (req: Request, env: Env, ctx?: ExecutionContext) => Promise<Response>> =
@@ -272,119 +418,9 @@ export async function handleHttpRequest(request: Request, env: Env, ctx?: Execut
     return handleCompleteQrPushBind(request, env);
   }
 
-  const isGetOrHead = method === "GET" || method === "HEAD";
-  const isSharedSpaceSpaRoute = /^\/spaces\/[a-zA-Z0-9_-]+\/?$/.test(path);
-  if (isGetOrHead && (SPA_HTML_ROUTES.has(path) || isSharedSpaceSpaRoute)) {
-    return serveStaticTextAsset(
-      request,
-      method,
-      "index.html",
-      EMBEDDED_ASSETS.indexHtml,
-      "text/html; charset=utf-8",
-      "no-cache, must-revalidate",
-    );
-  }
-  const hasVersionQuery = url.searchParams.has("v");
-  const assetCacheControl = hasVersionQuery ? "public, max-age=31536000, immutable" : "no-cache, must-revalidate";
-  if (isGetOrHead && path === "/app.js") {
-    return serveStaticTextAsset(
-      request,
-      method,
-      "app.js",
-      EMBEDDED_ASSETS.appJs,
-      "application/javascript; charset=utf-8",
-      assetCacheControl,
-    );
-  }
-  if (isGetOrHead && path === "/theme-boot.js") {
-    return serveStaticTextAsset(
-      request,
-      method,
-      "theme-boot.js",
-      EMBEDDED_ASSETS.themeBootJs,
-      "application/javascript; charset=utf-8",
-      assetCacheControl,
-    );
-  }
-  if (isGetOrHead && path === "/styles.css") {
-    return serveStaticTextAsset(
-      request,
-      method,
-      "styles.css",
-      EMBEDDED_ASSETS.stylesCss,
-      "text/css; charset=utf-8",
-      assetCacheControl,
-    );
-  }
-  if (isGetOrHead && (path === "/opl-app-icon.webp" || path === "/favicon.webp")) {
-    return serveStaticBinaryAsset(
-      request,
-      method,
-      "icon.webp",
-      EMBEDDED_ASSETS.iconWebpBase64,
-      "image/webp",
-      assetCacheControl,
-    );
-  }
-  if (isGetOrHead && path === "/opl-app-icon-dark.webp") {
-    return serveStaticBinaryAsset(
-      request,
-      method,
-      "icon-dark.webp",
-      EMBEDDED_ASSETS.iconDarkWebpBase64,
-      "image/webp",
-      assetCacheControl,
-    );
-  }
-  if (isGetOrHead && path === "/apple-touch-icon.png") {
-    return serveStaticBinaryAsset(
-      request,
-      method,
-      "apple-touch-icon.png",
-      EMBEDDED_ASSETS.appleTouchIconBase64,
-      "image/png",
-      assetCacheControl,
-    );
-  }
-  if (isGetOrHead && path === "/opl-og-card.png") {
-    return serveStaticBinaryAsset(
-      request,
-      method,
-      "og-card.png",
-      EMBEDDED_ASSETS.ogCardPngBase64,
-      "image/png",
-      assetCacheControl,
-    );
-  }
-  if (isGetOrHead && path === "/manifest.webmanifest") {
-    return serveStaticTextAsset(
-      request,
-      method,
-      "manifest.webmanifest",
-      EMBEDDED_ASSETS.manifestJson,
-      "application/manifest+json; charset=utf-8",
-      "public, max-age=3600",
-    );
-  }
-  if (isGetOrHead && path === "/agents/private-probe.py") {
-    return serveStaticTextAsset(
-      request,
-      method,
-      "private-probe.py",
-      EMBEDDED_ASSETS.privateProbePy,
-      "text/x-python; charset=utf-8",
-      "public, max-age=300",
-    );
-  }
-  if (isGetOrHead && path === "/agents/install-private-probe.sh") {
-    return serveStaticTextAsset(
-      request,
-      method,
-      "install-private-probe.sh",
-      EMBEDDED_ASSETS.installPrivateProbeSh,
-      "text/x-shellscript; charset=utf-8",
-      "public, max-age=300",
-    );
+  const staticResp = tryServeStaticAsset(request, url, method);
+  if (staticResp) {
+    return staticResp;
   }
 
   return jsonResponse({ error: "not_found" }, 404);
@@ -418,6 +454,11 @@ export async function handleScheduledRun(
     await evaluateAutoCastDeadman(env, nowIso);
   } catch {
     // Multi-tenant autocast active-job stall check is fail-open
+  }
+  try {
+    await pruneSupersededEmailTenantSpaces(env.DB);
+  } catch {
+    // Legacy superseded space cleanup is fail-open
   }
   if (minute < 5) {
     await pruneOldChecks(env.DB, scheduledTimeMs);

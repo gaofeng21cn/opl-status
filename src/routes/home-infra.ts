@@ -26,6 +26,7 @@ import type {
   HomeInfraDeadmanState,
   HomeInfraHistoryDay,
   HomeInfraLocalNode,
+  HomeInfraNavSummary,
   HomeInfraPayload,
   HomeInfraPveHostVitals,
   HomeInfraSiteSummary,
@@ -45,6 +46,7 @@ const VAULT_COLLECTORS_KEY = "home_infra:collectors";
 const VAULT_HISTORY_KEY = "home_infra:history";
 const VAULT_DEADMAN_KEY = "home_infra:deadman";
 const VAULT_TOPOLOGY_KEY = "home_infra:topology";
+const VAULT_SUMMARY_KEY = "home_infra:summary";
 export const VAULT_CLOUD_TARGETS_KEY = "home_infra:cloud_targets";
 export const VAULT_CLOUD_PROBE_KEY = "home_infra:cloud_probe";
 export const ZERO_AGENT_CLOUD_COLLECTOR_HOST = "opl-cloud-probe";
@@ -52,8 +54,61 @@ export const ZERO_AGENT_CLOUD_COLLECTOR_HOST = "opl-cloud-probe";
 const HOME_INFRA_SNAPSHOT_TTL_SEC = 30 * 86_400;
 const HOME_INFRA_HISTORY_TTL_SEC = 45 * 86_400;
 const HOME_INFRA_TOPOLOGY_TTL_SEC = 365 * 86_400;
+const HOME_INFRA_NAV_CACHE_TTL_MS = 60_000;
 const COLLECTOR_RETENTION_MS = 7 * 86_400 * 1000;
 const MAX_FEDERATED_COLLECTORS = 32;
+
+const homeInfraNavFallbackCache = new WeakMap<
+  D1Database,
+  Map<string, { value: HomeInfraNavSummary; cachedUntilMs: number; staleThresholdMinutes: number }>
+>();
+
+function getHomeInfraNavCacheMap(
+  db: D1Database,
+): Map<string, { value: HomeInfraNavSummary; cachedUntilMs: number; staleThresholdMinutes: number }> {
+  let map = homeInfraNavFallbackCache.get(db);
+  if (!map) {
+    map = new Map();
+    homeInfraNavFallbackCache.set(db, map);
+  }
+  return map;
+}
+
+function summarizeHomeInfraView(view: HomeInfraView): HomeInfraNavSummary {
+  const nodes = view.snapshot?.localNodes ?? [];
+  return {
+    overallState: view.overallState,
+    onlineNodes: nodes.filter((n) => n.ok).length,
+    totalNodes: nodes.length,
+    receivedAt: view.snapshot?.receivedAt ?? null,
+    collectorHost: view.snapshot?.collectorHost ?? null,
+  };
+}
+
+function summarizeHomeInfraSnapshot(snap: HomeInfraStoredSnapshot): HomeInfraNavSummary {
+  return {
+    overallState: snap.derivedState,
+    onlineNodes: snap.localNodes.filter((n) => n.ok).length,
+    totalNodes: snap.localNodes.length,
+    receivedAt: snap.receivedAt ?? null,
+    collectorHost: snap.collectorHost ?? null,
+  };
+}
+
+function applyDynamicStalenessToHomeNavSummary(
+  summary: HomeInfraNavSummary,
+  staleThresholdMinutes: number,
+  nowMs: number,
+): HomeInfraNavSummary {
+  if (!summary.receivedAt || summary.collectorHost === ZERO_AGENT_CLOUD_COLLECTOR_HOST) {
+    return summary;
+  }
+  const diffMs = nowMs - Date.parse(summary.receivedAt);
+  if (Number.isFinite(diffMs) && diffMs >= Math.max(1, staleThresholdMinutes) * 60_000) {
+    return { ...summary, overallState: "outage" };
+  }
+  return summary;
+}
 
 export interface StoredCollectorEntry {
   collectorHost: string;
@@ -1005,6 +1060,7 @@ export async function persistCloudTargetsProbeResult(
 
   const writes: Array<Promise<unknown>> = [
     setTenantVaultEntry(env, target.tenantSub, VAULT_CLOUD_PROBE_KEY, probeState, HOME_INFRA_SNAPSHOT_TTL_SEC, nowMs),
+    deleteTenantVaultEntry(env.DB, target.tenantSub, VAULT_SUMMARY_KEY),
   ];
   if (hadPollutedEntries) {
     if (Object.keys(realLanCollectors).length > 0) {
@@ -1038,6 +1094,7 @@ export async function persistCloudTargetsProbeResult(
   }
 
   await Promise.all(writes);
+  getHomeInfraNavCacheMap(env.DB).delete(target.tenantSub);
   invalidateTenantVaultCache(env.DB, target.tenantSub);
 }
 
@@ -1063,6 +1120,7 @@ export async function clearCloudTargetsProbeResult(
   }
   const ops: Array<Promise<unknown>> = [
     deleteTenantVaultEntry(env.DB, tenantSub, VAULT_CLOUD_PROBE_KEY),
+    deleteTenantVaultEntry(env.DB, tenantSub, VAULT_SUMMARY_KEY),
   ];
   if (Object.keys(realLanCollectors).length > 0) {
     const staleThreshold = spaceRow.staleThresholdMinutes || INSTANCE_CONFIG.homeInfra.staleThresholdMinutes;
@@ -1086,6 +1144,7 @@ export async function clearCloudTargetsProbeResult(
     }
   }
   await Promise.all(ops);
+  getHomeInfraNavCacheMap(env.DB).delete(tenantSub);
   invalidateTenantVaultCache(env.DB, tenantSub);
 }
 
@@ -1193,6 +1252,43 @@ export async function buildHomeInfraView(
     ? await resolveTenantTargetForSession(env, session, nowIso)
     : await resolveFallbackSingleTenant(env, nowIso);
   return buildHomeInfraViewForVaultTarget(env, nowMs, target);
+}
+
+export async function readHomeInfraNavSummary(
+  env: Env,
+  nowMs: number,
+  session?: Pick<UserSession, "sub" | "email"> | null,
+): Promise<HomeInfraNavSummary> {
+  const nowIso = new Date(nowMs).toISOString();
+  const target = session
+    ? await resolveTenantTargetForSession(env, session, nowIso)
+    : await resolveFallbackSingleTenant(env, nowIso);
+  const staleThreshold = target.space.staleThresholdMinutes || INSTANCE_CONFIG.homeInfra.staleThresholdMinutes;
+
+  const storedSummary = await getTenantVaultEntry<HomeInfraNavSummary>(
+    env,
+    target.tenantSub,
+    VAULT_SUMMARY_KEY,
+    nowIso,
+  );
+  if (storedSummary) {
+    return applyDynamicStalenessToHomeNavSummary(storedSummary, staleThreshold, nowMs);
+  }
+
+  const cacheMap = getHomeInfraNavCacheMap(env.DB);
+  const cached = cacheMap.get(target.tenantSub);
+  if (cached && cached.cachedUntilMs > nowMs) {
+    return applyDynamicStalenessToHomeNavSummary(cached.value, staleThreshold, nowMs);
+  }
+
+  const fullView = await buildHomeInfraViewForVaultTarget(env, nowMs, target, { includeTokens: false });
+  const summary = summarizeHomeInfraView(fullView);
+  cacheMap.set(target.tenantSub, {
+    value: summary,
+    cachedUntilMs: nowMs + HOME_INFRA_NAV_CACHE_TTL_MS,
+    staleThresholdMinutes: staleThreshold,
+  });
+  return summary;
 }
 
 export async function persistTenantHomeInfraSnapshot(
@@ -1338,11 +1434,13 @@ export async function persistTenantHomeInfraSnapshot(
     };
   }
 
+  const navSummary = summarizeHomeInfraSnapshot(normalized);
   const writes: Array<Promise<"d1" | "memory_fallback">> = [
     setTenantVaultEntry(env, target.tenantSub, VAULT_SNAPSHOT_KEY, normalized, HOME_INFRA_SNAPSHOT_TTL_SEC, nowMs),
     setTenantVaultEntry(env, target.tenantSub, VAULT_COLLECTORS_KEY, nextCollectors, HOME_INFRA_SNAPSHOT_TTL_SEC, nowMs),
     setTenantVaultEntry(env, target.tenantSub, VAULT_HISTORY_KEY, nextHistory, HOME_INFRA_HISTORY_TTL_SEC, nowMs),
     setTenantVaultEntry(env, target.tenantSub, VAULT_DEADMAN_KEY, nextDeadman, HOME_INFRA_HISTORY_TTL_SEC, nowMs),
+    setTenantVaultEntry(env, target.tenantSub, VAULT_SUMMARY_KEY, navSummary, HOME_INFRA_SNAPSHOT_TTL_SEC, nowMs),
   ];
   if (body.topologyConfig && typeof body.topologyConfig === "object") {
     writes.push(
@@ -1357,6 +1455,11 @@ export async function persistTenantHomeInfraSnapshot(
     );
   }
   const modes = await Promise.all(writes);
+  getHomeInfraNavCacheMap(env.DB).set(target.tenantSub, {
+    value: navSummary,
+    cachedUntilMs: nowMs + HOME_INFRA_NAV_CACHE_TTL_MS,
+    staleThresholdMinutes: staleThreshold,
+  });
   const storageMode = modes.includes("memory_fallback") ? "memory_fallback" : "d1";
   return {
     stored: normalized,
@@ -1395,6 +1498,7 @@ export async function removeCollectorFromTenantSpace(
     await Promise.all([
       deleteTenantVaultEntry(env.DB, target.tenantSub, VAULT_COLLECTORS_KEY),
       deleteTenantVaultEntry(env.DB, target.tenantSub, VAULT_SNAPSHOT_KEY),
+      deleteTenantVaultEntry(env.DB, target.tenantSub, VAULT_SUMMARY_KEY),
     ]);
   } else {
     const staleThreshold =
@@ -1424,8 +1528,19 @@ export async function removeCollectorFromTenantSpace(
             nowMs,
           )
         : deleteTenantVaultEntry(env.DB, target.tenantSub, VAULT_SNAPSHOT_KEY),
+      rebuilt
+        ? setTenantVaultEntry(
+            env,
+            target.tenantSub,
+            VAULT_SUMMARY_KEY,
+            summarizeHomeInfraSnapshot(rebuilt),
+            HOME_INFRA_SNAPSHOT_TTL_SEC,
+            nowMs,
+          )
+        : deleteTenantVaultEntry(env.DB, target.tenantSub, VAULT_SUMMARY_KEY),
     ]);
   }
+  getHomeInfraNavCacheMap(env.DB).delete(target.tenantSub);
   invalidateTenantVaultCache(env.DB, target.tenantSub);
   return { removed: true, remainingCollectors: remaining };
 }
@@ -1437,7 +1552,9 @@ export async function clearTenantHomeInfraSnapshot(
   await Promise.all([
     deleteTenantVaultEntry(env.DB, tenantSub, VAULT_COLLECTORS_KEY),
     deleteTenantVaultEntry(env.DB, tenantSub, VAULT_SNAPSHOT_KEY),
+    deleteTenantVaultEntry(env.DB, tenantSub, VAULT_SUMMARY_KEY),
   ]);
+  getHomeInfraNavCacheMap(env.DB).delete(tenantSub);
   invalidateTenantVaultCache(env.DB, tenantSub);
 }
 

@@ -43,6 +43,24 @@ it("shares coincident AutoCast polls and retries after a failed response", async
   expect(render).toHaveBeenCalledOnce();
 });
 
+it("sends scoped ?view= query parameter per ActiveView", async () => {
+  const { load, request, queue } = setup();
+  const cases: Array<[Parameters<typeof load>[0], string]> = [
+    ["status", "/api/status?days=90&view=status"],
+    ["home-infra", "/api/status?days=30&view=home-infra"],
+    ["space:lab", "/api/status?days=90&view=space"],
+    ["alerts", "/api/status?days=30&view=alerts"],
+  ];
+  for (let i = 0; i < cases.length; i += 1) {
+    const [view, expectedUrl] = cases[i]!;
+    const days = expectedUrl.includes("days=30") ? 30 : 90;
+    const p = load(view, days, vi.fn(), vi.fn());
+    expect(request.mock.calls[i]![0]).toBe(expectedUrl);
+    queue[i]!(Response.json({ authenticated: false }));
+    await p;
+  }
+});
+
 it("discards a late private space after logout even with the same route", async () => {
   const { load, cancel, queue, request, render, fail } = setup();
   const old = load("space:a", 30, render, fail);
