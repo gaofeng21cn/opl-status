@@ -913,30 +913,61 @@ export type AutoCastEpisodeStage =
   | "local_sealed_only"
   | "planned";
 
+export interface AutoCastConfigAttribute {
+  key: string;
+  label: string;
+  labelEn?: string;
+  value: string;
+  valueEn?: string;
+}
+
+export interface AutoCastAccountBindings {
+  workshopId?: string | null;
+  publishStationId?: string | null;
+  studioIds?: string[];
+}
+
+export interface AutoCastDashboardContract {
+  panelTitle?: string;
+  panelTitleEn?: string;
+  itemUnit?: string;
+  itemUnitEn?: string;
+  seriesUnit?: string;
+  seriesUnitEn?: string;
+  openAttributes?: boolean;
+}
+
 export interface AutoCastMatrixChannelConfig {
   channelId: string;
   title: string;
   titleEn?: string;
   engineId?: string;
   mediaKind?: AutoCastMediaKind;
+  durationProfile?: string;
 }
 
 export interface AutoCastWorkshopInfo {
   workshopId: string;
   name: string;
   nameEn?: string;
+  capabilitySummary?: string;
+  capabilitySummaryEn?: string;
   specialty?: string;
   specialtyEn?: string;
   accountIds: string[];
+  studios?: string[];
   engines: string[];
   nodeSlot?: string | null;
   status?: "active" | "standby" | "planning" | (string & {});
+  attributes?: AutoCastConfigAttribute[];
 }
 
 export interface AutoCastPublishStationInfo {
   stationId: string;
   name: string;
   nameEn?: string;
+  capabilitySummary?: string;
+  capabilitySummaryEn?: string;
   specialty?: string;
   specialtyEn?: string;
   accountIds: string[];
@@ -946,6 +977,7 @@ export interface AutoCastPublishStationInfo {
   screenLocked?: boolean;
   opencliDaemonActive?: boolean;
   online?: boolean;
+  attributes?: AutoCastConfigAttribute[];
 }
 
 export interface AutoCastMatrixAccountConfig {
@@ -953,12 +985,16 @@ export interface AutoCastMatrixAccountConfig {
   displayName: string;
   displayNameEn?: string;
   status: "active" | "planning" | "paused" | (string & {});
+  statusLabel?: string;
+  statusLabelEn?: string;
   workshopId?: string;
   workshopName?: string;
   workshopNameEn?: string;
   publishStationId?: string;
   publishStationName?: string;
   publishStationNameEn?: string;
+  bindings?: AutoCastAccountBindings;
+  attributes?: AutoCastConfigAttribute[];
   primaryPlatform: string;
   secondaryPlatforms?: string[];
   audienceLabel?: string;
@@ -979,6 +1015,7 @@ export interface AutoCastMatrixVaultInfo {
 export interface AutoCastMatrixMeta {
   matrixId: string;
   registeredEngines: string[];
+  dashboardContract?: AutoCastDashboardContract | null;
   vault?: AutoCastMatrixVaultInfo | null;
   workshops?: AutoCastWorkshopInfo[];
   publishStations?: AutoCastPublishStationInfo[];
@@ -991,10 +1028,12 @@ export interface AutoCastProductionEpisodeItem {
   title: string;
   episodeDir: string;
   styleId: AutoCastStyleId;
-  tier: "papercut_60s" | "t1_vivid" | "legacy_collage" | (string & {});
+  tier: "papercut_60s" | "papercut_longform" | "t1_vivid" | "legacy_collage" | (string & {});
   videoSha256: string | null;
   coverSha256: string | null;
   hasPackage: boolean;
+  durationSeconds?: number | null;
+  shotCount?: number | null;
   qaScore50?: number | null;
   updatedAt?: string | null;
 }
@@ -1224,6 +1263,8 @@ export interface AutoCastReconciledEpisode {
   localVideoSha12: string | null;
   liveVideoSha12: string | null;
   shaAligned: boolean;
+  durationSeconds?: number | null;
+  shotCount?: number | null;
   qaScore50: number | null;
 }
 
@@ -1280,18 +1321,23 @@ export interface AutoCastAccountSummary {
   displayName: string;
   displayNameEn?: string;
   status: "active" | "planning" | "paused" | (string & {});
+  statusLabel?: string;
+  statusLabelEn?: string;
   workshopId?: string;
   workshopName?: string;
   workshopNameEn?: string;
   publishStationId?: string;
   publishStationName?: string;
   publishStationNameEn?: string;
+  bindings?: AutoCastAccountBindings;
+  attributes?: AutoCastConfigAttribute[];
   primaryPlatform: string;
   secondaryPlatforms: string[];
   audienceLabel?: string;
   audienceLabelEn?: string;
   engines: string[];
   mediaKinds: AutoCastMediaKind[];
+  channels?: AutoCastMatrixChannelConfig[];
   topicDomainCount: number;
   topicCount: number;
   deliveredSeriesCount: number;
@@ -1347,6 +1393,7 @@ export interface AutoCastTopicDomainSummary {
 export interface AutoCastMatrixView {
   matrixId: string;
   registeredEngines: string[];
+  dashboardContract?: AutoCastDashboardContract | null;
   vault: AutoCastMatrixVaultInfo | null;
   workshops?: AutoCastWorkshopInfo[];
   publishStations?: AutoCastPublishStationInfo[];

@@ -1337,4 +1337,234 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
       resetCachedOplLangForTests();
     }
   });
+
+  it("supports open config-driven dashboardContract, dynamic account->workshop/station bindings, split attributes, and unconstrained episode duration/shot inspection", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      TENANT_VAULT_KEY: "open-matrix-config-secret-key-32ch!!",
+    });
+    const cookie = await issueSignedTestSessionCookie(env, {
+      sub: "6",
+      email: "open-matrix@example.org",
+      name: "Open Matrix Owner",
+      role: "admin",
+    });
+    const tkResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/tenant/tokens`, {
+        method: "POST",
+        headers: { Origin: env.APP_ORIGIN, Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "open-matrix-sync", scopes: ["autocast"] }),
+      }),
+      env,
+    );
+    const { token } = (await tkResp.json()) as { token: string };
+
+    // Workshops & publishStations omit hardcoded accountIds — bindings on accounts dynamically populate them!
+    const prodResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/ingest/autocast/production`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          collectorHost: "OPL-WS-FLEET",
+          collectedAt: "2026-12-18T00:50:00Z",
+          matrixMeta: {
+            matrixId: "opl-ops-content-matrix",
+            registeredEngines: ["opl-autocast", "med-autocast", "opl-slideforge", "opl-image-lab"],
+            dashboardContract: {
+              panelTitle: "开放多账号内容产线与分发总控",
+              panelTitleEn: "Open Multi-Account Content Production & Dispatch",
+              itemUnit: "篇",
+              itemUnitEn: "items",
+              seriesUnit: "专题",
+              seriesUnitEn: "series",
+              openAttributes: true,
+            },
+            workshops: [
+              {
+                workshopId: "WS-03",
+                name: "三号生产车间",
+                nameEn: "Production Workshop 03",
+                capabilitySummary: "通识长视频剧场与图文多模态流水线",
+                capabilitySummaryEn: "Long-Form Theatre & Multimodal Carousel Line",
+                engines: ["opl-autocast", "opl-slideforge"],
+                nodeSlot: "SLOT-COMPUTE-A",
+                status: "active",
+                attributes: [
+                  {
+                    key: "duration_mode",
+                    label: "时长策略",
+                    labelEn: "Duration Policy",
+                    value: "弹性长短片无上限",
+                    valueEn: "Flexible Unconstrained",
+                  },
+                ],
+              },
+            ],
+            publishStations: [
+              {
+                stationId: "PUB-02",
+                name: "二号发布工位",
+                nameEn: "Publish Dispatch Station 02",
+                capabilitySummary: "独立创作者会话免解锁发布与指标同步",
+                capabilitySummaryEn: "Isolated Session Lock-Free Dispatch & Metrics Sync",
+                nodeSlot: "SLOT-DISPATCH-B",
+              },
+            ],
+            accounts: [
+              {
+                accountId: "traveling-anthropologist",
+                displayName: "旅行中的人类学家",
+                displayNameEn: "The Traveling Anthropologist",
+                status: "active",
+                statusLabel: "图文与长视频双线运营",
+                statusLabelEn: "Carousel & Long-Form Active",
+                bindings: {
+                  workshopId: "WS-03",
+                  publishStationId: "PUB-02",
+                  studioIds: ["general-science-video", "humanities-field-notes"],
+                },
+                attributes: [
+                  {
+                    key: "visual_style",
+                    label: "剧场风格",
+                    labelEn: "Visual Style",
+                    value: "立体剪纸剧场",
+                    valueEn: "3D Papercut Theatre",
+                  },
+                  {
+                    key: "duration_budget",
+                    label: "时长规格",
+                    labelEn: "Duration Spec",
+                    value: "2–5 分钟叙事长片",
+                    valueEn: "2–5m Narrative Long-Form",
+                  },
+                ],
+                primaryPlatform: "xiaohongshu",
+                secondaryPlatforms: ["wechat_channels"],
+                engines: ["opl-autocast", "opl-slideforge"],
+              },
+            ],
+          },
+          summary: {
+            totalSeries: 1,
+            sealedSeriesCount: 1,
+            planningSeriesCount: 0,
+            planningEpisodesCount: 0,
+            totalPlannedEpisodes: 1,
+            totalSealedEpisodes: 1,
+            papercutSeries: 1,
+            papercutEpisodes: 1,
+            t1VividEpisodes: 0,
+            collageEpisodes: 0,
+            catalogCheckOk: true,
+            qualityDebtCount: 0,
+            latestWaveQaAvg: 49.0,
+          },
+          series: [
+            {
+              seriesId: "greek_mythology_papercut_s01",
+              displayName: "Greek Mythology S01",
+              accountId: "traveling-anthropologist",
+              channelId: "general-science-video",
+              engineId: "opl-autocast",
+              mediaKind: "video",
+              topicId: "greek_mythology_origins",
+              topicDomainId: "mythology_civilization_history",
+              topicDomainLabel: "神话传说与文明史",
+              topicDomainLabelEn: "Mythology & History of Civilizations",
+              vaultBytes: 18282953,
+              styleId: "papercut_theatre",
+              plannedCount: 1,
+              sealedCount: 1,
+              episodes: [
+                {
+                  episodeId: "01_chaos_prometheus_pandora",
+                  number: 1,
+                  title: "Chaos, Prometheus & Pandora Pithos",
+                  episodeDir: "01_chaos_prometheus_pandora",
+                  styleId: "papercut_theatre",
+                  tier: "papercut_longform",
+                  durationSeconds: 170.62,
+                  shotCount: 22,
+                  qaScore50: 49.0,
+                  videoSha256: "43d95b29d6e85549264025c12e344bde1071665fabd252b558f978cb9723b94b",
+                  coverSha256: "19194fafdb94999806675d8bb24f1a8d77064c78d3f61b114488bfd00536c30b",
+                  hasPackage: true,
+                },
+              ],
+            },
+          ],
+        }),
+      }),
+      env,
+    );
+    expect(prodResp.status).toBe(200);
+
+    const statusResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/status`, { headers: { Cookie: cookie } }),
+      env,
+    );
+    const { autoCast: ac } = (await statusResp.json()) as { autoCast: AutoCastView };
+    expect(ac.matrix?.dashboardContract?.panelTitleEn).toBe("Open Multi-Account Content Production & Dispatch");
+    expect(ac.matrix?.workshops?.[0]?.accountIds).toEqual(["traveling-anthropologist"]);
+    expect(ac.matrix?.publishStations?.[0]?.accountIds).toEqual(["traveling-anthropologist"]);
+    expect(ac.matrix?.accounts[0]?.workshopNameEn).toBe("Production Workshop 03");
+    expect(ac.reconciledSeries[0]?.episodes[0]?.durationSeconds).toBe(170.62);
+    expect(ac.reconciledSeries[0]?.episodes[0]?.shotCount).toBe(22);
+
+    const mockRoot = {
+      innerHTML: "",
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement;
+
+    try {
+      setUiLocale("zh-CN");
+      renderAutoCastPage(
+        mockRoot,
+        { generatedAt: "2026-12-18T00:51:00Z", autoCast: ac },
+        {
+          filter: "delivered",
+          search: "",
+          selectedEpisodeKey: "traveling-anthropologist::greek_mythology_papercut_s01::01_chaos_prometheus_pandora",
+          showPendingQueues: false,
+          notice: "",
+          selectedAccountId: null,
+          selectedTopicDomainId: null,
+        },
+        { onStateChange: () => {}, onTestAlert: async () => {} },
+      );
+      expect(mockRoot.innerHTML).toContain("开放多账号内容产线与分发总控");
+      expect(mockRoot.innerHTML).toContain("WS-03 · 三号生产车间");
+      expect(mockRoot.innerHTML).toContain("PUB-02 · 二号发布工位");
+      expect(mockRoot.innerHTML).toContain("立体剪纸剧场");
+      expect(mockRoot.innerHTML).toContain("170.6s (2m51s)");
+      expect(mockRoot.innerHTML).toContain("22 镜");
+
+      setUiLocale("en");
+      renderAutoCastPage(
+        mockRoot,
+        { generatedAt: "2026-12-18T00:51:00Z", autoCast: ac },
+        {
+          filter: "delivered",
+          search: "",
+          selectedEpisodeKey: "traveling-anthropologist::greek_mythology_papercut_s01::01_chaos_prometheus_pandora",
+          showPendingQueues: false,
+          notice: "",
+          selectedAccountId: null,
+          selectedTopicDomainId: null,
+        },
+        { onStateChange: () => {}, onTestAlert: async () => {} },
+      );
+      expect(mockRoot.innerHTML).toContain("Open Multi-Account Content Production &amp; Dispatch");
+      expect(mockRoot.innerHTML).toContain("WS-03 · Production Workshop 03");
+      expect(mockRoot.innerHTML).toContain("3D Papercut Theatre");
+      expect(mockRoot.innerHTML).toContain("170.6s (2m51s)");
+      expect(mockRoot.innerHTML).toContain("22 shots");
+      expect(mockRoot.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
+    } finally {
+      setUiLocale("zh-CN");
+      resetCachedOplLangForTests();
+    }
+  });
 });

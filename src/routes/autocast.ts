@@ -123,34 +123,76 @@ function buildMatrixAggregation(
     engineSet.add("med-autocast");
   }
 
-  const workshops: AutoCastWorkshopInfo[] = (meta?.workshops ?? []).map((ws) => ({
-    ...ws,
-    accountIds: Array.isArray(ws.accountIds) ? ws.accountIds : [],
-    engines: Array.isArray(ws.engines) ? ws.engines : [],
-  }));
+  const boundAcctsByWs = new Map<string, string[]>();
+  const boundAcctsBySt = new Map<string, string[]>();
+  for (const acfg of meta?.accounts ?? []) {
+    if (!acfg?.accountId) continue;
+    const bWs = (acfg.bindings?.workshopId ?? acfg.workshopId ?? "").trim();
+    if (bWs) {
+      const arr = boundAcctsByWs.get(bWs) ?? [];
+      if (!arr.includes(acfg.accountId)) arr.push(acfg.accountId);
+      boundAcctsByWs.set(bWs, arr);
+    }
+    const bSt = (acfg.bindings?.publishStationId ?? acfg.publishStationId ?? "").trim();
+    if (bSt) {
+      const arr = boundAcctsBySt.get(bSt) ?? [];
+      if (!arr.includes(acfg.accountId)) arr.push(acfg.accountId);
+      boundAcctsBySt.set(bSt, arr);
+    }
+  }
+
+  const workshops: AutoCastWorkshopInfo[] = (meta?.workshops ?? []).map((ws) => {
+    const mergedAccts = [...(Array.isArray(ws.accountIds) ? ws.accountIds : [])];
+    for (const aid of boundAcctsByWs.get(ws.workshopId) ?? []) {
+      if (aid && !mergedAccts.includes(aid)) mergedAccts.push(aid);
+    }
+    return {
+      ...ws,
+      accountIds: mergedAccts,
+      engines: Array.isArray(ws.engines) ? ws.engines : [],
+      ...(Array.isArray(ws.studios) ? { studios: ws.studios } : {}),
+      ...(Array.isArray(ws.attributes) ? { attributes: ws.attributes } : {}),
+    };
+  });
   const stationMap = new Map<string, AutoCastPublishStationInfo>();
   for (const st of meta?.publishStations ?? []) {
     if (st?.stationId) {
+      const mergedAccts = [...(Array.isArray(st.accountIds) ? st.accountIds : [])];
+      for (const aid of boundAcctsBySt.get(st.stationId) ?? []) {
+        if (aid && !mergedAccts.includes(aid)) mergedAccts.push(aid);
+      }
       stationMap.set(st.stationId, {
         ...st,
-        accountIds: Array.isArray(st.accountIds) ? st.accountIds : [],
+        accountIds: mergedAccts,
+        ...(Array.isArray(st.attributes) ? { attributes: st.attributes } : {}),
       });
     }
   }
   for (const liveSt of pub?.publishStations ?? []) {
     if (!liveSt?.stationId) continue;
     const prev = stationMap.get(liveSt.stationId);
+    const baseAccts =
+      Array.isArray(liveSt.accountIds) && liveSt.accountIds.length > 0
+        ? [...liveSt.accountIds]
+        : [...(prev?.accountIds ?? [])];
+    for (const aid of boundAcctsBySt.get(liveSt.stationId) ?? []) {
+      if (aid && !baseAccts.includes(aid)) baseAccts.push(aid);
+    }
     stationMap.set(liveSt.stationId, {
       ...(prev ?? {}),
       ...liveSt,
       name: liveSt.name || prev?.name || liveSt.stationId,
       ...(liveSt.nameEn || prev?.nameEn ? { nameEn: liveSt.nameEn || prev?.nameEn } : {}),
+      ...(liveSt.capabilitySummary || prev?.capabilitySummary
+        ? { capabilitySummary: liveSt.capabilitySummary || prev?.capabilitySummary }
+        : {}),
+      ...(liveSt.capabilitySummaryEn || prev?.capabilitySummaryEn
+        ? { capabilitySummaryEn: liveSt.capabilitySummaryEn || prev?.capabilitySummaryEn }
+        : {}),
       ...(liveSt.specialty || prev?.specialty ? { specialty: liveSt.specialty || prev?.specialty } : {}),
       ...(liveSt.specialtyEn || prev?.specialtyEn ? { specialtyEn: liveSt.specialtyEn || prev?.specialtyEn } : {}),
-      accountIds:
-        Array.isArray(liveSt.accountIds) && liveSt.accountIds.length > 0
-          ? liveSt.accountIds
-          : (prev?.accountIds ?? []),
+      ...(liveSt.attributes || prev?.attributes ? { attributes: liveSt.attributes || prev?.attributes } : {}),
+      accountIds: baseAccts,
       nodeSlot: liveSt.nodeSlot ?? prev?.nodeSlot ?? null,
     });
   }
@@ -340,37 +382,49 @@ function buildMatrixAggregation(
 
     const saveRatePct = totalViews > 0 ? Math.round((totalCollects / totalViews) * 10_000) / 100 : 0;
 
+    const rawWsId = (cfg?.bindings?.workshopId ?? cfg?.workshopId ?? "").trim();
     const matchedWs =
-      (cfg?.workshopId ? workshops.find((w) => w.workshopId === cfg.workshopId) : undefined) ??
+      (rawWsId ? workshops.find((w) => w.workshopId === rawWsId) : undefined) ??
       workshopByAcct.get(acctId);
-    const wsId = cfg?.workshopId || matchedWs?.workshopId;
+    const wsId = rawWsId || matchedWs?.workshopId;
     const wsName = cfg?.workshopName || matchedWs?.name;
     const wsNameEn = cfg?.workshopNameEn || matchedWs?.nameEn;
 
+    const rawStId = (cfg?.bindings?.publishStationId ?? cfg?.publishStationId ?? "").trim();
     const matchedSt =
-      (cfg?.publishStationId ? stationMap.get(cfg.publishStationId) : undefined) ??
+      (rawStId ? stationMap.get(rawStId) : undefined) ??
       stationByAcct.get(acctId);
-    const stId = cfg?.publishStationId || matchedSt?.stationId;
+    const stId = rawStId || matchedSt?.stationId;
     const stName = cfg?.publishStationName || matchedSt?.name;
     const stNameEn = cfg?.publishStationNameEn || matchedSt?.nameEn;
+    const studioIds = cfg?.bindings?.studioIds ?? matchedWs?.studios ?? [];
 
     return {
       accountId: acctId,
       displayName,
       ...(displayNameEn ? { displayNameEn } : {}),
       status,
+      ...(cfg?.statusLabel ? { statusLabel: cfg.statusLabel } : {}),
+      ...(cfg?.statusLabelEn ? { statusLabelEn: cfg.statusLabelEn } : {}),
       ...(wsId ? { workshopId: wsId } : {}),
       ...(wsName ? { workshopName: wsName } : {}),
       ...(wsNameEn ? { workshopNameEn: wsNameEn } : {}),
       ...(stId ? { publishStationId: stId } : {}),
       ...(stName ? { publishStationName: stName } : {}),
       ...(stNameEn ? { publishStationNameEn: stNameEn } : {}),
+      bindings: {
+        workshopId: wsId ?? null,
+        publishStationId: stId ?? null,
+        studioIds,
+      },
+      ...(Array.isArray(cfg?.attributes) && cfg.attributes.length > 0 ? { attributes: cfg.attributes } : {}),
       primaryPlatform: cfg?.primaryPlatform || pubSnap?.platform || "xiaohongshu",
       secondaryPlatforms: cfg?.secondaryPlatforms ?? [],
       ...(cfg?.audienceLabel ? { audienceLabel: cfg.audienceLabel } : {}),
       ...(cfg?.audienceLabelEn ? { audienceLabelEn: cfg.audienceLabelEn } : {}),
       engines: [...acctEngines],
       mediaKinds: [...acctMediaKinds],
+      ...(Array.isArray(cfg?.channels) && cfg.channels.length > 0 ? { channels: cfg.channels } : {}),
       topicDomainCount: acctDomains.size,
       topicCount: acctTopics.size,
       deliveredSeriesCount,
@@ -542,6 +596,7 @@ function buildMatrixAggregation(
   return {
     matrixId,
     registeredEngines: [...engineSet],
+    ...(meta?.dashboardContract ? { dashboardContract: meta.dashboardContract } : {}),
     vault: meta?.vault ?? null,
     ...(workshops.length > 0 ? { workshops } : {}),
     ...(publishStations.length > 0 ? { publishStations } : {}),
@@ -782,6 +837,8 @@ function reconcileAutoCastSnapshots(
           localVideoSha12: localSha ? localSha.slice(0, 12) : null,
           liveVideoSha12: liveSha ? liveSha.slice(0, 12) : null,
           shaAligned,
+          ...(typeof ep.durationSeconds === "number" ? { durationSeconds: ep.durationSeconds } : {}),
+          ...(typeof ep.shotCount === "number" ? { shotCount: ep.shotCount } : {}),
           qaScore50: typeof ep.qaScore50 === "number" ? ep.qaScore50 : null,
         });
       }

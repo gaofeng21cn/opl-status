@@ -1,5 +1,6 @@
 import type {
   AutoCastAccountSummary,
+  AutoCastConfigAttribute,
   AutoCastEpisodeStage,
   AutoCastMatrixView,
   AutoCastMediaKind,
@@ -43,6 +44,16 @@ function fmtCompactNum(n: number | null | undefined): string {
   return n.toLocaleString("zh-CN");
 }
 
+function fmtDurationSec(sec: number | null | undefined): string {
+  if (typeof sec !== "number" || !Number.isFinite(sec) || sec <= 0) return "";
+  if (sec >= 60) {
+    const mins = Math.floor(sec / 60);
+    const rem = Math.round(sec - mins * 60);
+    return `${sec.toFixed(1)}s (${mins}m${String(rem).padStart(2, "0")}s)`;
+  }
+  return `${sec.toFixed(1)}s`;
+}
+
 function formatPlatformLabel(raw: string | undefined): string {
   const key = (raw || "").trim().toLowerCase();
   switch (key) {
@@ -80,14 +91,49 @@ function formatMediaKindLabel(kind: AutoCastMediaKind | undefined): string {
   }
 }
 
-function formatAccountStatusBadge(status: string | undefined): { cls: string; label: string } {
-  if (status === "active") {
-    return { cls: "badge-ok", label: tr("主力运营中", "Active") };
+function formatAccountStatusBadge(acct: Pick<AutoCastAccountSummary, "status" | "statusLabel" | "statusLabelEn">): {
+  cls: string;
+  label: string;
+} {
+  const custom = pickLocale(acct.statusLabel, acct.statusLabelEn).trim();
+  if (acct.status === "active") {
+    return { cls: "badge-ok", label: custom || tr("主力运营中", "Active") };
   }
-  if (status === "paused") {
-    return { cls: "badge-warn", label: tr("暂停休整", "Paused") };
+  if (acct.status === "paused") {
+    return { cls: "badge-warn", label: custom || tr("暂停休整", "Paused") };
   }
-  return { cls: "badge-neutral", label: tr("筹备立项", "In Planning") };
+  return { cls: "badge-neutral", label: custom || tr("筹备立项", "In Planning") };
+}
+
+function resolveAccountSplitAttributes(a: AutoCastAccountSummary): AutoCastConfigAttribute[] {
+  if (Array.isArray(a.attributes) && a.attributes.length > 0) {
+    return a.attributes;
+  }
+  const platforms = [a.primaryPlatform, ...(a.secondaryPlatforms || [])]
+    .filter(Boolean)
+    .map((p) => formatPlatformLabel(p))
+    .join(" / ");
+  const items: AutoCastConfigAttribute[] = [];
+  if (platforms) {
+    items.push({
+      key: "distribution_platforms",
+      label: tr("分发平台", "Platforms"),
+      labelEn: "Platforms",
+      value: platforms,
+      valueEn: platforms,
+    });
+  }
+  const aud = pickLocale(a.audienceLabel, a.audienceLabelEn).trim();
+  if (aud) {
+    items.push({
+      key: "target_audience",
+      label: tr("受众定位", "Audience"),
+      labelEn: "Audience",
+      value: aud,
+      valueEn: a.audienceLabelEn || aud,
+    });
+  }
+  return items;
 }
 
 function stageLabel(stage: AutoCastEpisodeStage): string {
@@ -134,7 +180,10 @@ function aggregateTopicDomainsFromSeries(
   seriesList: AutoCastReconciledSeries[],
   defaultAcctId: string,
 ): AutoCastTopicDomainSummary[] {
-  const map = new Map<string, AutoCastTopicDomainSummary & { _topics: Set<string>; _vaultBytes: number; _topScore: number }>();
+  const map = new Map<
+    string,
+    AutoCastTopicDomainSummary & { _topics: Set<string>; _vaultBytes: number; _topScore: number }
+  >();
   for (const s of seriesList) {
     const domId = (s.topicDomainId || "general_content").trim();
     const domLabel = (s.topicDomainLabel || tr("综合内容专题", "General Content")).trim();
@@ -178,7 +227,7 @@ function aggregateTopicDomainsFromSeries(
 
     const acctId = s.accountId || defaultAcctId;
     if (!row.accountIds.includes(acctId)) row.accountIds.push(acctId);
-    const eng = s.engineId || "med-autocast";
+    const eng = s.engineId || "opl-autocast";
     if (!row.engines.includes(eng)) row.engines.push(eng);
     const mk: AutoCastMediaKind = s.mediaKind || "video";
     if (!row.mediaKinds.includes(mk)) row.mediaKinds.push(mk);
@@ -241,7 +290,7 @@ function ensureMatrixView(ac: AutoCastView): AutoCastMatrixView {
     status: f.sealedEpisodes > 0 || f.liveTotalEpisodes > 0 ? "active" : "planning",
     primaryPlatform: "xiaohongshu",
     secondaryPlatforms: [],
-    engines: ["med-autocast"],
+    engines: ["opl-autocast"],
     mediaKinds: ["video"],
     topicDomainCount: domains.length,
     topicCount: ac.reconciledSeries.length || f.totalSeries,
@@ -268,7 +317,7 @@ function ensureMatrixView(ac: AutoCastView): AutoCastMatrixView {
   };
   return {
     matrixId: "content-matrix",
-    registeredEngines: ["med-autocast"],
+    registeredEngines: ["opl-autocast"],
     vault: null,
     accounts: [fallbackAcct],
     topicDomains: domains,
@@ -327,6 +376,11 @@ export function renderAutoCastPage(
     ? topicDomainsForAccount.find((d) => d.domainId === activeDomainId) ?? null
     : null;
 
+  const dc = matrixView.dashboardContract;
+  const panelTitle =
+    pickLocale(dc?.panelTitle, dc?.panelTitleEn).trim() ||
+    tr("多账号内容产线与分发总控", "Content Matrix Production & Dispatch Control");
+
   const matrixBadgeHtml =
     prod || pub
       ? `<span class="badge badge-neutral">${esc(tr(`${accounts.length} 账号 · ${Math.max(matrixView.topicDomains.length, 1)} 主题域`, `${accounts.length} Acct(s) · ${Math.max(matrixView.topicDomains.length, 1)} Domain(s)`))}</span>`
@@ -336,7 +390,7 @@ export function renderAutoCastPage(
     <section class="home-page-head">
       <div class="home-page-title-block">
         <div class="region-title-row">
-          <h1>${esc(tr("内容矩阵与多主题产线总控", "Content Matrix & Multi-Topic Pipeline"))}</h1>
+          <h1>${esc(panelTitle)}</h1>
           <span class="badge badge-neutral">${esc(tr("私有空间", "Private Vault"))} · ${esc(ac.ownerEmail)} · AES-256-GCM</span>
           ${matrixBadgeHtml}
           <span class="badge ${badgeClassForState(ac.overallState)}">${esc(pipelineStateLabel(ac.overallState))}</span>
@@ -344,8 +398,8 @@ export function renderAutoCastPage(
         <p class="region-subtitle">${esc(localizeDynamicText(ac.headline))} — ${esc(localizeDynamicText(ac.subheadline))}</p>
       </div>
       <div class="home-page-actions">
-        ${syncBadgeHtml(tr("加工车间", "Workshop"), ac.prodSyncMinutes, false)}
-        ${syncBadgeHtml(tr("发布总管", "Publish Ops"), ac.pubSyncMinutes, Boolean(runnerActive))}
+        ${syncBadgeHtml(tr("生产车间", "Workshop"), ac.prodSyncMinutes, false)}
+        ${syncBadgeHtml(tr("发布工位", "Publish Ops"), ac.pubSyncMinutes, Boolean(runnerActive))}
         <button type="button" id="test-autocast-alert-btn" class="btn btn-sm">${esc(tr("测试产线告警", "Test Pipeline Alert"))}</button>
       </div>
     </section>
@@ -361,7 +415,7 @@ export function renderAutoCastPage(
       ${noticeHtml}
       <section class="section-card">
         <h2>${esc(tr("等待产线采集器首次推送", "Awaiting Initial Pipeline Telemetry Push"))}</h2>
-        <p class="home-empty-hint">${tr("租户加密接收总线已就绪（<code>/api/ingest/autocast/production</code> 与 <code>/api/ingest/autocast/publish</code>），签发包含 <code>autocast</code> 权限域的 <code>opls_</code> 令牌并推送快照后将自动点亮多账号多主题监控矩阵。", "Encrypted tenant ingest endpoints (<code>/api/ingest/autocast/production</code> and <code>/api/ingest/autocast/publish</code>) are ready. Issue an <code>opls_</code> token with the <code>autocast</code> scope to light up the multi-account content matrix.")}</p>
+        <p class="home-empty-hint">${tr("租户加密接收总线已就绪（<code>/api/ingest/autocast/production</code> 与 <code>/api/ingest/autocast/publish</code>），签发包含 <code>autocast</code> 权限域的 <code>opls_</code> 令牌并推送快照后将自动点亮多账号配置驱动矩阵。", "Encrypted tenant ingest endpoints (<code>/api/ingest/autocast/production</code> and <code>/api/ingest/autocast/publish</code>) are ready. Issue an <code>opls_</code> token with the <code>autocast</code> scope to light up the config-driven content matrix.")}</p>
       </section>
     `;
     root.querySelector<HTMLButtonElement>("#test-autocast-alert-btn")?.addEventListener("click", async (ev) => {
@@ -387,12 +441,12 @@ export function renderAutoCastPage(
     const stCount = matrixView.publishStations?.length ?? 0;
     const topoChip =
       wsCount > 0 || stCount > 0
-        ? `<span class="ac-arch-chip">${esc(tr(`车间拓扑：${wsCount} 车间 · ${stCount} 发布台（载体解耦）`, `Topology: ${wsCount} Workshops · ${stCount} Stations (Decoupled)`))}</span>`
+        ? `<span class="ac-arch-chip">${esc(tr(`动态拓扑：${wsCount} 生产车间 · ${stCount} 发布工位（配置解耦）`, `Topology: ${wsCount} Workshops · ${stCount} Stations (Config-Bound)`))}</span>`
         : "";
     return `
       <div class="ac-arch-strip">
         <div class="ac-arch-group">
-          <span>${esc(tr("生产引擎：", "Engines:"))}</span>
+          <span>${esc(tr("注册引擎：", "Registered Engines:"))}</span>
           ${engineChips}
           ${topoChip}
         </div>
@@ -413,8 +467,8 @@ export function renderAutoCastPage(
           const aName = pickLocale(a.displayName, a.displayNameEn);
           const countHint =
             a.sealedEpisodes > 0
-              ? tr(`${a.sealedEpisodes}集`, `${a.sealedEpisodes}ep`)
-              : tr(`筹备${a.plannedEpisodes}集`, `Plan ${a.plannedEpisodes}ep`);
+              ? tr(`${a.sealedEpisodes}篇`, `${a.sealedEpisodes}items`)
+              : tr(`筹备${a.plannedEpisodes}篇`, `Plan ${a.plannedEpisodes}`);
           return `<button type="button" class="btn btn-sm ${activeAccountId === a.accountId ? "btn-toggle-active" : ""}" data-ac-acct="${esc(a.accountId)}">${esc(aName)} <span class="mono" style="opacity:0.75">(${esc(countHint)})</span></button>`;
         })
         .join("")}
@@ -424,13 +478,13 @@ export function renderAutoCastPage(
   const accountCardsHtml = accounts
     .map((a) => {
       const aName = pickLocale(a.displayName, a.displayNameEn);
-      const aAudience = pickLocale(a.audienceLabel, a.audienceLabelEn);
-      const stMeta = formatAccountStatusBadge(a.status);
+      const stMeta = formatAccountStatusBadge(a);
       const isSelected = activeAccountId === a.accountId;
       const platforms = [a.primaryPlatform, ...(a.secondaryPlatforms || [])]
         .filter(Boolean)
         .map((p) => formatPlatformLabel(p))
         .join(" / ");
+      const splitAttrs = resolveAccountSplitAttributes(a);
       const baseEps = Math.max(a.plannedEpisodes, a.sealedEpisodes, a.liveVerifiedEpisodes, 1);
       const wLive = Math.min(100, (a.liveVerifiedEpisodes / baseEps) * 100);
       const wStaged = Math.min(100 - wLive, (a.stagedPendingEpisodes / baseEps) * 100);
@@ -439,12 +493,25 @@ export function renderAutoCastPage(
 
       const invHeadline =
         a.sealedEpisodes > 0
-          ? `${a.sealedEpisodes} ${tr(`集 / ${a.deliveredSeriesCount} 季`, `eps / ${a.deliveredSeriesCount} sr`)}`
-          : tr(`立项 ${a.planningSeriesCount} 季 (${a.plannedEpisodes} 集)`, `Plan ${a.planningSeriesCount} sr (${a.plannedEpisodes} eps)`);
+          ? `${a.sealedEpisodes} ${tr(`篇 / ${a.deliveredSeriesCount} 专题`, `items / ${a.deliveredSeriesCount} sr`)}`
+          : tr(`规划 ${a.planningSeriesCount} 专题 (${a.plannedEpisodes} 篇)`, `Plan ${a.planningSeriesCount} sr (${a.plannedEpisodes} items)`);
       const liveHeadline =
         a.liveVerifiedEpisodes > 0 || a.sealedEpisodes > 0
           ? `${a.liveVerifiedEpisodes}/${a.sealedEpisodes || a.plannedEpisodes}`
-          : tr("待首波投产", "Pre-launch");
+          : tr("待首批投产", "Pre-launch");
+
+      const attrsGridHtml =
+        splitAttrs.length > 0
+          ? `<div class="ac-attr-grid">${splitAttrs
+              .slice(0, 6)
+              .map(
+                (attr) => `<div class="ac-attr-item" data-attr-key="${esc(attr.key)}">
+                  <span class="ac-attr-k">${esc(pickLocale(attr.label, attr.labelEn))}</span>
+                  <span class="ac-attr-v">${esc(pickLocale(attr.value, attr.valueEn))}</span>
+                </div>`,
+              )
+              .join("")}</div>`
+          : "";
 
       return `
         <button type="button" class="ac-account-card ${isSelected ? "is-selected" : ""}" data-ac-acct-card="${esc(a.accountId)}" aria-pressed="${isSelected ? "true" : "false"}">
@@ -455,7 +522,7 @@ export function renderAutoCastPage(
                 <span class="ac-mini-tag mono">${esc(a.accountId)}</span>
               </div>
               <div class="ac-account-meta">
-                ${esc(platforms)}${aAudience ? ` · ${esc(aAudience)}` : ""}
+                ${esc(platforms)}${a.channels && a.channels.length > 0 ? ` · ${esc(tr(`${a.channels.length} 条内容管线`, `${a.channels.length} Channel(s)`))}` : ""}
               </div>
             </div>
             <span class="badge ${stMeta.cls}">${esc(stMeta.label)}</span>
@@ -478,6 +545,8 @@ export function renderAutoCastPage(
             ${a.vaultGib > 0 ? `<span class="ac-mini-tag tabular">${esc(`${a.vaultGib.toFixed(2)} GiB`)}</span>` : ""}
           </div>
 
+          ${attrsGridHtml}
+
           <div class="ac-progress-track" title="${esc(tr(`线上核验 ${a.liveVerifiedEpisodes} · 待发 ${a.stagedPendingEpisodes + a.localOnlyEpisodes}`, `Live ${a.liveVerifiedEpisodes} · Queued ${a.stagedPendingEpisodes + a.localOnlyEpisodes}`))}">
             <div class="ac-progress-seg ac-seg-verified" style="width:${wLive.toFixed(1)}%"></div>
             <div class="ac-progress-seg ac-seg-staged" style="width:${wStaged.toFixed(1)}%"></div>
@@ -487,7 +556,7 @@ export function renderAutoCastPage(
 
           <div class="ac-account-metrics">
             <div class="ac-acct-stat">
-              <div class="k">${esc(tr("封存 / 立项库存", "Sealed / Planned"))}</div>
+              <div class="k">${esc(tr("封存 / 规划库存", "Sealed / Planned"))}</div>
               <div class="v tabular">${esc(invHeadline)}</div>
             </div>
             <div class="ac-acct-stat">
@@ -509,11 +578,11 @@ export function renderAutoCastPage(
     .join("");
 
   const accountMatrixSectionHtml = `
-    <section class="section-card" style="margin-bottom:16px" aria-label="${esc(tr("多账号与多引擎内容矩阵总览", "Multi-Account & Multi-Engine Matrix Overview"))}">
+    <section class="section-card" style="margin-bottom:16px" aria-label="${esc(tr("多账号配置与产线绑定总览", "Config-Driven Account & Pipeline Matrix"))}">
       <div class="section-head">
         <div>
-          <h2>${esc(tr("多账号与多生产引擎矩阵总览", "Multi-Account & Multi-Engine Content Matrix"))}</h2>
-          <p class="region-subtitle" style="margin:2px 0 0">${esc(tr("点击任意账号卡片即可按单账号下钻查看漏斗水位、主题域分布、剧集对账与流量榜单", "Click any account card to scope funnel KPIs, topic breakdown, series reconciliation, and traffic rankings"))}</p>
+          <h2>${esc(tr("多账号配置与动态产线矩阵", "Config-Driven Multi-Account & Engine Matrix"))}</h2>
+          <p class="region-subtitle" style="margin:2px 0 0">${esc(tr("账号属性、车间绑定与发布工位全部由配置文件驱动；点击任意卡片可按单账号下钻筛选", "Account attributes, workshop bindings, and dispatch stations are driven by declarative config; click any card to scope"))}</p>
         </div>
         ${accountScopePillsHtml}
       </div>
@@ -660,11 +729,11 @@ export function renderAutoCastPage(
     <section class="ac-funnel-grid" aria-label="${esc(tr("矩阵产线漏斗与交付水位", "Matrix Delivery & Playback Funnel"))}">
       <div class="ac-kpi-card">
         <div class="ac-kpi-head">
-          <span>${esc(tr("1 · 已封存正式系列", "1 · Sealed Official Series"))}</span>
+          <span>${esc(tr("1 · 已封存交付库存", "1 · Sealed Master Inventory"))}</span>
           <span class="badge ${prod?.summary.catalogCheckOk !== false ? "badge-ok" : "badge-warn"}">${esc(prod?.summary.catalogCheckOk !== false ? tr("金库 0 缺漏", "0 Missing Files") : tr("交付待核", "Verify Package"))}</span>
         </div>
-        <div class="ac-kpi-val tabular">${scopedMetrics.sealedEpisodes}<small>${esc(tr(`集 / ${scopedMetrics.totalSeries} 季`, ` eps / ${scopedMetrics.totalSeries} series`))}</small></div>
-        <div class="ac-kpi-sub">${tr(`整季完结上线 <strong>${scopedMetrics.graduatedSeriesCount}/${scopedMetrics.totalSeries}</strong> 季${scopedMetrics.planningSeries > 0 ? ` · 在研 ${scopedMetrics.planningSeries} 季 (${scopedMetrics.planningEps} 集)` : ""}`, `Graduated live: <strong>${scopedMetrics.graduatedSeriesCount}/${scopedMetrics.totalSeries}</strong> series${scopedMetrics.planningSeries > 0 ? ` · Planning ${scopedMetrics.planningSeries} series (${scopedMetrics.planningEps} eps)` : ""}`)}</div>
+        <div class="ac-kpi-val tabular">${scopedMetrics.sealedEpisodes}<small>${esc(tr(`篇 / ${scopedMetrics.totalSeries} 专题`, ` items / ${scopedMetrics.totalSeries} series`))}</small></div>
+        <div class="ac-kpi-sub">${tr(`已完结上线 <strong>${scopedMetrics.graduatedSeriesCount}/${scopedMetrics.totalSeries}</strong> 专题${scopedMetrics.planningSeries > 0 ? ` · 在研 ${scopedMetrics.planningSeries} 专题 (${scopedMetrics.planningEps} 篇)` : ""}`, `Graduated live: <strong>${scopedMetrics.graduatedSeriesCount}/${scopedMetrics.totalSeries}</strong> series${scopedMetrics.planningSeries > 0 ? ` · Planning ${scopedMetrics.planningSeries} series (${scopedMetrics.planningEps} items)` : ""}`)}</div>
         <div class="ac-progress-track">
           <div class="ac-progress-seg ac-seg-verified" style="width:${Math.min(100, (scopedMetrics.sealedEpisodes / totalBase) * 100).toFixed(1)}%"></div>
         </div>
@@ -675,8 +744,8 @@ export function renderAutoCastPage(
           <span>${esc(tr("2 · 线上已发布对齐", "2 · Live Verified Parity"))}</span>
           <span class="badge ${scopedMetrics.liveTotalEpisodes >= scopedMetrics.sealedEpisodes && scopedMetrics.sealedEpisodes > 0 ? "badge-ok" : "badge-neutral"}">${esc(scopedMetrics.scopeBadgeLabel)}</span>
         </div>
-        <div class="ac-kpi-val tabular">${scopedMetrics.liveTotalEpisodes}<small>${esc(tr(`集 / ${scopedMetrics.totalSeries} 季`, ` eps / ${scopedMetrics.totalSeries} series`))}</small></div>
-        <div class="ac-kpi-sub">${tr(`与母版 SHA-256 一致 <strong>${scopedMetrics.liveAlignedEpisodes}</strong> 集 · 累计笔记 ${scopedMetrics.inventoryNotesTotal > 0 ? scopedMetrics.inventoryNotesTotal : "--"} 条`, `SHA-256 matched: <strong>${scopedMetrics.liveAlignedEpisodes}</strong> eps · Total ${scopedMetrics.inventoryNotesTotal > 0 ? scopedMetrics.inventoryNotesTotal : "--"} notes`)}</div>
+        <div class="ac-kpi-val tabular">${scopedMetrics.liveTotalEpisodes}<small>${esc(tr(`篇 / ${scopedMetrics.totalSeries} 专题`, ` items / ${scopedMetrics.totalSeries} series`))}</small></div>
+        <div class="ac-kpi-sub">${tr(`母版指纹一致 <strong>${scopedMetrics.liveAlignedEpisodes}</strong> 篇 · 账号笔记 ${scopedMetrics.inventoryNotesTotal > 0 ? scopedMetrics.inventoryNotesTotal : "--"} 条`, `SHA-256 matched: <strong>${scopedMetrics.liveAlignedEpisodes}</strong> items · Total ${scopedMetrics.inventoryNotesTotal > 0 ? scopedMetrics.inventoryNotesTotal : "--"} notes`)}</div>
         <div class="ac-progress-track">
           <div class="ac-progress-seg ac-seg-verified" style="width:${pctVerified.toFixed(1)}%"></div>
           <div class="ac-progress-seg ac-seg-outdated" style="width:${pctOutdated.toFixed(1)}%"></div>
@@ -688,10 +757,10 @@ export function renderAutoCastPage(
       <div class="ac-kpi-card">
         <div class="ac-kpi-head">
           <span>${esc(tr("3 · 待发队列与在研管线", "3 · Backlog & R&D Pipeline"))}</span>
-          <span class="badge ${backlogTotal === 0 ? "badge-ok" : "badge-warn"}">${esc(backlogTotal === 0 ? tr("存量 100% 对齐", "100% Synced") : tr(`${backlogTotal} 集待推进`, `${backlogTotal} eps queued`))}</span>
+          <span class="badge ${backlogTotal === 0 ? "badge-ok" : "badge-warn"}">${esc(backlogTotal === 0 ? tr("存量 100% 对齐", "100% Synced") : tr(`${backlogTotal} 篇待推进`, `${backlogTotal} queued`))}</span>
         </div>
-        <div class="ac-kpi-val tabular">${pendingNewTotal}<small>${esc(tr("待首发", " queued"))}</small>${scopedMetrics.liveOutdatedEpisodes > 0 ? ` + ${scopedMetrics.liveOutdatedEpisodes}<small>${esc(tr("待勘误", " rev"))}</small>` : ` · ${scopedMetrics.planningEps}<small>${esc(tr("集在研", " in R&D"))}</small>`}</div>
-        <div class="ac-kpi-sub">${esc(tr(`金库就绪待发 ${scopedMetrics.stagedPendingPublishEpisodes} 集 · 待同步 ${scopedMetrics.localOnlyEpisodes} 集${scopedMetrics.planningSeries > 0 ? ` · 新立项 ${scopedMetrics.planningSeries} 季` : ""}`, `Vault staged ${scopedMetrics.stagedPendingPublishEpisodes} · Unsynced ${scopedMetrics.localOnlyEpisodes}${scopedMetrics.planningSeries > 0 ? ` · Planning ${scopedMetrics.planningSeries} series` : ""}`))}</div>
+        <div class="ac-kpi-val tabular">${pendingNewTotal}<small>${esc(tr("待首发", " queued"))}</small>${scopedMetrics.liveOutdatedEpisodes > 0 ? ` + ${scopedMetrics.liveOutdatedEpisodes}<small>${esc(tr("待更新", " rev"))}</small>` : ` · ${scopedMetrics.planningEps}<small>${esc(tr("篇在研", " in R&D"))}</small>`}</div>
+        <div class="ac-kpi-sub">${esc(tr(`金库就绪待发 ${scopedMetrics.stagedPendingPublishEpisodes} 篇 · 待同步 ${scopedMetrics.localOnlyEpisodes} 篇${scopedMetrics.planningSeries > 0 ? ` · 新规划 ${scopedMetrics.planningSeries} 专题` : ""}`, `Vault staged ${scopedMetrics.stagedPendingPublishEpisodes} · Unsynced ${scopedMetrics.localOnlyEpisodes}${scopedMetrics.planningSeries > 0 ? ` · Planning ${scopedMetrics.planningSeries} series` : ""}`))}</div>
         <div class="ac-progress-track">
           <div class="ac-progress-seg ac-seg-verified" style="width:${backlogTotal === 0 && scopedMetrics.sealedEpisodes > 0 ? "100" : "0"}%"></div>
           <div class="ac-progress-seg ac-seg-staged" style="width:${backlogTotal > 0 ? ((scopedMetrics.stagedPendingPublishEpisodes / backlogTotal) * 100).toFixed(1) : "0"}%"></div>
@@ -762,8 +831,8 @@ export function renderAutoCastPage(
         const pendingDom = d.stagedPendingEpisodes + d.localOnlyEpisodes;
 
         const seriesCountSummary = [
-          d.deliveredSeriesCount > 0 ? tr(`${d.deliveredSeriesCount} 季封存`, `${d.deliveredSeriesCount} sealed sr`) : "",
-          d.planningSeriesCount > 0 ? tr(`${d.planningSeriesCount} 季在研`, `${d.planningSeriesCount} R&D sr`) : "",
+          d.deliveredSeriesCount > 0 ? tr(`${d.deliveredSeriesCount} 专题交付`, `${d.deliveredSeriesCount} sealed sr`) : "",
+          d.planningSeriesCount > 0 ? tr(`${d.planningSeriesCount} 专题在研`, `${d.planningSeriesCount} R&D sr`) : "",
         ]
           .filter(Boolean)
           .join(" + ");
@@ -771,13 +840,13 @@ export function renderAutoCastPage(
         const invSummaryText =
           d.sealedEpisodes > 0
             ? tr(
-                `封存 ${d.sealedEpisodes} 集 · 已上 ${d.liveVerifiedEpisodes}${pendingDom > 0 ? ` · 待发 ${pendingDom}` : ""}`,
+                `封存 ${d.sealedEpisodes} 篇 · 已上 ${d.liveVerifiedEpisodes}${pendingDom > 0 ? ` · 待发 ${pendingDom}` : ""}`,
                 `Sealed ${d.sealedEpisodes} · Live ${d.liveVerifiedEpisodes}${pendingDom > 0 ? ` · Queued ${pendingDom}` : ""}`,
               )
-            : tr(`在研规划 ${d.planningEpisodes} 集`, `Planning ${d.planningEpisodes} eps`);
+            : tr(`在研规划 ${d.planningEpisodes} 篇`, `Planning ${d.planningEpisodes} items`);
 
         return `
-          <tr class="ac-topic-row ${isSel ? "is-selected" : ""}" data-ac-domain="${esc(d.domainId)}" title="${esc(tr("点击按该主题域筛选下方系列与热门单集", "Click to filter series and top episodes by this topic domain"))}">
+          <tr class="ac-topic-row ${isSel ? "is-selected" : ""}" data-ac-domain="${esc(d.domainId)}" title="${esc(tr("点击按该主题域筛选下方系列与热门作品", "Click to filter series and top items by this topic domain"))}">
             <td>
               <div class="ac-topic-title">
                 <span>${esc(domTitle)}</span>
@@ -792,6 +861,7 @@ export function renderAutoCastPage(
                         .join("")
                     : ""
                 }
+                ${d.engines.map((eng) => `<span class="ac-mini-tag is-engine mono">${esc(eng)}</span>`).join("")}
                 ${d.mediaKinds.map((mk) => `<span class="ac-mini-tag">${esc(formatMediaKindLabel(mk))}</span>`).join("")}
               </div>
             </td>
@@ -828,7 +898,7 @@ export function renderAutoCastPage(
         <div class="section-head">
           <div>
             <h2>${esc(tr(`多主题域库存与播放聚合矩阵（共 ${sortedDomains.length} 个主题域）`, `Multi-Topic Inventory & Playback Matrix (${sortedDomains.length} Topic Domains)`))}</h2>
-            <p class="region-subtitle" style="margin:2px 0 0">${esc(tr("聚合展示各主题域的选题规模、成片封存/待发库存与播放收藏转化；点击任意行可联动下钻筛选", "Aggregates topic volume, sealed/queued inventory, and views/save conversion per domain; click any row to drill down"))}</p>
+            <p class="region-subtitle" style="margin:2px 0 0">${esc(tr("聚合展示各主题域的选题规模、引擎产出与播放收藏转化；点击任意行可联动下钻筛选", "Aggregates topic volume, engine outputs, and views/save conversion per domain; click any row to drill down"))}</p>
           </div>
           <div class="ac-filter-pills" role="tablist" aria-label="${esc(tr("主题域排序方式", "Topic Domain Sort Mode"))}">
             <button type="button" class="btn btn-sm ${topicSort === "inventory" ? "btn-toggle-active" : ""}" data-ac-topic-sort="inventory">${esc(tr("按库存规模", "By Inventory"))}</button>
@@ -840,11 +910,11 @@ export function renderAutoCastPage(
           <table class="ac-table">
             <thead>
               <tr>
-                <th>${esc(tr("主题域 / 覆盖选题与媒介", "Topic Domain / Topics & Media"))}</th>
+                <th>${esc(tr("主题域 / 覆盖选题与引擎", "Topic Domain / Topics & Engines"))}</th>
                 <th>${esc(tr("库存结构（已上 / 待发 / 在研）", "Inventory (Live / Queued / R&D)"))}</th>
                 <th class="num">${esc(tr("累计播放（占比）", "Total Views (Share)"))}</th>
                 <th class="num">${esc(tr("累计收藏 / 播藏率", "Saves / Save Rate"))}</th>
-                <th class="num">${esc(tr("点赞（涨粉）/ 代表季", "Likes (Fans) / Top Series"))}</th>
+                <th class="num">${esc(tr("点赞（涨粉）/ 代表专题", "Likes (Fans) / Top Series"))}</th>
               </tr>
             </thead>
             <tbody>${rowsHtml}</tbody>
@@ -863,8 +933,8 @@ export function renderAutoCastPage(
         <div class="ac-lane-card">
           <div class="ac-lane-header">
             <div>
-              <h2 class="ac-lane-title"><span class="status-dot status-unknown"></span>${esc(tr("统一加工车间（Workshop）", "Unified Processing Workshop"))}</h2>
-              <p class="ac-lane-sub">${esc(tr("等待车间节点采集器推送图纸索引与 NAS 金库交付快照", "Awaiting blueprint catalog & NAS vault delivery snapshot from workshop host"))}</p>
+              <h2 class="ac-lane-title"><span class="status-dot status-unknown"></span>${esc(tr("生产车间集群（Workshops）", "Production Workshop Cluster"))}</h2>
+              <p class="ac-lane-sub">${esc(tr("等待车间节点采集器推送图纸索引与 NAS 金库交付快照", "Awaiting blueprint catalog & NAS vault delivery snapshot from workshop node"))}</p>
             </div>
           </div>
         </div>
@@ -880,7 +950,7 @@ export function renderAutoCastPage(
       ? `${focusedWs.workshopId} · ${pickLocale(focusedWs.name, focusedWs.nameEn)}`
       : workshopsList.length > 0
         ? `${tr("多车间生产总控集群", "Multi-Workshop Production Cluster")} · OPL-WS-FLEET`
-        : `${tr("统一加工车间", "Processing Workshop")} · ${prod.collectorHost}`;
+        : `${tr("生产车间节点", "Production Workshop")} · ${prod.collectorHost}`;
     const acctByIdMap = new Map(accounts.map((a) => [a.accountId, a]));
     const workshopBaysHtml =
       workshopsList.length > 0
@@ -893,11 +963,23 @@ export function renderAutoCastPage(
               const wsSealed = wsAccts.reduce((s, a) => s + a.sealedEpisodes, 0);
               const wsPlanned = wsAccts.reduce((s, a) => s + a.plannedEpisodes, 0);
               const wsAcctLabel = wsAccts.map((a) => pickLocale(a.displayName, a.displayNameEn)).join(" + ");
-              const wsSpec = pickLocale(ws.specialty, ws.specialtyEn);
+              const wsCap = pickLocale(ws.capabilitySummary || ws.specialty, ws.capabilitySummaryEn || ws.specialtyEn);
               const wsVolLabel =
                 wsSealed > 0
-                  ? tr(`封存 ${wsSealed} 集`, `Sealed ${wsSealed} eps`)
-                  : tr(`立项 ${wsPlanned} 集`, `Plan ${wsPlanned} eps`);
+                  ? tr(`封存 ${wsSealed} 篇`, `Sealed ${wsSealed}`)
+                  : wsPlanned > 0
+                    ? tr(`规划 ${wsPlanned} 篇`, `Plan ${wsPlanned}`)
+                    : tr("通用待命", "Standby");
+              const wsAttrsHtml =
+                ws.attributes && ws.attributes.length > 0
+                  ? `<div class="ac-bay-attrs">${ws.attributes
+                      .slice(0, 3)
+                      .map(
+                        (at) =>
+                          `<span class="ac-mini-tag">${esc(pickLocale(at.label, at.labelEn))}: ${esc(pickLocale(at.value, at.valueEn))}</span>`,
+                      )
+                      .join("")}</div>`
+                  : "";
               return `<div class="ac-bay-card ${isFocus ? "is-focused" : ""}">
                 <div class="ac-bay-top">
                   <span class="ac-bay-code">${esc(ws.workshopId)}</span>
@@ -905,7 +987,8 @@ export function renderAutoCastPage(
                 </div>
                 <div class="ac-bay-name">${esc(pickLocale(ws.name, ws.nameEn))}</div>
                 <div class="ac-bay-meta">${esc(wsAcctLabel ? `${wsAcctLabel} · ${wsVolLabel}` : wsVolLabel)}</div>
-                ${wsSpec ? `<div class="ac-bay-meta">${esc(wsSpec)}</div>` : ""}
+                ${wsCap ? `<div class="ac-bay-meta">${esc(wsCap)}</div>` : ""}
+                ${wsAttrsHtml}
               </div>`;
             })
             .join("")}</div>`
@@ -916,8 +999,8 @@ export function renderAutoCastPage(
     const waveStageText = wave?.stage
       ? localizeDynamicText(wave.stage)
       : globalPlanningSeries > 0
-        ? tr(`${globalPlanningSeries} 季新选题在研中`, `${globalPlanningSeries} series in active R&D`)
-        : tr("已交付系列全量封存", "All delivered series sealed");
+        ? tr(`${globalPlanningSeries} 个新专题在研中`, `${globalPlanningSeries} series in active R&D`)
+        : tr("已交付专题全量封存", "All delivered series sealed");
     return `
       <div class="ac-lane-card">
         <div class="ac-lane-header">
@@ -926,7 +1009,7 @@ export function renderAutoCastPage(
               <span class="status-dot status-${prod.summary.catalogCheckOk ? "operational" : "degraded"}"></span>
               <span>${esc(prodTitleText)}</span>
             </h2>
-            <p class="ac-lane-sub">${esc(tr("与物理主机解耦 · Git 私有库图纸 · NAS 单副本媒体金库交接", "Hardware-decoupled workshops · Git blueprints · NAS single-copy media vault handoff"))}</p>
+            <p class="ac-lane-sub">${esc(tr("车间与账号主题配置解耦 · Git 图纸索引 · NAS 单副本媒体金库交接", "Workshops decoupled from account themes · Git blueprints · NAS media vault handoff"))}</p>
           </div>
           <span class="badge badge-neutral">${fmtLocalTime(prod.collectedAt)}</span>
         </div>
@@ -939,7 +1022,7 @@ export function renderAutoCastPage(
             <span class="badge badge-ok">${esc(waveStageText)}</span>
           </div>
           <div class="ac-kpi-sub">
-            ${tr(`正式已封存 <strong>${ac.funnel.totalSeries} 季 / ${ac.funnel.sealedEpisodes} 集</strong>`, `Official sealed: <strong>${ac.funnel.totalSeries} series / ${ac.funnel.sealedEpisodes} eps</strong>`)}${globalPlanningSeries > 0 ? tr(` · 新账号/波次立项 <strong>${globalPlanningSeries} 季 / ${globalPlanningEps} 集</strong>`, ` · Planned R&D: <strong>${globalPlanningSeries} series / ${globalPlanningEps} eps</strong>`) : ""}
+            ${tr(`正式已封存 <strong>${ac.funnel.totalSeries} 专题 / ${ac.funnel.sealedEpisodes} 篇</strong>`, `Official sealed: <strong>${ac.funnel.totalSeries} series / ${ac.funnel.sealedEpisodes} items</strong>`)}${globalPlanningSeries > 0 ? tr(` · 在研规划 <strong>${globalPlanningSeries} 专题 / ${globalPlanningEps} 篇</strong>`, ` · Planned R&D: <strong>${globalPlanningSeries} series / ${globalPlanningEps} items</strong>`) : ""}
             ${typeof prod.summary.latestWaveQaAvg === "number" ? tr(` · 多模态质检均分 <strong>${prod.summary.latestWaveQaAvg.toFixed(1)} / 50</strong>`, ` · Multimodal QA avg <strong>${prod.summary.latestWaveQaAvg.toFixed(1)} / 50</strong>`) : ""}
           </div>
           ${wave?.note ? `<div class="ac-kpi-sub">${esc(localizeDynamicText(wave.note))}</div>` : ""}
@@ -948,7 +1031,7 @@ export function renderAutoCastPage(
         <div class="ac-gates-grid">
           <div class="ac-gate-pill ${prod.summary.catalogCheckOk ? "gate-ok" : "gate-bad"}">
             <span class="ac-gate-label">${esc(tr("金库交付门禁", "Vault Catalog Gate"))}</span>
-            <span class="ac-gate-val">${esc(prod.summary.catalogCheckOk ? tr("已封存成片 0 缺漏", "0 missing master files") : tr("存在缺件待核", "Missing artifacts"))}</span>
+            <span class="ac-gate-val">${esc(prod.summary.catalogCheckOk ? tr("已封存母版 0 缺漏", "0 missing master files") : tr("存在缺件待核", "Missing artifacts"))}</span>
           </div>
           <div class="ac-gate-pill ${prod.summary.qualityDebtCount === 0 ? "gate-ok" : "gate-warn"}">
             <span class="ac-gate-label">${esc(tr("交付完整性债", "Quality Debt"))}</span>
@@ -969,8 +1052,8 @@ export function renderAutoCastPage(
         <div class="ac-lane-card">
           <div class="ac-lane-header">
             <div>
-              <h2 class="ac-lane-title"><span class="status-dot status-unknown"></span>${esc(tr("远端发布总管（Publish Steward）", "Remote Publish Steward"))}</h2>
-              <p class="ac-lane-sub">${esc(tr("等待远端发布节点推送台账与探针心跳", "Awaiting ledger & runner heartbeat from remote publish host"))}</p>
+              <h2 class="ac-lane-title"><span class="status-dot status-unknown"></span>${esc(tr("发布调度工位集群（Dispatch Stations）", "Publish Dispatch Stations"))}</h2>
+              <p class="ac-lane-sub">${esc(tr("等待发布工位节点推送台账与探针心跳", "Awaiting ledger & runner heartbeat from publish dispatch node"))}</p>
             </div>
           </div>
         </div>
@@ -1013,7 +1096,7 @@ export function renderAutoCastPage(
       ? `${focusedSt.stationId} · ${pickLocale(focusedSt.name, focusedSt.nameEn)}`
       : stationsList.length > 0
         ? `${tr("矩阵多工位发布总控", "Multi-Station Publish Dispatch")} · OPL-PUB-FLEET`
-        : `${tr("远端发布总管", "Remote Publish Steward")} · ${pub.collectorHost}`;
+        : `${tr("发布调度工位", "Publish Dispatch Station")} · ${pub.collectorHost}`;
     const acctMapForPub = new Map(accounts.map((a) => [a.accountId, a]));
     const publishBaysHtml =
       stationsList.length > 0
@@ -1026,6 +1109,7 @@ export function renderAutoCastPage(
               const stLive = stAccts.reduce((s, a) => s + a.liveVerifiedEpisodes, 0);
               const stQueued = stAccts.reduce((s, a) => s + a.stagedPendingEpisodes + a.localOnlyEpisodes, 0);
               const stAcctNames = stAccts.map((a) => pickLocale(a.displayName, a.displayNameEn)).join(" + ");
+              const stCap = pickLocale(st.capabilitySummary || st.specialty, st.capabilitySummaryEn || st.specialtyEn);
               const stRunState = st.runnerState || "idle";
               const stStateBadge =
                 stRunState === "running"
@@ -1035,6 +1119,16 @@ export function renderAutoCastPage(
                     : st.online === false
                       ? tr("镜像在线", "Git Mirror")
                       : tr("在线待命", "Standby");
+              const stAttrsHtml =
+                st.attributes && st.attributes.length > 0
+                  ? `<div class="ac-bay-attrs">${st.attributes
+                      .slice(0, 3)
+                      .map(
+                        (at) =>
+                          `<span class="ac-mini-tag">${esc(pickLocale(at.label, at.labelEn))}: ${esc(pickLocale(at.value, at.valueEn))}</span>`,
+                      )
+                      .join("")}</div>`
+                  : "";
               return `<div class="ac-bay-card ${isFocus ? "is-focused" : ""}">
                 <div class="ac-bay-top">
                   <span class="ac-bay-code">${esc(st.stationId)}</span>
@@ -1042,7 +1136,9 @@ export function renderAutoCastPage(
                 </div>
                 <div class="ac-bay-name">${esc(pickLocale(st.name, st.nameEn))}</div>
                 <div class="ac-bay-meta">${esc(stAcctNames || st.stationId)}</div>
-                <div class="ac-bay-meta">${esc(tr(`已核验 ${stLive} 集${stQueued > 0 ? ` · 待发 ${stQueued}` : ""}`, `Live ${stLive} eps${stQueued > 0 ? ` · Queued ${stQueued}` : ""}`))}</div>
+                <div class="ac-bay-meta">${esc(tr(`已核验 ${stLive} 篇${stQueued > 0 ? ` · 待发 ${stQueued}` : ""}`, `Live ${stLive}${stQueued > 0 ? ` · Queued ${stQueued}` : ""}`))}</div>
+                ${stCap ? `<div class="ac-bay-meta">${esc(stCap)}</div>` : ""}
+                ${stAttrsHtml}
               </div>`;
             })
             .join("")}</div>`
@@ -1080,11 +1176,11 @@ export function renderAutoCastPage(
           ${
             r.logTail && r.logTail.length > 0
               ? `<div class="ac-log-tail">${esc(r.logTail.join("\n"))}</div>`
-              : `<div class="ac-kpi-sub">${tr(`待首发队列 <strong>${pub.queues.pendingFirstPublishCount}</strong> 集${pub.queues.pendingFirstPublishWave ? `（${esc(pub.queues.pendingFirstPublishWave)}）` : ""}${pub.queues.pendingUpdatesCount > 0 ? ` · 勘误待更 <strong>${pub.queues.pendingUpdatesCount}</strong> 集` : " · 存量正式集数全部对齐"}`, `Premiere queue: <strong>${pub.queues.pendingFirstPublishCount}</strong> eps${pub.queues.pendingFirstPublishWave ? ` (${esc(pub.queues.pendingFirstPublishWave)})` : ""}${pub.queues.pendingUpdatesCount > 0 ? ` · Revisions queued: <strong>${pub.queues.pendingUpdatesCount}</strong>` : " · All existing live episodes aligned"}`)}</div>`
+              : `<div class="ac-kpi-sub">${tr(`待首发队列 <strong>${pub.queues.pendingFirstPublishCount}</strong> 篇${pub.queues.pendingFirstPublishWave ? `（${esc(pub.queues.pendingFirstPublishWave)}）` : ""}${pub.queues.pendingUpdatesCount > 0 ? ` · 修订待更 <strong>${pub.queues.pendingUpdatesCount}</strong> 篇` : " · 存量已发布作品全部对齐"}`, `Premiere queue: <strong>${pub.queues.pendingFirstPublishCount}</strong> items${pub.queues.pendingFirstPublishWave ? ` (${esc(pub.queues.pendingFirstPublishWave)})` : ""}${pub.queues.pendingUpdatesCount > 0 ? ` · Revisions queued: <strong>${pub.queues.pendingUpdatesCount}</strong>` : " · All existing live items aligned"}`)}</div>`
           }
         </div>
 
-        <div class="ac-gates-grid" aria-label="${esc(tr("远端发布前置门禁红绿灯", "Remote Publish Preflight Gates"))}">
+        <div class="ac-gates-grid" aria-label="${esc(tr("发布工位前置门禁红绿灯", "Publish Station Preflight Gates"))}">
           <div class="ac-gate-pill ${g.screenLocked && !g.opencliDaemonActive ? "gate-warn" : "gate-ok"}">
             <span class="ac-gate-label">${esc(tr("1 · 屏幕锁状态", "1 · Screen Lock"))}</span>
             <span class="ac-gate-val">${esc(g.screenLocked ? (g.opencliDaemonActive ? tr("已锁屏 (免解锁就绪)", "Locked (Lock-Free Ready)") : tr("已锁屏 (Locked)", "Locked")) : tr("已解锁 (Unlocked)", "Unlocked"))}</span>
@@ -1106,7 +1202,7 @@ export function renderAutoCastPage(
             <span class="ac-gate-val">${esc(g.queuePaused ? `${tr("保护待续", "Paused")}${g.pauseReason ? ` (${g.pauseReason})` : ""}` : tr("正常放行", "Open"))}</span>
           </div>
           <div class="ac-gate-pill ${g.diskFreeGib >= 20 ? "gate-ok" : "gate-warn"}">
-            <span class="ac-gate-label">${esc(tr("6 · 运维机磁盘", "6 · Publish Host Disk"))}</span>
+            <span class="ac-gate-label">${esc(tr("6 · 工位机磁盘", "6 · Station Host Disk"))}</span>
             <span class="ac-gate-val">${esc(tr(`${g.diskFreeGib.toFixed(0)} GiB 可用 (${g.diskUsedPct.toFixed(0)}%)`, `${g.diskFreeGib.toFixed(0)} GiB free (${g.diskUsedPct.toFixed(0)}%)`))}</span>
           </div>
         </div>
@@ -1116,7 +1212,7 @@ export function renderAutoCastPage(
             ? `
             <div>
               <button type="button" id="ac-toggle-queues-btn" class="btn btn-sm">
-                ${esc(state.showPendingQueues ? tr("收起待发交接清单", "Hide Handoff Queue") : tr(`展开待执行清单（共 ${pendingTotalQueue} 集）`, `Show Handoff Queue (${pendingTotalQueue} eps)`))}
+                ${esc(state.showPendingQueues ? tr("收起待发交接清单", "Hide Handoff Queue") : tr(`展开待执行清单（共 ${pendingTotalQueue} 篇）`, `Show Handoff Queue (${pendingTotalQueue} items)`))}
               </button>
             </div>
           `
@@ -1148,7 +1244,7 @@ export function renderAutoCastPage(
       .map(
         (item) => `
         <tr>
-          <td><span class="badge ${item.kind === "first_publish" ? "badge-ok" : "badge-warn"}">${esc(item.kind === "first_publish" ? tr("新季首发", "Premiere") : tr("勘误更新", "Revision"))}</span></td>
+          <td><span class="badge ${item.kind === "first_publish" ? "badge-ok" : "badge-warn"}">${esc(item.kind === "first_publish" ? tr("新篇首发", "Premiere") : tr("修订更新", "Revision"))}</span></td>
           <td><strong>${esc(item.seriesDisplayName)}</strong></td>
           <td>${esc(item.episodeDir)}</td>
           <td>${esc(item.title)}</td>
@@ -1169,9 +1265,9 @@ export function renderAutoCastPage(
             <thead>
               <tr>
                 <th>${esc(tr("类型", "Type"))}</th>
-                <th>${esc(tr("系列", "Series"))}</th>
-                <th>${esc(tr("单集目录", "Episode Dir"))}</th>
-                <th>${esc(tr("单集标题", "Episode Title"))}</th>
+                <th>${esc(tr("专题 / 系列", "Series"))}</th>
+                <th>${esc(tr("交付目录", "Item Dir"))}</th>
+                <th>${esc(tr("发布标题", "Title"))}</th>
                 <th>${esc(tr("波次", "Wave"))}</th>
                 <th>${esc(tr("目标 Note / 金库", "Target Note / Vault"))}</th>
               </tr>
@@ -1200,14 +1296,14 @@ export function renderAutoCastPage(
         <div class="ac-guard-cell" style="padding:8px 10px">
           <div class="k mono">${esc(d.dayUtc.slice(5))}</div>
           <div class="v tabular" style="font-size:13.5px">${d.liveTotalEpisodes} <span style="font-weight:400;font-size:11px;color:var(--text-muted)">${esc(tr("线上", "live"))}</span></div>
-          <div class="k tabular">${esc(tr(`封存 ${d.sealedEpisodes} 集`, `Sealed ${d.sealedEpisodes} eps`))}</div>
+          <div class="k tabular">${esc(tr(`封存 ${d.sealedEpisodes} 篇`, `Sealed ${d.sealedEpisodes}`))}</div>
         </div>
       `,
       )
       .join("");
     return `
       <div style="margin-top:12px">
-        <div class="ac-kpi-sub" style="margin-bottom:6px">${esc(tr("近期每日正式系列产出与上线水位轨迹（UTC 日期快照）", "Recent Daily Sealed & Live Episode Trajectory (UTC Snapshots)"))}</div>
+        <div class="ac-kpi-sub" style="margin-bottom:6px">${esc(tr("近期每日产出封存与上线水位轨迹（UTC 日期快照）", "Recent Daily Sealed & Live Trajectory (UTC Snapshots)"))}</div>
         <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px">${items}</div>
       </div>
     `;
@@ -1218,7 +1314,7 @@ export function renderAutoCastPage(
       <div class="section-head">
         <div>
           <h2>${esc(tr("三方账本对账与质量硬防线", "Tri-Party Ledger Reconciliation & Quality Guardrails"))}</h2>
-          <p class="region-subtitle" style="margin:2px 0 0">${esc(tr("车间图纸目录 ↔ NAS 共享金库成片 ↔ 线上 content_ledger.json 跨账号 SHA-256 核账", "Workshop catalog ↔ NAS shared media vault ↔ Live content_ledger.json SHA-256 verification"))}</p>
+          <p class="region-subtitle" style="margin:2px 0 0">${esc(tr("车间图纸目录 ↔ NAS 共享金库母版 ↔ 线上 content_ledger.json 跨账号 SHA-256 核账", "Workshop catalog ↔ NAS shared media vault ↔ Live content_ledger.json SHA-256 verification"))}</p>
         </div>
         <span class="badge ${dupNotes === 0 && dupEps === 0 ? "badge-ok" : "badge-bad"}">
           ${esc(dupNotes === 0 && dupEps === 0 ? tr("Single-Writer 零冲突", "Single-Writer Zero Conflict") : tr("检测到台账冲突!", "Ledger Conflict Detected!"))}
@@ -1230,7 +1326,7 @@ export function renderAutoCastPage(
           <div class="v tabular" style="color:${dupNotes === 0 ? "var(--ok)" : "var(--bad)"}">${dupNotes}</div>
         </div>
         <div class="ac-guard-cell">
-          <div class="k">${esc(tr("重复剧集 (DUP_EPS)", "Duplicate Episodes (DUP_EPS)"))}</div>
+          <div class="k">${esc(tr("重复条目 (DUP_ITEMS)", "Duplicate Items (DUP_ITEMS)"))}</div>
           <div class="v tabular" style="color:${dupEps === 0 ? "var(--ok)" : "var(--bad)"}">${dupEps}</div>
         </div>
         <div class="ac-guard-cell">
@@ -1318,7 +1414,10 @@ export function renderAutoCastPage(
   if (state.selectedEpisodeKey) {
     for (const s of ac.reconciledSeries) {
       for (const ep of s.episodes) {
-        if (`${s.accountId || defaultAcctId}::${s.seriesId}::${ep.episodeId}` === state.selectedEpisodeKey || `${s.seriesId}::${ep.episodeId}` === state.selectedEpisodeKey) {
+        if (
+          `${s.accountId || defaultAcctId}::${s.seriesId}::${ep.episodeId}` === state.selectedEpisodeKey ||
+          `${s.seriesId}::${ep.episodeId}` === state.selectedEpisodeKey
+        ) {
           selectedInfo = { series: s, ep };
           break;
         }
@@ -1332,7 +1431,7 @@ export function renderAutoCastPage(
       const hasBacklog = s.stagedPendingCount > 0 || s.liveOutdatedCount > 0 || s.localOnlyCount > 0;
       const isPlanningOnly = s.sealedCount === 0 && s.liveVerifiedCount === 0;
       const statusPillText = isPlanningOnly
-        ? tr(`在研 ${s.plannedCount} 集`, `Planning ${s.plannedCount} eps`)
+        ? tr(`在研 ${s.plannedCount} 篇`, `Planning ${s.plannedCount}`)
         : s.graduated
           ? tr(`${s.liveVerifiedCount}/${s.plannedCount} 已上线`, `${s.liveVerifiedCount}/${s.plannedCount} Live`)
           : tr(`已上 ${s.liveVerifiedCount}/${s.plannedCount}`, `Live ${s.liveVerifiedCount}/${s.plannedCount}`);
@@ -1343,7 +1442,8 @@ export function renderAutoCastPage(
           const epKey = `${s.accountId || defaultAcctId}::${s.seriesId}::${ep.episodeId}`;
           const isSel = state.selectedEpisodeKey === epKey;
           const label = String(ep.number).padStart(2, "0");
-          const tip = `${s.displayName} · ${label} ${ep.title} | ${stageLabel(ep.stage)}${ep.noteId ? ` | Note ${ep.noteId}` : ""}`;
+          const durTip = fmtDurationSec(ep.durationSeconds);
+          const tip = `${s.displayName} · ${label} ${ep.title}${durTip ? ` (${durTip})` : ""} | ${stageLabel(ep.stage)}${ep.noteId ? ` | Note ${ep.noteId}` : ""}`;
           return `<button type="button" class="ac-ep-cell ac-stage-${esc(ep.stage)} ${isSel ? "is-selected" : ""}" data-ep-key="${esc(epKey)}" title="${esc(tip)}">${esc(label)}</button>`;
         })
         .join("");
@@ -1357,12 +1457,13 @@ export function renderAutoCastPage(
           <div class="ac-series-tags">
             ${!activeAccountId && accounts.length > 1 && acctLabel ? `<span class="ac-mini-tag">${esc(acctLabel)}</span>` : ""}
             ${domLabel ? `<span class="ac-mini-tag">${esc(domLabel)}</span>` : ""}
-            ${s.mediaKind && s.mediaKind !== "video" ? `<span class="ac-mini-tag is-engine">${esc(formatMediaKindLabel(s.mediaKind))}</span>` : ""}
+            ${s.engineId ? `<span class="ac-mini-tag is-engine mono">${esc(s.engineId)}</span>` : ""}
+            ${s.mediaKind && s.mediaKind !== "video" ? `<span class="ac-mini-tag">${esc(formatMediaKindLabel(s.mediaKind))}</span>` : ""}
           </div>
           <div class="ac-ep-cells">${cellsHtml}</div>
           <div class="ac-series-foot">
-            <span class="tabular">${esc(isPlanningOnly ? tr(`${s.engineId || "med-autocast"} 立项规划中`, `${s.engineId || "med-autocast"} planned`) : tr(`SHA 核验 ${s.liveVerifiedCount}/${s.plannedCount} 集${s.stagedPendingCount > 0 ? ` · 待发 ${s.stagedPendingCount}` : ""}${s.liveOutdatedCount > 0 ? ` · 待更 ${s.liveOutdatedCount}` : ""}`, `SHA ${s.liveVerifiedCount}/${s.plannedCount} eps${s.stagedPendingCount > 0 ? ` · Queued ${s.stagedPendingCount}` : ""}${s.liveOutdatedCount > 0 ? ` · Rev ${s.liveOutdatedCount}` : ""}`))}</span>
-            <span class="tabular">${esc(s.views > 0 ? `▶ ${fmtCompactNum(s.views)} · ★ ${fmtCompactNum(s.collects)}` : isPlanningOnly ? tr("待投产", "Pre-launch") : tr("新季累积中", "Accumulating"))}</span>
+            <span class="tabular">${esc(isPlanningOnly ? tr(`${s.engineId || "opl-autocast"} 规划筹备中`, `${s.engineId || "opl-autocast"} planned`) : tr(`核验 ${s.liveVerifiedCount}/${s.plannedCount} 篇${s.stagedPendingCount > 0 ? ` · 待发 ${s.stagedPendingCount}` : ""}${s.liveOutdatedCount > 0 ? ` · 待更 ${s.liveOutdatedCount}` : ""}`, `Verified ${s.liveVerifiedCount}/${s.plannedCount}${s.stagedPendingCount > 0 ? ` · Queued ${s.stagedPendingCount}` : ""}${s.liveOutdatedCount > 0 ? ` · Rev ${s.liveOutdatedCount}` : ""}`))}</span>
+            <span class="tabular">${esc(s.views > 0 ? `▶ ${fmtCompactNum(s.views)} · ★ ${fmtCompactNum(s.collects)}` : isPlanningOnly ? tr("待投产", "Pre-launch") : tr("待首发/累积中", "Staged / Accumulating"))}</span>
           </div>
         </div>
       `;
@@ -1370,13 +1471,21 @@ export function renderAutoCastPage(
     .join("");
 
   const inspectorHtml = selectedInfo
-    ? `
-      <div class="ac-ep-inspector" role="region" aria-label="${esc(tr("选中单集对账详情", "Selected Episode Reconciliation Details"))}">
+    ? (() => {
+        const durFormatted = fmtDurationSec(selectedInfo.ep.durationSeconds);
+        const shotFormatted =
+          typeof selectedInfo.ep.shotCount === "number" && selectedInfo.ep.shotCount > 0
+            ? tr(`${selectedInfo.ep.shotCount} 镜`, `${selectedInfo.ep.shotCount} shots`)
+            : "";
+        return `
+      <div class="ac-ep-inspector" role="region" aria-label="${esc(tr("选中作品对账详情", "Selected Item Reconciliation Details"))}">
         <div>
-          <strong>${esc(selectedInfo.series.displayName)} · ${esc(tr(`第 ${String(selectedInfo.ep.number).padStart(2, "0")} 集：`, `Ep ${String(selectedInfo.ep.number).padStart(2, "0")}: `))}${esc(selectedInfo.ep.title)}</strong>
+          <strong>${esc(selectedInfo.series.displayName)} · ${esc(tr(`#${String(selectedInfo.ep.number).padStart(2, "0")}：`, `#${String(selectedInfo.ep.number).padStart(2, "0")}: `))}${esc(selectedInfo.ep.title)}</strong>
           <div class="ac-kpi-sub" style="margin-top:3px">
             ${esc(tr("状态：", "Stage: "))}<strong>${esc(stageLabel(selectedInfo.ep.stage))}</strong>
             ${selectedInfo.series.engineId ? ` · ${esc(tr("引擎：", "Engine: "))}<code>${esc(selectedInfo.series.engineId)}</code>` : ""}
+            ${durFormatted ? ` · ${esc(tr("时长：", "Duration: "))}<strong>${esc(durFormatted)}</strong>` : ""}
+            ${shotFormatted ? ` · ${esc(tr("镜头：", "Shots: "))}<strong>${esc(shotFormatted)}</strong>` : ""}
             ${selectedInfo.ep.localVideoSha12 ? ` · ${esc(tr("金库母版 SHA：", "Vault Master SHA: "))}<code>${esc(selectedInfo.ep.localVideoSha12)}</code>` : ""}
             ${selectedInfo.ep.liveVideoSha12 ? ` · ${esc(tr("线上台账 SHA：", "Live Ledger SHA: "))}<code>${esc(selectedInfo.ep.liveVideoSha12)}</code>` : ""}
             ${selectedInfo.ep.noteId ? ` · Note ID: <code>${esc(selectedInfo.ep.noteId)}</code>` : ""}
@@ -1385,44 +1494,45 @@ export function renderAutoCastPage(
         </div>
         <button type="button" id="ac-clear-ep-btn" class="btn btn-sm">${esc(tr("关闭详情", "Close"))}</button>
       </div>
-    `
+    `;
+      })()
     : "";
 
   const matrixSectionHtml = `
-    <section class="section-card" style="margin-bottom:16px" aria-label="${esc(tr("全系列全景对账矩阵", "Full-Series Reconciliation Matrix"))}">
+    <section class="section-card" style="margin-bottom:16px" aria-label="${esc(tr("全专题全景对账矩阵", "Full-Series Reconciliation Matrix"))}">
       <div class="section-head">
         <div>
-          <h2>${esc(tr(`系列全景对账矩阵（已交付 ${deliveredSeriesList.length} 季 / ${scopedMetrics.sealedEpisodes} 集${planningScopedSeriesCount > 0 ? ` · 在研 ${planningScopedSeriesCount} 季` : ""}）`, `Series Reconciliation Matrix (Delivered ${deliveredSeriesList.length} Series / ${scopedMetrics.sealedEpisodes} Eps${planningScopedSeriesCount > 0 ? ` · Planning ${planningScopedSeriesCount} Series` : ""})`))}</h2>
-          <p class="region-subtitle" style="margin:2px 0 0">${esc(tr("点击任意单集色块可展开核查金库母版与线上三方 SHA-256 指纹及 Note ID", "Click any episode cell to inspect vault master vs. live SHA-256 digests and Note ID"))}</p>
+          <h2>${esc(tr(`专题全景对账矩阵（已交付 ${deliveredSeriesList.length} 专题 / ${scopedMetrics.sealedEpisodes} 篇${planningScopedSeriesCount > 0 ? ` · 在研 ${planningScopedSeriesCount} 专题` : ""}）`, `Series Reconciliation Matrix (Delivered ${deliveredSeriesList.length} Series / ${scopedMetrics.sealedEpisodes} Items${planningScopedSeriesCount > 0 ? ` · Planning ${planningScopedSeriesCount} Series` : ""})`))}</h2>
+          <p class="region-subtitle" style="margin:2px 0 0">${esc(tr("点击任意编号色块可展开核查生产引擎、成片时长/镜头数、金库母版与线上 SHA-256 指纹及 Note ID", "Click any cell to inspect engine, duration/shots, vault master vs. live SHA-256 digests, and Note ID"))}</p>
         </div>
       </div>
 
       <div class="ac-matrix-toolbar">
-        <div class="ac-filter-pills" role="tablist" aria-label="${esc(tr("系列筛选", "Series Filters"))}">
-          <button type="button" class="btn btn-sm ${effectiveSeriesFilter === "delivered" ? "btn-toggle-active" : ""}" data-ac-filter="delivered">${esc(tr(`已交付正式系列 (${deliveredSeriesList.length})`, `Delivered Series (${deliveredSeriesList.length})`))}</button>
+        <div class="ac-filter-pills" role="tablist" aria-label="${esc(tr("专题筛选", "Series Filters"))}">
+          <button type="button" class="btn btn-sm ${effectiveSeriesFilter === "delivered" ? "btn-toggle-active" : ""}" data-ac-filter="delivered">${esc(tr(`已交付专题 (${deliveredSeriesList.length})`, `Delivered Series (${deliveredSeriesList.length})`))}</button>
           ${
             planningScopedSeriesCount > 0
               ? `<button type="button" class="btn btn-sm ${effectiveSeriesFilter === "all" ? "btn-toggle-active" : ""}" data-ac-filter="all">${esc(tr(`全部含在研 (${scopedAllSeries.length})`, `All incl. Planning (${scopedAllSeries.length})`))}</button>`
               : ""
           }
           <button type="button" class="btn btn-sm ${effectiveSeriesFilter === "backlog" ? "btn-toggle-active" : ""}" data-ac-filter="backlog">${esc(tr(`有待发/待同步 (${backlogSeriesCount})`, `Has Backlog (${backlogSeriesCount})`))}</button>
-          <button type="button" class="btn btn-sm ${effectiveSeriesFilter === "popular" ? "btn-toggle-active" : ""}" data-ac-filter="popular">${esc(tr(`高收藏热门季 (${topPopularIds.size})`, `Top Saved (${topPopularIds.size})`))}</button>
+          <button type="button" class="btn btn-sm ${effectiveSeriesFilter === "popular" ? "btn-toggle-active" : ""}" data-ac-filter="popular">${esc(tr(`高收藏热门专题 (${topPopularIds.size})`, `Top Saved (${topPopularIds.size})`))}</button>
         </div>
-        <input type="search" id="ac-series-search" class="ac-search-input" placeholder="${esc(tr("搜索系列、主题或单集标题…", "Search series, topic, or episode…"))}" value="${esc(state.search)}" aria-label="${esc(tr("搜索系列或单集", "Search series or episodes"))}" />
+        <input type="search" id="ac-series-search" class="ac-search-input" placeholder="${esc(tr("搜索专题、主题或作品标题…", "Search series, topic, or item…"))}" value="${esc(state.search)}" aria-label="${esc(tr("搜索专题或单篇作品", "Search series or items"))}" />
       </div>
 
       <div class="ac-legend-row">
         <span><i class="ac-legend-dot ac-stage-live_verified"></i>${esc(tr(`线上已核验对齐 (${scopedMetrics.liveAlignedEpisodes})`, `Live Verified (${scopedMetrics.liveAlignedEpisodes})`))}</span>
         <span><i class="ac-legend-dot ac-stage-staged_pending_publish"></i>${esc(tr(`金库就绪待首发 (${scopedMetrics.stagedPendingPublishEpisodes})`, `Vault Staged (${scopedMetrics.stagedPendingPublishEpisodes})`))}</span>
         <span><i class="ac-legend-dot ac-stage-local_sealed_only"></i>${esc(tr(`车间封存待同步 (${scopedMetrics.localOnlyEpisodes})`, `Workshop Unsynced (${scopedMetrics.localOnlyEpisodes})`))}</span>
-        ${scopedMetrics.liveOutdatedEpisodes > 0 ? `<span><i class="ac-legend-dot ac-stage-live_outdated"></i>${esc(tr(`勘误修订待更新 (${scopedMetrics.liveOutdatedEpisodes})`, `Revision Queued (${scopedMetrics.liveOutdatedEpisodes})`))}</span>` : ""}
+        ${scopedMetrics.liveOutdatedEpisodes > 0 ? `<span><i class="ac-legend-dot ac-stage-live_outdated"></i>${esc(tr(`修订待更新 (${scopedMetrics.liveOutdatedEpisodes})`, `Revision Queued (${scopedMetrics.liveOutdatedEpisodes})`))}</span>` : ""}
         ${scopedMetrics.planningEps > 0 ? `<span><i class="ac-legend-dot ac-stage-planned"></i>${esc(tr(`在研规划中 (${scopedMetrics.planningEps})`, `In Planning (${scopedMetrics.planningEps})`))}</span>` : ""}
       </div>
 
       ${inspectorHtml}
 
       <div class="ac-series-grid" style="margin-top:12px">
-        ${seriesCardsHtml || `<div class="ac-kpi-sub">${esc(tr("无匹配当前筛选条件的系列", "No series match the active filter"))}</div>`}
+        ${seriesCardsHtml || `<div class="ac-kpi-sub">${esc(tr("无匹配当前筛选条件的专题", "No series match the active filter"))}</div>`}
       </div>
     </section>
   `;
@@ -1442,13 +1552,14 @@ export function renderAutoCastPage(
     });
 
     const hasTrafficInScope = scopedMetrics.totalViews > 0 || scopedMetrics.totalCollects > 0;
+    const snapTimeLabel = metrics?.refreshedAt ? fmtLocalTime(metrics.refreshedAt) : tr("待同步", "awaiting sync");
 
     return `
       <section class="section-card" aria-label="${esc(tr("真实流量反馈与热门选题洞察", "Audience Traffic & Evergreen Topic Compass"))}">
         <div class="section-head">
           <div>
             <h2>${esc(tr("真实流量反馈与热门选题罗盘", "Audience Traffic & Evergreen Topic Compass"))}</h2>
-            <p class="region-subtitle" style="margin:2px 0 0">${esc(tr(`基于创作者后台快照（${metrics?.refreshedAt ? fmtLocalTime(metrics.refreshedAt) : "待同步"}）洞察高收藏长尾选题，反哺多账号续季与跨媒介衍生`, `Derived from creator console snapshot (${metrics?.refreshedAt ? fmtLocalTime(metrics.refreshedAt) : "awaiting sync"}) to guide multi-account sequels and cross-media spin-offs`))}</p>
+            <p class="region-subtitle" style="margin:2px 0 0">${esc(tr(`基于创作者后台快照（${snapTimeLabel}）洞察高收藏长尾选题，反哺多账号续更与跨媒介衍生`, `Derived from creator console snapshot (${snapTimeLabel}) to guide multi-account sequels and cross-media spin-offs`))}</p>
           </div>
           ${
             hasTrafficInScope
@@ -1473,12 +1584,12 @@ export function renderAutoCastPage(
 
         <div class="ac-compass-split">
           <div>
-            <h3 style="font-size:13.5px;margin:0 0 8px">${esc(tr("高转化代表单集 Top 10", "Top 10 High-Conversion Episodes"))}</h3>
+            <h3 style="font-size:13.5px;margin:0 0 8px">${esc(tr("高转化代表作品 Top 10", "Top 10 High-Conversion Items"))}</h3>
             <div class="ac-table-wrap">
               <table class="ac-table">
                 <thead>
                   <tr>
-                    <th>${esc(tr("系列 / 单集", "Series / Episode"))}</th>
+                    <th>${esc(tr("专题 / 作品标题", "Series / Title"))}</th>
                     <th class="num">${esc(tr("播放", "Views"))}</th>
                     <th class="num">${esc(tr("收藏", "Saves"))}</th>
                     <th class="num">${esc(tr("涨粉", "Followers"))}</th>
@@ -1505,7 +1616,7 @@ export function renderAutoCastPage(
                         `,
                           )
                           .join("")
-                      : `<tr><td colspan="5" class="ac-kpi-sub">${esc(tr("当前筛选范围内暂无单集流量明细", "No episode traffic rows in the active filter scope"))}</td></tr>`
+                      : `<tr><td colspan="5" class="ac-kpi-sub">${esc(tr("当前筛选范围内暂无单篇流量明细", "No item traffic rows in the active filter scope"))}</td></tr>`
                   }
                 </tbody>
               </table>
@@ -1513,12 +1624,12 @@ export function renderAutoCastPage(
           </div>
 
           <div>
-            <h3 style="font-size:13.5px;margin:0 0 8px">${esc(tr("高收藏热门系列 Top 10", "Top 10 Most-Saved Series"))}</h3>
+            <h3 style="font-size:13.5px;margin:0 0 8px">${esc(tr("高收藏热门专题 Top 10", "Top 10 Most-Saved Series"))}</h3>
             <div class="ac-table-wrap">
               <table class="ac-table">
                 <thead>
                   <tr>
-                    <th>${esc(tr("热门系列", "Series"))}</th>
+                    <th>${esc(tr("热门专题", "Series"))}</th>
                     <th class="num">${esc(tr("累计播放", "Views"))}</th>
                     <th class="num">${esc(tr("累计收藏", "Saves"))}</th>
                     <th>${esc(tr("长尾反馈洞察", "Evergreen Signal"))}</th>
@@ -1532,7 +1643,7 @@ export function renderAutoCastPage(
                           .map(
                             (c) => `
                           <tr>
-                            <td><strong>${esc(c.displayName)}</strong> <span class="ac-kpi-sub">(${esc(tr(`${c.episodeCount}集`, `${c.episodeCount} eps`))})</span></td>
+                            <td><strong>${esc(c.displayName)}</strong> <span class="ac-kpi-sub">(${esc(tr(`${c.episodeCount}篇`, `${c.episodeCount} items`))})</span></td>
                             <td class="num">${fmtCompactNum(c.views)}</td>
                             <td class="num">${fmtCompactNum(c.collects)}</td>
                             <td><span class="ac-kpi-sub">${esc(localizeDynamicText(c.recommendation))}</span></td>
@@ -1540,7 +1651,7 @@ export function renderAutoCastPage(
                         `,
                           )
                           .join("")
-                      : `<tr><td colspan="4" class="ac-kpi-sub">${esc(tr("当前筛选范围内暂无系列流量榜单", "No series traffic rankings in the active filter scope"))}</td></tr>`
+                      : `<tr><td colspan="4" class="ac-kpi-sub">${esc(tr("当前筛选范围内暂无专题流量榜单", "No series traffic rankings in the active filter scope"))}</td></tr>`
                   }
                 </tbody>
               </table>
@@ -1558,7 +1669,7 @@ export function renderAutoCastPage(
     scopeBannerHtml,
     funnelHtml,
     topicMatrixSectionHtml,
-    `<section class="ac-lanes-grid" aria-label="${esc(tr("双机实时运行态势", "Dual-Host Live Operational Lanes"))}">${prodLaneHtml}${pubLaneHtml}</section>`,
+    `<section class="ac-lanes-grid" aria-label="${esc(tr("车间与工位实时运行态势", "Workshop & Station Live Operational Lanes"))}">${prodLaneHtml}${pubLaneHtml}</section>`,
     pendingQueueTableHtml,
     guardrailsHtml,
     matrixSectionHtml,
