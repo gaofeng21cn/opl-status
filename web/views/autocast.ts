@@ -1352,11 +1352,16 @@ export function renderAutoCastPage(
     .map((s) => {
       const hasBacklog = s.stagedPendingCount > 0 || s.liveOutdatedCount > 0 || s.localOnlyCount > 0;
       const isPlanningOnly = s.sealedCount === 0 && s.liveVerifiedCount === 0;
+      const isAllSealedPendingFirst = s.liveVerifiedCount === 0 && s.sealedCount > 0 && s.sealedCount >= s.plannedCount;
       const statusPillText = isPlanningOnly
         ? tr(`在研 ${s.plannedCount} 篇`, `Planning ${s.plannedCount}`)
         : s.graduated
           ? tr(`${s.liveVerifiedCount}/${s.plannedCount} 已上线`, `${s.liveVerifiedCount}/${s.plannedCount} Live`)
-          : tr(`已上 ${s.liveVerifiedCount}/${s.plannedCount}`, `Live ${s.liveVerifiedCount}/${s.plannedCount}`);
+          : isAllSealedPendingFirst
+            ? tr(`已封存 ${s.sealedCount}/${s.plannedCount} · 待发`, `Sealed ${s.sealedCount}/${s.plannedCount} · Queued`)
+            : s.liveVerifiedCount === 0 && s.sealedCount > 0
+              ? tr(`封存中 ${s.sealedCount}/${s.plannedCount}`, `Sealing ${s.sealedCount}/${s.plannedCount}`)
+              : tr(`已上 ${s.liveVerifiedCount}/${s.plannedCount}`, `Live ${s.liveVerifiedCount}/${s.plannedCount}`);
       const domLabel = pickLocale(s.topicDomainLabel, s.topicDomainLabelEn);
       const acctLabel = pickLocale(s.accountName, s.accountNameEn);
       const cellsHtml = s.episodes
