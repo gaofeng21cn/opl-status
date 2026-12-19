@@ -1007,6 +1007,7 @@ export interface AutoCastMatrixVaultInfo {
   vaultId: string;
   nasDevice?: string | null;
   totalVaultGib: number;
+  totalTib?: number | null;
   freeTib?: number | null;
   studioScratchMib?: number | null;
   archiveBlueprintsMib?: number | null;

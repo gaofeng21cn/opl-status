@@ -1772,4 +1772,215 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
       .first<{ cnt: number }>();
     expect((activeOidcRow?.cnt ?? 0) >= 2).toBe(true);
   });
+
+  it("renders 64-bit NAS vault free/total TiB, unified 2x2 account profiles, cognitive jump nav without raw engine dump, and 24-series pagination + search bypass", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      TENANT_VAULT_KEY: "cognitive-ia-vault-secret-key-32ch!!",
+    });
+    const cookie = await issueSignedTestSessionCookie(env, {
+      sub: "6",
+      email: "ia-owner@example.org",
+      name: "IA Owner",
+      role: "admin",
+    });
+    const tkResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/tenant/tokens`, {
+        method: "POST",
+        headers: { Origin: env.APP_ORIGIN, Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "ia-sync", scopes: ["autocast"] }),
+      }),
+      env,
+    );
+    const { token } = (await tkResp.json()) as { token: string };
+
+    const bulkSeries = Array.from({ length: 28 }, (_, idx) => {
+      const n = String(idx + 1).padStart(2, "0");
+      return {
+        seriesId: `series_${n}`,
+        displayName: `Cognitive Topic ${n}`,
+        accountId: "acct-alpha",
+        engineId: "med-autocast",
+        mediaKind: "video",
+        topicId: `topic_${n}`,
+        topicDomainId: "cardio_cerebrovascular",
+        topicDomainLabel: "心脑血管与血压血脂",
+        topicDomainLabelEn: "Cardiovascular & Cerebrovascular",
+        vaultBytes: 104857600,
+        styleId: "papercut_theatre",
+        plannedCount: 1,
+        sealedCount: 1,
+        episodes: [
+          {
+            episodeId: "01",
+            number: 1,
+            title: `Episode Title ${n}`,
+            episodeDir: `01_ep_${n}`,
+            styleId: "papercut_theatre",
+            tier: "papercut_60s",
+            videoSha256: `sha256_${n}_111122223333`,
+            coverSha256: null,
+            hasPackage: true,
+          },
+        ],
+      };
+    });
+
+    await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/ingest/autocast/production`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          collectorHost: "OPL-WS-FLEET",
+          collectedAt: "2026-12-18T18:00:00Z",
+          matrixMeta: {
+            matrixId: "opl-ops-content-matrix",
+            registeredEngines: ["opl-autocast", "med-autocast", "opl-slideforge", "opl-image-lab", "opl-bookforge", "custom-bundle"],
+            vault: {
+              vaultId: "nas-content-vault",
+              totalVaultGib: 11.58,
+              freeTib: 35.08,
+              totalTib: 54.55,
+              studioScratchMib: 0,
+              archiveBlueprintsMib: 120.0,
+            },
+            accounts: [
+              {
+                accountId: "acct-alpha",
+                displayName: "一号主讲账号",
+                displayNameEn: "Host Alpha",
+                status: "active",
+                primaryPlatform: "xiaohongshu",
+                secondaryPlatforms: ["bilibili"],
+                audienceLabel: "大众健康读者",
+                audienceLabelEn: "Public Health Readers",
+                engines: ["med-autocast"],
+              },
+              {
+                accountId: "acct-beta",
+                displayName: "二号主讲账号",
+                displayNameEn: "Host Beta",
+                status: "planning",
+                primaryPlatform: "xiaohongshu",
+                secondaryPlatforms: [],
+                engines: ["med-autocast"],
+                attributes: [
+                  { key: "persona_voice", label: "形象与音色", labelEn: "Persona & Voice", value: "Beta · 临床音色", valueEn: "Beta · Clinical Voice" },
+                  { key: "content_focus", label: "内容定位", labelEn: "Content Focus", value: "指南速览", valueEn: "Guideline Briefs" },
+                  { key: "target_audience", label: "目标受众", labelEn: "Audience", value: "青年医师", valueEn: "Junior Clinicians" },
+                  { key: "animation_spec", label: "动画制式", labelEn: "Animation Spec", value: "2.5D 立体剪纸剧场", valueEn: "2.5D Papercut Theatre" },
+                ],
+              },
+            ],
+          },
+          summary: {
+            totalSeries: 28,
+            sealedSeriesCount: 28,
+            planningSeriesCount: 0,
+            planningEpisodesCount: 0,
+            totalPlannedEpisodes: 28,
+            totalSealedEpisodes: 28,
+            papercutSeries: 28,
+            papercutEpisodes: 28,
+            t1VividEpisodes: 0,
+            collageEpisodes: 0,
+            catalogCheckOk: true,
+            qualityDebtCount: 0,
+          },
+          series: bulkSeries,
+        }),
+      }),
+      env,
+    );
+
+    const statusResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/status?view=autocast`, { headers: { Cookie: cookie } }),
+      env,
+    );
+    const { autoCast: ac } = (await statusResp.json()) as { autoCast: AutoCastView };
+    expect(ac.matrix?.vault?.freeTib).toBe(35.08);
+    expect(ac.matrix?.vault?.totalTib).toBe(54.55);
+
+    const mockRoot = {
+      innerHTML: "",
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement;
+
+    try {
+      setUiLocale("zh-CN");
+      renderAutoCastPage(
+        mockRoot,
+        { generatedAt: "2026-12-18T18:01:00Z", autoCast: ac },
+        {
+          filter: "delivered",
+          search: "",
+          selectedEpisodeKey: null,
+          showPendingQueues: false,
+          notice: "",
+          selectedAccountId: null,
+          selectedTopicDomainId: null,
+        },
+        { onStateChange: () => {}, onTestAlert: async () => {} },
+      );
+
+      // (a) 64-bit NAS vault free / total TiB
+      expect(mockRoot.innerHTML).toContain("NAS 媒体金库 11.58 GiB（余 35.1 / 54.5 TiB）");
+      // (b) Cognitive quick-jump bar present & zero raw engine dump in overview
+      expect(mockRoot.innerHTML).toContain("快速定位：");
+      expect(mockRoot.innerHTML).not.toContain("注册引擎");
+      expect(mockRoot.innerHTML).not.toContain("opl-bookforge");
+      // (c) Standardized 4-attribute (2x2) profile on both accounts (8 total .ac-attr-item cells)
+      const attrMatches = mockRoot.innerHTML.match(/class="ac-attr-item"/g) ?? [];
+      expect(attrMatches.length).toBe(8);
+      expect(mockRoot.innerHTML).toContain("2.5D 立体剪纸剧场");
+      // (d) Default 24-series pagination cap
+      const seriesCardMatches = mockRoot.innerHTML.match(/class="ac-series-card\b/g) ?? [];
+      expect(seriesCardMatches.length).toBe(24);
+      expect(mockRoot.innerHTML).toContain("展开全部 28 个专题");
+      expect(mockRoot.innerHTML).not.toContain("Cognitive Topic 28");
+
+      // Search bypasses 24-card pagination cap immediately & Episode Inspector still shows engineId
+      renderAutoCastPage(
+        mockRoot,
+        { generatedAt: "2026-12-18T18:01:00Z", autoCast: ac },
+        {
+          filter: "delivered",
+          search: "Topic 28",
+          selectedEpisodeKey: "acct-alpha::series_28::01",
+          showPendingQueues: false,
+          notice: "",
+          selectedAccountId: null,
+          selectedTopicDomainId: null,
+        },
+        { onStateChange: () => {}, onTestAlert: async () => {} },
+      );
+      expect(mockRoot.innerHTML).toContain("Cognitive Topic 28");
+      expect(mockRoot.innerHTML).toContain("med-autocast");
+
+      // English locale parity check
+      setUiLocale("en");
+      renderAutoCastPage(
+        mockRoot,
+        { generatedAt: "2026-12-18T18:01:00Z", autoCast: ac },
+        {
+          filter: "delivered",
+          search: "",
+          selectedEpisodeKey: null,
+          showPendingQueues: false,
+          notice: "",
+          selectedAccountId: null,
+          selectedTopicDomainId: null,
+        },
+        { onStateChange: () => {}, onTestAlert: async () => {} },
+      );
+      expect(mockRoot.innerHTML).toContain("NAS Media Vault 11.58 GiB (35.1 / 54.5 TiB free)");
+      expect(mockRoot.innerHTML).toContain("Show All 28 Series (Showing Top 24)");
+      expect(mockRoot.innerHTML).not.toContain("Registered Engines");
+      expect(mockRoot.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
+    } finally {
+      setUiLocale("zh-CN");
+      resetCachedOplLangForTests();
+    }
+  });
 });

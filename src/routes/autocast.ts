@@ -298,14 +298,16 @@ function buildMatrixAggregation(
     let seriesLikesSum = 0;
     let seriesFansSum = 0;
 
+    const hasDeclaredChannels = Array.isArray(cfg?.channels) && cfg.channels.length > 0;
+    const hasDeclaredEngines = Array.isArray(cfg?.engines) && cfg.engines.length > 0;
     for (const ch of cfg?.channels ?? []) {
       if (ch.engineId) acctEngines.add(ch.engineId);
       if (ch.mediaKind) acctMediaKinds.add(ch.mediaKind);
     }
 
     for (const s of acctSeries) {
-      if (s.engineId) acctEngines.add(s.engineId);
-      if (s.mediaKind) acctMediaKinds.add(s.mediaKind);
+      if (!hasDeclaredEngines && !hasDeclaredChannels && s.engineId) acctEngines.add(s.engineId);
+      if (!hasDeclaredChannels && s.mediaKind) acctMediaKinds.add(s.mediaKind);
       if (s.topicDomainId) acctDomains.add(s.topicDomainId);
       if (s.topicId) acctTopics.add(s.topicId);
 
