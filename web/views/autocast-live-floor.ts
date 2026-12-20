@@ -1,5 +1,8 @@
 import type {
+  AutoCastLiveFloorAlert,
   AutoCastLiveFloorCategory,
+  AutoCastLiveFloorInPlaceWave,
+  AutoCastLiveFloorPremiereDay,
   AutoCastLiveFloorEpisode,
   AutoCastLiveFloorNode,
   AutoCastLiveFloorSlotItem,
@@ -85,13 +88,17 @@ function friendlyMachineName(nodeId: string, zh?: string | null, en?: string | n
   }
   switch (nodeId) {
     case "WS-M5":
-      return tr("本机 M5 Pro", "Local M5 Pro");
+      return tr("Mac mini M5 Pro · 主控渲染工作站", "Mac mini M5 Pro · Master Workstation");
     case "WS-4090":
-      return tr("4090 工作站", "RTX 4090 Workstation");
+      return tr("RTX 4090 · 主力算力工作站", "RTX 4090 · Flagship GPU Workstation");
     case "WS-3090":
-      return tr("3090 迷你机", "RTX 3090 Mini PC");
+      return tr("RTX 3090 · 协同算力工作站", "RTX 3090 · Co-Compute Workstation");
+    case "WS-M1MAX":
+      return tr("MacBook Pro M1 Max · 协同渲染工作站", "MacBook Pro M1 Max · Render Workstation");
+    case "WS-IMAC":
+      return tr("iMac Core i9 · 协同渲染工作站", "iMac Core i9 · Render Workstation");
     case "PUB-03":
-      return tr("mbp-i9 发布专机", "mbp-i9 Publish Mac");
+      return tr("MacBook Pro Core i9 · 独立发布工作站", "MacBook Pro Core i9 · Publish Workstation");
     default:
       return nodeId;
   }
@@ -472,8 +479,8 @@ export function buildAutoCastLiveFloorHtml(
       <section class="section-card ac-lf-section" aria-label="${esc(tr("4 台机器此刻各自正在处理的具体剧集", "4 Machines & Exact Episodes Running on Each Workbench"))}">
         <div class="section-head">
           <div>
-            <h2>${esc(tr("4 台机器此刻各自在具体做什么？", "What Are the 4 Machines Doing Right Now?"))}</h2>
-            <p class="region-subtitle" style="margin:2px 0 0">${esc(tr("本机 M5 Pro、4090 工作站、3090 迷你机联合做配音与动画渲染；mbp-i9 独立在后台挂机发帖换片，绝不抢占本机鼠标和窗口焦点", "Local M5 Pro, RTX 4090 Workstation & RTX 3090 Mini PC share voiceover & rendering; mbp-i9 handles publishing without stealing local focus"))}</p>
+            <h2>${esc(tr(`各台工作站此刻各自在具体做什么？（共 ${lf.nodes.length} 台协同）`, `What Is Each Workstation Doing Right Now? (${lf.nodes.length} Workstations)`))}</h2>
+            <p class="region-subtitle" style="margin:2px 0 0">${esc(tr("Mac mini M5 Pro 主控站与 RTX 4090 / RTX 3090 等算力工作站联合做配音与动画渲染；MacBook Pro Core i9 独立发布工作站后台挂机发帖换片，绝不抢占主控窗口焦点", "Mac mini M5 Pro & RTX 4090 / RTX 3090 GPU Workstations run voiceover & rendering; MacBook Pro Core i9 Publish Workstation handles background publishing with zero local focus steal"))}</p>
           </div>
         </div>
         <div class="ac-lf-nodes-grid">
@@ -725,7 +732,7 @@ export function buildAutoCastLiveFloorHtml(
       <div class="section-head">
         <div>
           <h2>${esc(tr(`刚刚做好出炉的成片（最近 ${filteredFinished.length} 集已存入 NAS 片库）`, `Just Finished & Saved to NAS (Latest ${filteredFinished.length} Episodes)`))}</h2>
-          <p class="region-subtitle" style="margin:2px 0 0">${esc(tr("每做完一集并通过 50 分审片，会立刻出现在这里：旧帖自动交给 mbp-i9 排队换新片，新片自动排入 00:06 首发队列", "Every episode that finishes & passes 50pt QA lands here immediately: live notes go to mbp-i9 for replacement, new episodes enter the 00:06 queue"))}</p>
+          <p class="region-subtitle" style="margin:2px 0 0">${esc(tr("每做完一集并通过 50 分审片，会立刻出现在这里：旧帖自动移交 MacBook Pro Core i9 独立发布工作站排队换新片，新片自动排入 00:06 首发日程表", "Every episode that finishes & passes 50pt QA lands here immediately: live notes go to MacBook Pro Core i9 for replacement, new episodes enter the 00:06 schedule"))}</p>
         </div>
       </div>
       <div class="ac-lf-swimlane-list">
@@ -807,11 +814,219 @@ export function buildAutoCastLiveFloorHtml(
     </section>
   `;
 
+
+  // Proactive Milestone & Anomaly Alert Center
+  const alertsList: AutoCastLiveFloorAlert[] = lf.alerts ?? [];
+  const alertsOn = Boolean(state.liveAlertsEnabled);
+  const alertSectionHtml = `
+    <section class="ac-lf-alert-bar" aria-label="${esc(tr("完工播报与发布异常主动提醒", "Completion Milestones & Publish Health Alerts"))}">
+      <div class="ac-lf-alert-items">
+        ${
+          alertsList.length > 0
+            ? alertsList
+                .map((a) => {
+                  const lvl = a.level || "ok";
+                  const aTitle = enSafe(a.title, a.titleEn, "Status Update");
+                  const aDetail = enSafe(a.detail, a.detailEn, "");
+                  const tagText =
+                    lvl === "critical"
+                      ? tr("紧急异常", "CRITICAL")
+                      : lvl === "warn"
+                        ? tr("需留意", "ATTENTION")
+                        : lvl === "milestone"
+                          ? tr("完工播报", "MILESTONE")
+                          : tr("巡检正常", "HEALTHY");
+                  return `
+                    <div class="ac-lf-alert-item is-${esc(lvl)}">
+                      <span class="ac-lf-alert-badge is-${esc(lvl)}">${esc(tagText)}</span>
+                      <div class="ac-lf-alert-copy">
+                        <strong>${esc(aTitle)}</strong>
+                        ${aDetail ? `<span>${esc(aDetail)}</span>` : ""}
+                      </div>
+                    </div>
+                  `;
+                })
+                .join("")
+            : `<div class="ac-lf-alert-item is-ok"><span class="ac-lf-alert-badge is-ok">${esc(tr("巡检正常", "HEALTHY"))}</span><div class="ac-lf-alert-copy"><strong>${esc(tr("全工作站流水线与独立发布工作站运行平稳", "All workstations and publish queues operating normally"))}</strong></div></div>`
+        }
+      </div>
+      <div class="ac-lf-alert-actions">
+        <button type="button" id="ac-lf-toggle-alerts-btn" class="btn btn-sm ${alertsOn ? "is-active-alert-btn" : ""}" aria-pressed="${alertsOn ? "true" : "false"}">
+          ${esc(alertsOn ? tr("桌面与提示音提醒：已开启", "Desktop & Sound Alerts: ON") : tr("开启完工与异常桌面提醒", "Enable Completion & Issue Alerts"))}
+        </button>
+        <button type="button" id="ac-lf-test-alert-btn" class="btn btn-sm">
+          ${esc(tr("发送测试提醒", "Test Alert"))}
+        </button>
+      </div>
+    </section>
+  `;
+
+  // Dual Schedule Section: Premiere Daily-50 Schedule + In-Place Replacement Waves Schedule
+  const premRows: AutoCastLiveFloorPremiereDay[] = lf.premiereSchedule ?? [];
+  const inplaceWaves: AutoCastLiveFloorInPlaceWave[] = lf.inPlaceSchedule ?? [];
+  const schedAcctFilter = state.liveScheduleAccountFilter || "";
+  const filteredPremRows = schedAcctFilter
+    ? premRows.filter((r) => r.accountId === schedAcctFilter)
+    : premRows;
+  const taPremCount = premRows.filter((r) => r.accountId === "traveling-anthropologist").reduce((acc, r) => acc + r.episodeCount, 0);
+  const dmPremCount = premRows.filter((r) => r.accountId === "dr-mie").reduce((acc, r) => acc + r.episodeCount, 0);
+  const totalPremCount = taPremCount + dmPremCount;
+
+  const premiereScheduleHtml =
+    premRows.length > 0
+      ? `
+      <section class="section-card ac-lf-section" aria-label="${esc(tr("新片首发每日排期表", "Daily Premiere Schedule Table"))}">
+        <div class="section-head ac-lf-sched-head">
+          <div>
+            <h2>${esc(tr(`新片首发每日排期表（共 ${totalPremCount} 集 · 按每账号每天 50 条上限自动连发）`, `New Episode Premiere Daily Schedule (${totalPremCount} Queued · 50/Day Cap per Account)`))}</h2>
+            <p class="region-subtitle" style="margin:2px 0 0">${esc(tr("由 MacBook Pro Core i9 独立发布工作站每天 00:06:30 自动开闸发布；点击任意一天可展开当天全部系列剧单构成", "Dispatched automatically at 00:06:30 CST daily by MacBook Pro Core i9 Publish Workstation; click any row to expand full series breakdown"))}</p>
+          </div>
+          <div class="ac-lf-sched-toolbar" role="tablist" aria-label="${esc(tr("按账号筛选排期", "Filter schedule by account"))}">
+            <button type="button" class="btn btn-sm ${schedAcctFilter === "" ? "is-active-filter" : ""}" data-lf-sched-acct="">
+              ${esc(tr(`全部双账号 (${totalPremCount}集)`, `All Accounts (${totalPremCount})`))}
+            </button>
+            <button type="button" class="btn btn-sm ${schedAcctFilter === "traveling-anthropologist" ? "is-active-filter" : ""}" data-lf-sched-acct="traveling-anthropologist">
+              ${esc(tr(`旅行中的人类学家 (${taPremCount}集)`, `Anthropologist (${taPremCount})`))}
+            </button>
+            <button type="button" class="btn btn-sm ${schedAcctFilter === "dr-mie" ? "is-active-filter" : ""}" data-lf-sched-acct="dr-mie">
+              ${esc(tr(`Dr.咩 (${dmPremCount}集)`, `Dr. Mie (${dmPremCount})`))}
+            </button>
+          </div>
+        </div>
+        <div class="ac-table-wrap">
+          <table class="ac-table">
+            <thead>
+              <tr>
+                <th>${esc(tr("发布日期与时间窗", "Publish Date & Window"))}</th>
+                <th>${esc(tr("发布账号", "Account"))}</th>
+                <th>${esc(tr("当日排发 / 累计排空", "Daily Batch / Cumulative"))}</th>
+                <th>${esc(tr("当日涵盖系列构成（点击展开全部）", "Series Included (Click to Expand)"))}</th>
+                <th>${esc(tr("当日首条与收尾剧名", "First & Last Episode of Day"))}</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${filteredPremRows
+                .map((row) => {
+                  const isExp = state.expandedScheduleDayKey === row.dayKey;
+                  const dLabel = enSafe(row.dateLabel, row.dateLabelEn, row.isoDate);
+                  const aLabel = enSafe(row.accountLabel, row.accountLabelEn, row.accountId);
+                  const sSum = enSafe(row.seriesSummary, row.seriesSummaryEn, "");
+                  const fEp = enSafe(row.firstEpisodeTitle, row.firstEpisodeTitleEn, "");
+                  const lEp = enSafe(row.lastEpisodeTitle, row.lastEpisodeTitleEn, "");
+                  const pct = row.accountTotalQueued > 0 ? Math.min(100, Math.round((row.cumulativeAfter / row.accountTotalQueued) * 100)) : 100;
+                  const pillsRaw = getUiLocale() === "en" ? (row.seriesBreakdownEn ?? row.seriesBreakdown ?? []) : (row.seriesBreakdown ?? []);
+                  const pills = pillsRaw.filter((x) => (getUiLocale() === "en" ? !CJK_RE.test(x) : Boolean(x)));
+                  const expRow = isExp && pills.length > 0
+                    ? `<tr class="ac-lf-sched-expand-row"><td colspan="5"><div class="ac-lf-sched-pills"><strong>${esc(tr("当日完整系列清单：", "Full Series Breakdown:"))}</strong>${pills.map((p) => `<span class="ac-mini-tag">${esc(p)}</span>`).join("")}</div></td></tr>`
+                    : "";
+                  return `
+                    <tr class="ac-lf-sched-row ${row.dayOffset === 0 ? "is-tonight" : ""} ${isExp ? "is-expanded" : ""}" data-lf-sched-day="${esc(row.dayKey)}" tabindex="0" role="button" aria-expanded="${isExp ? "true" : "false"}">
+                      <td style="white-space:nowrap">
+                        <strong>${esc(dLabel)}</strong>
+                      </td>
+                      <td style="white-space:nowrap"><span class="ac-mini-tag">${esc(aLabel)}</span></td>
+                      <td style="min-width:145px">
+                        <div class="tabular" style="font-size:12px;font-weight:700">${esc(tr(`当日 ${row.episodeCount} 集`, `${row.episodeCount} eps`))} <span style="font-weight:400;opacity:0.78">(${row.cumulativeAfter}/${row.accountTotalQueued})</span></div>
+                        <div class="ac-progress-track" style="margin-top:4px">
+                          <div class="ac-progress-seg ac-seg-verified" style="width:${pct}%"></div>
+                        </div>
+                      </td>
+                      <td>
+                        <div>${esc(sSum)}</div>
+                      </td>
+                      <td>
+                        <div class="ac-kpi-sub"><strong>${esc(tr("首条：", "First: "))}</strong>${esc(fEp)}</div>
+                        ${row.episodeCount > 1 ? `<div class="ac-kpi-sub" style="margin-top:2px"><strong>${esc(tr("末条：", "Last: "))}</strong>${esc(lEp)}</div>` : ""}
+                      </td>
+                    </tr>
+                    ${expRow}
+                  `;
+                })
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      `
+      : "";
+
+  const inPlaceScheduleHtml =
+    inplaceWaves.length > 0
+      ? `
+      <section class="section-card ac-lf-section" aria-label="${esc(tr("已发旧帖原位换新排期表", "In-Place Note Replacement Schedule Table"))}">
+        <div class="section-head">
+          <div>
+            <h2>${esc(tr("已发旧帖原位换新排期表（不删旧帖 · 保留原有全部点赞收藏与评论）", "In-Place Note Replacement Schedule (Preserves Existing Likes, Saves & Comments)"))}</h2>
+            <p class="region-subtitle" style="margin:2px 0 0">${esc(tr("按「现成图文池 → 英文发音修订 → 早期 7 季国语重配音 → 已上线视频立体剪纸升级 → 剩余图文收官」五波次自动推进；绿色代表已换完，琥珀色代表新片已在 NAS 备好待换", "Advances automatically across 5 waves; green shows swapped live notes, amber shows upgraded masters already ready on NAS awaiting swap"))}</p>
+          </div>
+        </div>
+        <div class="ac-table-wrap">
+          <table class="ac-table">
+            <thead>
+              <tr>
+                <th>${esc(tr("换新波次与涵盖系列", "Replacement Wave & Series Scope"))}</th>
+                <th>${esc(tr("所属账号 / 形态", "Account / Media"))}</th>
+                <th>${esc(tr("已换好 + NAS 现成待换 / 总数", "Swapped + Ready on NAS / Total"))}</th>
+                <th>${esc(tr("当前进展", "Status"))}</th>
+                <th>${esc(tr("执行工作站与预计完成时间", "Workstation & Est. Finish"))}</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${inplaceWaves
+                .map((w) => {
+                  const wTitle = enSafe(w.waveTitle, w.waveTitleEn, w.waveId);
+                  const wSum = enSafe(w.seriesSummary, w.seriesSummaryEn, "");
+                  const aLab = enSafe(w.accountLabel, w.accountLabelEn, "");
+                  const mLab = enSafe(w.mediaLabel, w.mediaLabelEn, "");
+                  const stLab = enSafe(w.statusLabel, w.statusLabelEn, w.status);
+                  const macLab = enSafe(w.machineLabel, w.machineLabelEn, "");
+                  const etaLab = enSafe(w.etaLabel, w.etaLabelEn, "");
+                  const donePct = w.total > 0 ? Math.min(100, (w.completed / w.total) * 100) : 0;
+                  const readyPct = w.total > 0 ? Math.min(100 - donePct, (w.readyOnVault / w.total) * 100) : 0;
+                  const badgeCls = w.status === "swapping_now" || w.status === "producing_and_swapping" ? "badge-ok" : "badge-neutral";
+                  return `
+                    <tr>
+                      <td>
+                        <strong>${esc(wTitle)}</strong>
+                        <div class="ac-kpi-sub" style="margin-top:2px">${esc(wSum)}</div>
+                      </td>
+                      <td style="white-space:nowrap">
+                        <span class="ac-mini-tag">${esc(aLab)}</span>
+                        <span class="ac-mini-tag is-workshop" style="margin-left:4px">${esc(mLab)}</span>
+                      </td>
+                      <td style="min-width:175px">
+                        <div class="tabular" style="font-size:12px;font-weight:600">
+                          ${esc(tr(`已换 ${w.completed} + 现成 ${w.readyOnVault} / 共 ${w.total}`, `${w.completed} done + ${w.readyOnVault} ready / ${w.total}`))}
+                        </div>
+                        <div class="ac-progress-track" style="margin-top:4px;display:flex">
+                          <div class="ac-progress-seg ac-seg-verified" style="width:${donePct.toFixed(1)}%"></div>
+                          <div class="ac-progress-seg ac-seg-ready" style="width:${readyPct.toFixed(1)}%"></div>
+                        </div>
+                      </td>
+                      <td style="white-space:nowrap"><span class="badge ${badgeCls}">${esc(stLab)}</span></td>
+                      <td>
+                        <div style="font-size:12.5px;font-weight:600">${esc(etaLab)}</div>
+                        <div class="ac-kpi-sub">${esc(macLab)}</div>
+                      </td>
+                    </tr>
+                  `;
+                })
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      `
+      : "";
+
   return [
     guardianStripHtml,
+    alertSectionHtml,
     workloadsHtml,
     conveyorSectionHtml,
     nodesSectionHtml,
+    premiereScheduleHtml,
+    inPlaceScheduleHtml,
     filterStripHtml,
     runningSectionHtml,
     finishedSectionHtml,
@@ -888,5 +1103,50 @@ export function bindAutoCastLiveFloorEvents(
   root.querySelector<HTMLButtonElement>("#ac-lf-close-ep-btn")?.addEventListener("click", () => {
     state.selectedLiveEpisodeKey = null;
     callbacks.onStateChange();
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-lf-sched-acct]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const acct = btn.dataset.lfSchedAcct || "";
+      state.liveScheduleAccountFilter = acct || null;
+      callbacks.onStateChange();
+    });
+  });
+
+  root.querySelectorAll<HTMLElement>("[data-lf-sched-day]").forEach((row) => {
+    const toggleDay = () => {
+      const key = row.dataset.lfSchedDay || null;
+      state.expandedScheduleDayKey = state.expandedScheduleDayKey === key ? null : key;
+      callbacks.onStateChange();
+    };
+    row.addEventListener("click", toggleDay);
+    row.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        toggleDay();
+      }
+    });
+  });
+
+  root.querySelector<HTMLButtonElement>("#ac-lf-toggle-alerts-btn")?.addEventListener("click", () => {
+    const next = !state.liveAlertsEnabled;
+    state.liveAlertsEnabled = next;
+    try {
+      localStorage.setItem("opl-autocast-live-alerts", next ? "1" : "0");
+    } catch {
+      // Ignore storage quota errors
+    }
+    if (next && typeof window !== "undefined" && "Notification" in window && Notification.permission === "default") {
+      void Notification.requestPermission();
+    }
+    callbacks.onStateChange();
+  });
+
+  root.querySelector<HTMLButtonElement>("#ac-lf-test-alert-btn")?.addEventListener("click", (ev) => {
+    const btn = ev.currentTarget as HTMLButtonElement;
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("opl-autocast-test-chime"));
+    }
+    void callbacks.onTestAlert(btn);
   });
 }

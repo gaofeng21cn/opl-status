@@ -173,6 +173,9 @@ const autoCastState: AutoCastPageState = {
   liveStageFilter: null,
   liveNodeFilter: null,
   selectedLiveEpisodeKey: null,
+  liveScheduleAccountFilter: null,
+  expandedScheduleDayKey: null,
+  liveAlertsEnabled: (() => { try { return typeof localStorage !== "undefined" && localStorage.getItem("opl-autocast-live-alerts") === "1"; } catch { return false; } })(),
 };
 
 const pageShell = document.querySelector<HTMLElement>(".page-shell");
@@ -1513,6 +1516,77 @@ function tickAutoCastLiveClocks(): void {
   });
 }
 
+
+const seenAutoCastAlertIds = new Set<string>();
+let seenAlertsSeeded = false;
+
+function playAutoCastAlertChime(isWarn: boolean): void {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const freqs = isWarn ? [440, 349.23] : [587.33, 880];
+    freqs.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now + idx * 0.13);
+      gain.gain.setValueAtTime(0.0001, now + idx * 0.13);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + idx * 0.13 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.13 + 0.22);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.13);
+      osc.stop(now + idx * 0.13 + 0.24);
+    });
+  } catch {
+    // Ignore autoplay restrictions
+  }
+}
+
+function notifyAutoCastLiveAlerts(incoming: AutoCastLiveFloorPayload): void {
+  const list = incoming.alerts ?? [];
+  if (!seenAlertsSeeded) {
+    list.forEach((a) => seenAutoCastAlertIds.add(a.id));
+    seenAlertsSeeded = true;
+    return;
+  }
+  for (const a of list) {
+    if (seenAutoCastAlertIds.has(a.id)) continue;
+    seenAutoCastAlertIds.add(a.id);
+    if (!autoCastState.liveAlertsEnabled) continue;
+    if (a.level === "critical" || a.level === "warn" || a.level === "milestone") {
+      playAutoCastAlertChime(a.level !== "milestone");
+      try {
+        if ("Notification" in window && Notification.permission === "granted") {
+          const title = tr(a.title, a.titleEn || a.title);
+          const body = tr(a.detail, a.detailEn || a.detail);
+          new Notification(title, { body });
+        }
+      } catch {
+        // Ignore Notification errors
+      }
+    }
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("opl-autocast-test-chime", () => {
+    playAutoCastAlertChime(false);
+    try {
+      if ("Notification" in window && Notification.permission === "granted") {
+        new Notification(
+          tr("实时制作与发布提醒已就绪", "Live Production & Publish Alerts Ready"),
+          { body: tr("当批次 100% 完工或发布工作站出现异常弹窗时将第一时间通知你。", "You will be notified immediately when a batch finishes or a publish workstation needs attention.") },
+        );
+      }
+    } catch {
+      // Ignore Notification errors
+    }
+  });
+}
+
 function applyIncomingLiveFloor(
   incoming: AutoCastLiveFloorPayload | AutoCastStoredLiveFloorSnapshot,
   transport: "local_sse" | "cloud_pulse",
@@ -1532,6 +1606,7 @@ function applyIncomingLiveFloor(
   };
   currentData.autoCast.liveFloorSyncSeconds = typeof syncSec === "number" ? syncSec : 0;
   autoCastState.liveTransport = transport;
+  notifyAutoCastLiveAlerts(incoming);
   if (!changed || currentView !== "autocast" || document.hidden) return;
   const activeTag = document.activeElement?.tagName ?? "";
   if (activeTag === "INPUT" || activeTag === "TEXTAREA") return;

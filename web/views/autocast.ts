@@ -35,6 +35,9 @@ export interface AutoCastPageState {
   liveStageFilter?: string | null;
   liveNodeFilter?: string | null;
   selectedLiveEpisodeKey?: string | null;
+  liveScheduleAccountFilter?: string | null;
+  expandedScheduleDayKey?: string | null;
+  liveAlertsEnabled?: boolean;
 }
 
 export interface AutoCastRenderCallbacks {

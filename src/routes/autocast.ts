@@ -1702,6 +1702,9 @@ export async function persistAutoCastLiveFloorSnapshot(
     nodes: Array.isArray(body.nodes) ? body.nodes.slice(0, 12) : [],
     workerPools: Array.isArray(body.workerPools) ? body.workerPools.slice(0, 24) : [],
     activeEpisodes: Array.isArray(body.activeEpisodes) ? body.activeEpisodes.slice(0, 48) : [],
+    premiereSchedule: Array.isArray(body.premiereSchedule) ? body.premiereSchedule.slice(0, 32) : undefined,
+    inPlaceSchedule: Array.isArray(body.inPlaceSchedule) ? body.inPlaceSchedule.slice(0, 16) : undefined,
+    alerts: Array.isArray(body.alerts) ? body.alerts.slice(0, 12) : undefined,
     receivedAt: nowIso,
   };
 

@@ -1792,3 +1792,111 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* V3 Proactive Alerts & Dual Schedule Tables */
+.ac-lf-alert-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.2));
+  background: var(--surface-card, rgba(255, 255, 255, 0.6));
+}
+.ac-lf-alert-items {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 420px;
+}
+.ac-lf-alert-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.ac-lf-alert-copy {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ac-lf-alert-copy span {
+  color: var(--text-muted, #64748b);
+}
+.ac-lf-alert-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.ac-lf-alert-badge.is-ok {
+  background: rgba(16, 185, 129, 0.14);
+  color: #059669;
+}
+.ac-lf-alert-badge.is-milestone {
+  background: rgba(59, 130, 246, 0.15);
+  color: #2563eb;
+}
+.ac-lf-alert-badge.is-warn {
+  background: rgba(245, 158, 11, 0.18);
+  color: #d97706;
+}
+.ac-lf-alert-badge.is-critical {
+  background: rgba(239, 68, 68, 0.18);
+  color: #dc2626;
+}
+.ac-lf-alert-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.is-active-alert-btn,
+.ac-lf-sched-toolbar .is-active-filter {
+  border-color: #10b981 !important;
+  background: rgba(16, 185, 129, 0.12) !important;
+  font-weight: 600;
+}
+.ac-lf-sched-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+.ac-lf-sched-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ac-lf-sched-row {
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+.ac-lf-sched-row:hover,
+.ac-lf-sched-row.is-expanded {
+  background: rgba(16, 185, 129, 0.05);
+}
+.ac-lf-sched-row.is-tonight td:first-child strong {
+  color: #059669;
+}
+.ac-lf-sched-expand-row td {
+  background: rgba(148, 163, 184, 0.07);
+  padding: 10px 14px !important;
+}
+.ac-lf-sched-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+.ac-seg-ready {
+  background: #f59e0b;
+}

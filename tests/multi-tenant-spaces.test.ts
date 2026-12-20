@@ -2140,6 +2140,64 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
           detailEn: "Rendering 24fps papercut theatre",
         },
       ],
+      premiereSchedule: [
+        {
+          dayKey: "2026-12-21:traveling-anthropologist",
+          isoDate: "2026-12-21",
+          dayOffset: 0,
+          dateLabel: "12月21日 · 今晚 00:06 首发",
+          dateLabelEn: "Dec 21 · Next 00:06 Premiere",
+          accountId: "traveling-anthropologist",
+          accountLabel: "旅行中的人类学家",
+          accountLabelEn: "Traveling Anthropologist",
+          episodeCount: 50,
+          cumulativeAfter: 50,
+          accountTotalQueued: 153,
+          seriesSummary: "《舌尖上的活化石 V》 × 6集",
+          seriesSummaryEn: "Linguistic Anthropology S05 x6",
+          firstEpisodeTitle: "《舌尖上的活化石 V》第01集 · 为什么北方民族不敢直呼熊的真名",
+          firstEpisodeTitleEn: "Linguistic Anthropology S05 · Ep 01 Taboo of Bear Name",
+          lastEpisodeTitle: "《走错片场的漂流瓶》第05集",
+          lastEpisodeTitleEn: "Out of Place Drifters S01 · Ep 05",
+          seriesBreakdown: ["《舌尖上的活化石 V》 × 6集"],
+          seriesBreakdownEn: ["Linguistic Anthropology S05 x6"],
+        },
+      ],
+      inPlaceSchedule: [
+        {
+          waveId: "inplace_w1_carousel_ready",
+          order: 1,
+          accountLabel: "旅行中的人类学家",
+          accountLabelEn: "Traveling Anthropologist",
+          mediaLabel: "图文笔记换新",
+          mediaLabelEn: "Carousel Swap",
+          waveTitle: "第 1 波 · 历史图文 6 页立体剪纸现成池",
+          waveTitleEn: "Wave 1 · 6-Slide Papercut Carousel Ready Pool",
+          seriesSummary: "城市史与饮食人类学",
+          seriesSummaryEn: "Urban history & food anthropology",
+          total: 298,
+          completed: 208,
+          readyOnVault: 90,
+          remaining: 90,
+          status: "swapping_now",
+          statusLabel: "正在后台持续换新",
+          statusLabelEn: "Swapping in Background",
+          machineLabel: "MacBook Pro Core i9 · 独立发布工作站",
+          machineLabelEn: "MacBook Pro Core i9 · Publish Workstation",
+          etaLabel: "12月21日白天换完",
+          etaLabelEn: "Est. Dec 21 daytime",
+        },
+      ],
+      alerts: [
+        {
+          id: "milestone_myth_84_done",
+          level: "milestone",
+          title: "完工播报：《神话背后的真实历史》全 14 季 84 集新动画已 100% 完工入库",
+          titleEn: "Milestone Reached: All 14 Mythology Seasons (84/84 Eps) Finished & Queued",
+          detail: "已排入自动首发日程表",
+          detailEn: "Scheduled in daily-50 premiere calendar",
+        },
+      ],
     });
 
     // 1. Push fresh snapshot T2
@@ -2223,6 +2281,9 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
       expect(mockRoot.innerHTML).toContain("一集动画的 7 个环节：此刻各环节有几集在做？");
       expect(mockRoot.innerHTML).toContain("医学人类学第一季");
       expect(mockRoot.innerHTML).toContain("49.8/50");
+      expect(mockRoot.innerHTML).toContain("新片首发每日排期表");
+      expect(mockRoot.innerHTML).toContain("已发旧帖原位换新排期表");
+      expect(mockRoot.innerHTML).toContain("MacBook Pro Core i9 · 独立发布工作站");
 
       setUiLocale("en");
       renderAutoCastPage(
@@ -2242,6 +2303,8 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
       );
       expect(mockRoot.innerHTML).toContain("Live Cloud Sync · 5s Auto-Refresh");
       expect(mockRoot.innerHTML).toContain("7 Production Steps: Where Are Active Episodes Right Now?");
+      expect(mockRoot.innerHTML).toContain("New Episode Premiere Daily Schedule");
+      expect(mockRoot.innerHTML).toContain("In-Place Note Replacement Schedule");
       expect(mockRoot.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
     } finally {
       setUiLocale("zh-CN");

@@ -1607,6 +1607,62 @@ export interface AutoCastLiveFloorEpisode {
   detailEn?: string;
 }
 
+export interface AutoCastLiveFloorPremiereDay {
+  dayKey: string;
+  isoDate: string;
+  dayOffset: number;
+  dateLabel: string;
+  dateLabelEn?: string;
+  accountId: string;
+  accountLabel: string;
+  accountLabelEn?: string;
+  episodeCount: number;
+  cumulativeAfter: number;
+  accountTotalQueued: number;
+  seriesSummary: string;
+  seriesSummaryEn?: string;
+  firstEpisodeTitle: string;
+  firstEpisodeTitleEn?: string;
+  lastEpisodeTitle: string;
+  lastEpisodeTitleEn?: string;
+  seriesBreakdown?: string[];
+  seriesBreakdownEn?: string[];
+}
+
+export interface AutoCastLiveFloorInPlaceWave {
+  waveId: string;
+  order: number;
+  accountLabel: string;
+  accountLabelEn?: string;
+  mediaLabel: string;
+  mediaLabelEn?: string;
+  waveTitle: string;
+  waveTitleEn?: string;
+  seriesSummary: string;
+  seriesSummaryEn?: string;
+  total: number;
+  completed: number;
+  readyOnVault: number;
+  remaining: number;
+  status: string;
+  statusLabel: string;
+  statusLabelEn?: string;
+  machineLabel: string;
+  machineLabelEn?: string;
+  etaLabel: string;
+  etaLabelEn?: string;
+}
+
+export interface AutoCastLiveFloorAlert {
+  id: string;
+  level: "critical" | "warn" | "milestone" | "ok" | (string & {});
+  title: string;
+  titleEn?: string;
+  detail: string;
+  detailEn?: string;
+  timestamp?: string;
+}
+
 export interface AutoCastLiveFloorPayload {
   schema?: string;
   collectorHost: string;
@@ -1619,6 +1675,9 @@ export interface AutoCastLiveFloorPayload {
   nodes: AutoCastLiveFloorNode[];
   workerPools: AutoCastLiveFloorWorkerPool[];
   activeEpisodes: AutoCastLiveFloorEpisode[];
+  premiereSchedule?: AutoCastLiveFloorPremiereDay[];
+  inPlaceSchedule?: AutoCastLiveFloorInPlaceWave[];
+  alerts?: AutoCastLiveFloorAlert[];
 }
 
 export interface AutoCastStoredLiveFloorSnapshot extends AutoCastLiveFloorPayload {
