@@ -1448,8 +1448,70 @@ window.addEventListener("popstate", () => {
 
 let autoCastLiveEs: EventSource | null = null;
 let autoCastCloudPulseTimer: ReturnType<typeof setInterval> | null = null;
+let autoCastClockTickTimer: ReturnType<typeof setInterval> | null = null;
 let localSseRetryAfterMs = 0;
 let cloudPulseInFlight = false;
+
+function fmtTickStopwatch(sec: number): string {
+  const total = Math.max(0, Math.floor(sec));
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const rem = total % 60;
+  const mm = String(mins).padStart(2, "0");
+  const ss = String(rem).padStart(2, "0");
+  return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+function fmtTickAgo(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  if (s < 5) return tr("刚刚", "just now");
+  if (s < 60) return tr(`${s} 秒前`, `${s}s ago`);
+  if (s < 3600) {
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return r > 0 ? tr(`${m} 分 ${r} 秒前`, `${m}m ${r}s ago`) : tr(`${m} 分钟前`, `${m}m ago`);
+  }
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return m > 0 ? tr(`${h} 小时 ${m} 分前`, `${h}h ${m}m ago`) : tr(`${h} 小时前`, `${h}h ago`);
+}
+
+function fmtTickCountdown(targetIso: string, nowMs: number): string {
+  const targetMs = Date.parse(targetIso);
+  if (!Number.isFinite(targetMs)) return "--:--:--";
+  const diffSec = Math.max(0, Math.floor((targetMs - nowMs) / 1000));
+  if (diffSec === 0) return tr("正在开闸连发中", "Publishing window open");
+  const h = Math.floor(diffSec / 3600);
+  const m = Math.floor((diffSec % 3600) / 60);
+  const s = diffSec % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
+function tickAutoCastLiveClocks(): void {
+  if (currentView !== "autocast" || document.hidden || autoCastState.viewMode !== "factory") return;
+  const nowMs = Date.now();
+  appRoot.querySelectorAll<HTMLElement>("[data-live-elapsed-since]").forEach((el) => {
+    const iso = el.dataset.liveElapsedSince;
+    if (!iso) return;
+    const t = Date.parse(iso);
+    if (Number.isFinite(t)) {
+      el.textContent = fmtTickStopwatch((nowMs - t) / 1000);
+    }
+  });
+  appRoot.querySelectorAll<HTMLElement>("[data-live-ago-since]").forEach((el) => {
+    const iso = el.dataset.liveAgoSince;
+    if (!iso) return;
+    const t = Date.parse(iso);
+    if (Number.isFinite(t)) {
+      el.textContent = fmtTickAgo((nowMs - t) / 1000);
+    }
+  });
+  appRoot.querySelectorAll<HTMLElement>("[data-live-countdown-to]").forEach((el) => {
+    const iso = el.dataset.liveCountdownTo;
+    if (!iso) return;
+    el.textContent = fmtTickCountdown(iso, nowMs);
+  });
+}
 
 function applyIncomingLiveFloor(
   incoming: AutoCastLiveFloorPayload | AutoCastStoredLiveFloorSnapshot,
@@ -1496,7 +1558,7 @@ async function pollAutoCastCloudLiveFloor(): Promise<void> {
       applyIncomingLiveFloor(doc.liveFloor, "cloud_pulse", doc.liveFloorSyncSeconds ?? null);
     }
   } catch {
-    // Ignore transient network errors; next 15s pulse will retry
+    // Ignore transient network errors; next 5s pulse will retry
   } finally {
     cloudPulseInFlight = false;
   }
@@ -1526,14 +1588,14 @@ function tryConnectLocalFactorySse(): void {
     es.onerror = () => {
       es.close();
       if (autoCastLiveEs === es) autoCastLiveEs = null;
-      localSseRetryAfterMs = Date.now() + 60_000;
+      localSseRetryAfterMs = Date.now() + 25_000;
       if (currentData?.autoCast?.liveFloor && autoCastState.liveTransport === "local_sse") {
         autoCastState.liveTransport = "cloud_pulse";
       }
       void pollAutoCastCloudLiveFloor();
     };
   } catch {
-    localSseRetryAfterMs = Date.now() + 60_000;
+    localSseRetryAfterMs = Date.now() + 25_000;
   }
 }
 
@@ -1555,7 +1617,10 @@ function ensureAutoCastLiveStream(): void {
       if (!autoCastLiveEs) {
         void pollAutoCastCloudLiveFloor();
       }
-    }, 15_000);
+    }, 5_000);
+  }
+  if (!autoCastClockTickTimer) {
+    autoCastClockTickTimer = setInterval(tickAutoCastLiveClocks, 1_000);
   }
 }
 
@@ -1567,6 +1632,10 @@ function stopAutoCastLiveStream(): void {
   if (autoCastCloudPulseTimer) {
     clearInterval(autoCastCloudPulseTimer);
     autoCastCloudPulseTimer = null;
+  }
+  if (autoCastClockTickTimer) {
+    clearInterval(autoCastClockTickTimer);
+    autoCastClockTickTimer = null;
   }
 }
 

@@ -1446,6 +1446,20 @@ export interface AutoCastLiveFloorGuardian {
   lastHealSummaryEn?: string | null;
 }
 
+export interface AutoCastLiveFloorSlotItem {
+  slotLabel: string;
+  slotLabelEn?: string;
+  busy: boolean;
+  accountLabel?: string | null;
+  accountLabelEn?: string | null;
+  episodeTitle: string;
+  episodeTitleEn?: string;
+  actionLabel: string;
+  actionLabelEn?: string;
+  startedAt?: string | null;
+  elapsedSec?: number | null;
+}
+
 export interface AutoCastLiveFloorWorkloads {
   remake: {
     total: number;
@@ -1457,6 +1471,8 @@ export interface AutoCastLiveFloorWorkloads {
     etaLabelEn?: string;
     reason: string;
     reasonEn?: string;
+    subItems?: string[];
+    subItemsEn?: string[];
   };
   newProd: {
     total: number;
@@ -1467,6 +1483,8 @@ export interface AutoCastLiveFloorWorkloads {
     etaLabelEn?: string;
     note: string;
     noteEn?: string;
+    subItems?: string[];
+    subItemsEn?: string[];
   };
   inPlaceUpdate: {
     total: number;
@@ -1478,13 +1496,20 @@ export interface AutoCastLiveFloorWorkloads {
     etaLabelEn?: string;
     note: string;
     noteEn?: string;
+    subItems?: string[];
+    subItemsEn?: string[];
   };
   newPublish: {
     totalQueued: number;
     dailyQuotaPerAccount: number;
     activeAccounts: number;
+    nextWindowIso?: string | null;
+    headOfLineTitle?: string | null;
+    headOfLineTitleEn?: string | null;
     nextWindowLabel: string;
     nextWindowLabelEn?: string;
+    subItems?: string[];
+    subItemsEn?: string[];
   };
 }
 
@@ -1499,6 +1524,8 @@ export interface AutoCastLiveFloorStage {
   bottleneck?: boolean;
   detail: string;
   detailEn?: string;
+  sampleEpisodes?: string[];
+  sampleEpisodesEn?: string[];
 }
 
 export interface AutoCastLiveFloorNode {
@@ -1525,6 +1552,7 @@ export interface AutoCastLiveFloorNode {
   activeTaskSummary: string;
   activeTaskSummaryEn?: string;
   slotLabels: string[];
+  slotItems?: AutoCastLiveFloorSlotItem[];
 }
 
 export interface AutoCastLiveFloorWorkerPool {
@@ -1532,6 +1560,8 @@ export interface AutoCastLiveFloorWorkerPool {
   label: string;
   labelEn?: string;
   nodeId: string;
+  machineLabel?: string;
+  machineLabelEn?: string;
   category: AutoCastLiveFloorCategory;
   state: "running" | "completed" | "standby" | "backoff" | "waiting_vault" | "offline" | (string & {});
   workers: number;
@@ -1552,13 +1582,19 @@ export interface AutoCastLiveFloorEpisode {
   accountLabelEn?: string;
   seriesTitle: string;
   seriesTitleEn?: string;
+  episodeNumber?: number | null;
   episodeTitle: string;
   episodeTitleEn?: string;
   category: AutoCastLiveFloorCategory;
   nodeId: string;
+  machineLabel?: string;
+  machineLabelEn?: string;
   stageIndex: number;
   stageId: string;
+  stepLabel?: string;
+  stepLabelEn?: string;
   status: "running" | "sealed" | "queued" | "attention" | (string & {});
+  startedAt?: string | null;
   qaScore50?: number | null;
   motionL1?: number | null;
   shotCount?: number | null;

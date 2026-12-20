@@ -1628,6 +1628,144 @@
   font-weight: 700;
 }
 
+.ac-lf-eta-pill.is-highlight {
+  border-color: color-mix(in srgb, var(--ok) 42%, var(--border));
+  background: color-mix(in srgb, var(--ok) 11%, var(--bg-subtle));
+  color: var(--text-primary);
+}
+
+.ac-lf-subitems {
+  margin: 2px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+.ac-lf-subitems li::marker {
+  color: var(--ok);
+}
+
+.ac-lf-stage-sample {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-primary);
+  font-weight: 550;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  min-height: 29px;
+}
+
+.ac-lf-stage-sample.is-muted {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.ac-lf-slot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ac-lf-slot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+}
+
+.ac-lf-slot-row.is-busy {
+  border-color: color-mix(in srgb, var(--ok) 40%, var(--border));
+  background: color-mix(in srgb, var(--ok) 5%, var(--bg-card));
+}
+
+.ac-lf-slot-row-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.ac-lf-slot-ep {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.ac-lf-slot-row-right {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.ac-lf-slot-action {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.ac-lf-slot-idle-note {
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px dashed var(--border);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.ac-lf-stopwatch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: color-mix(in srgb, var(--ok) 13%, var(--bg-card));
+  border: 1px solid color-mix(in srgb, var(--ok) 42%, var(--border));
+  color: var(--ok);
+}
+
+.ac-lf-step-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 650;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.ac-lf-step-chip.is-done {
+  background: color-mix(in srgb, var(--ok) 15%, var(--bg-card));
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--border));
+  color: var(--ok);
+}
+
+.ac-lf-step-chip.is-current {
+  background: var(--ok);
+  border-color: var(--ok);
+  color: #fff;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent);
+}
+
 @media (max-width: 1100px) {
   .ac-lf-workloads-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1645,14 +1783,12 @@
   .ac-lf-ep-right {
     width: 100%;
     justify-content: space-between;
+    flex-wrap: wrap;
   }
 }
 
 @media (max-width: 640px) {
   .ac-lf-workloads-grid {
-    grid-template-columns: 1fr;
-  }
-  .ac-lf-conveyor-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

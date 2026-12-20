@@ -2219,10 +2219,10 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
         },
         { onStateChange: () => {}, onTestAlert: async () => {} },
       );
-      expect(mockRoot.innerHTML).toContain("LOCAL SSE · 1s 本机直连流");
-      expect(mockRoot.innerHTML).toContain("7 道工序实时流水线");
+      expect(mockRoot.innerHTML).toContain("本机实时直连 · 每秒自动刷新");
+      expect(mockRoot.innerHTML).toContain("一集动画的 7 个环节：此刻各环节有几集在做？");
       expect(mockRoot.innerHTML).toContain("医学人类学第一季");
-      expect(mockRoot.innerHTML).toContain("116.4 Hz");
+      expect(mockRoot.innerHTML).toContain("49.8/50");
 
       setUiLocale("en");
       renderAutoCastPage(
@@ -2240,8 +2240,8 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
         },
         { onStateChange: () => {}, onTestAlert: async () => {} },
       );
-      expect(mockRoot.innerHTML).toContain("CLOUD PULSE · 15s Cloud Delta");
-      expect(mockRoot.innerHTML).toContain("7-Stage Live Pipeline Conveyor");
+      expect(mockRoot.innerHTML).toContain("Live Cloud Sync · 5s Auto-Refresh");
+      expect(mockRoot.innerHTML).toContain("7 Production Steps: Where Are Active Episodes Right Now?");
       expect(mockRoot.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
     } finally {
       setUiLocale("zh-CN");

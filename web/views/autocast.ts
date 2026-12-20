@@ -504,23 +504,23 @@ export function renderAutoCastPage(
   const viewMode: AutoCastViewMode = state.viewMode === "factory" ? "factory" : "overview";
   const activeStreamsCount = ac.liveFloor?.activeWorkCount ?? (runnerActive ? 1 : 0);
   const modeSwitcherHtml = `
-    <div class="ac-mode-bar" role="tablist" aria-label="${esc(tr("宏观矩阵与实时车间视角切换", "Matrix Overview vs Live Factory Floor Switcher"))}">
+    <div class="ac-mode-bar" role="tablist" aria-label="${esc(tr("账号总览与实时制作进度切换", "Matrix Overview vs Live Progress Switcher"))}">
       <div class="ac-mode-tabs">
         <button type="button" role="tab" class="ac-mode-tab ${viewMode === "overview" ? "is-active" : ""}" data-ac-view-mode="overview" aria-selected="${viewMode === "overview" ? "true" : "false"}">
-          <span>${esc(tr("矩阵经营总览", "Matrix Overview"))}</span>
+          <span>${esc(tr("账号库存与流量总览", "Account & Traffic Overview"))}</span>
           <span class="ac-mode-badge tabular">${esc(tr(`${accounts.length} 账号 · ${ac.funnel.sealedEpisodes} 篇`, `${accounts.length} Accts · ${ac.funnel.sealedEpisodes} Items`))}</span>
         </button>
         <button type="button" role="tab" class="ac-mode-tab ${viewMode === "factory" ? "is-active" : ""}" data-ac-view-mode="factory" aria-selected="${viewMode === "factory" ? "true" : "false"}">
           <span class="ac-lf-tab-dot ${activeStreamsCount > 0 ? "is-live" : ""}"></span>
-          <span>${esc(tr("实时车间与流水线", "Live Factory Floor"))}</span>
-          <span class="ac-mode-badge is-live tabular">${esc(activeStreamsCount > 0 ? tr(`${activeStreamsCount} 路并行中`, `${activeStreamsCount} Live`) : tr("7 工序监控", "7-Stage Telemetry"))}</span>
+          <span>${esc(tr("实时制作与发布进度", "Live Production & Publish"))}</span>
+          <span class="ac-mode-badge is-live tabular">${esc(activeStreamsCount > 0 ? tr(`此刻 ${activeStreamsCount} 项运行中`, `${activeStreamsCount} Active Now`) : tr("实时看板", "Live View"))}</span>
         </button>
       </div>
       <div class="ac-mode-hint">
         ${esc(
           viewMode === "factory"
-            ? tr("双速实时遥测：本机 1s SSE 直连流 / 远端 15s 云端增量脉冲 · 持久守护自愈", "Dual-speed telemetry: 1s local SSE / 15s cloud delta pulse · persistent guardian auto-heal")
-            : tr("宏观对账与流量视图 · 点击「实时车间与流水线」查看每一集动画的 7 道工序与算力槽位", "Macro inventory & traffic view · switch to Live Factory Floor for 7-stage conveyor & GPU slots"),
+            ? tr("一眼看清：总共多少集要做 · 此刻哪几集正在做 · 走到了第几步 · 4 台机器各自在忙什么", "At a glance: how many episodes left · which episodes are running right now · current step · what each machine is doing")
+            : tr("当前为账号总览与流量分析 · 点击「实时制作与发布进度」查看每一集此刻做到哪一步、在哪台机器上跑", "Account inventory & traffic overview · switch to Live Production & Publish to watch active episodes in real time"),
         )}
       </div>
     </div>

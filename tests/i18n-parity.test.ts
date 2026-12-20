@@ -635,7 +635,161 @@ describe("i18n Anti-Drift Gate: OS-Language Detection, Chinese-First Fallback, 1
       },
       { onStateChange: () => {}, onTestAlert: async () => {} },
     );
-    expect(acRoot.innerHTML).toContain("7-Stage Live Pipeline Conveyor");
+    expect(acRoot.innerHTML).toContain("7 Production Steps: Where Are Active Episodes Right Now?");
+    expect(acRoot.innerHTML).not.toMatch(CJK_RE);
+
+    const populatedFactoryAc: AutoCastView = {
+      ...sampleAc,
+      liveFloor: {
+        schema: "opl.autocast_live_floor.v1",
+        collectorHost: "OPL-WS-FLEET",
+        collectedAt: "2026-12-11T00:00:55Z",
+        receivedAt: "2026-12-11T00:00:56Z",
+        activeWorkCount: 2,
+        guardian: {
+          online: true,
+          vaultMounted: true,
+          uptimeSeconds: 3650,
+          managedPoolsTotal: 6,
+          poolsRunning: 4,
+          poolsCompleted: 2,
+          totalAutoHeals: 1,
+        },
+        workloads: {
+          remake: {
+            total: 337,
+            completed: 264,
+            inFlight: 2,
+            remaining: 73,
+            etaLabel: "预计今晚 22:15 全部重做完",
+            etaLabelEn: "Est. finish 22:15 CST",
+            reason: "重做原因：升级早期偏静态画面",
+            reasonEn: "Upgrading legacy static visuals",
+            subItems: ["人类学家 画面升级：168 / 200"],
+            subItemsEn: ["Anthropologist visual upgrade: 168 / 200"],
+          },
+          newProd: {
+            total: 379,
+            completed: 282,
+            inFlight: 0,
+            remaining: 97,
+            etaLabel: "神话隐喻 14 季 84 集已完工",
+            etaLabelEn: "All 14 Mythology seasons finished",
+            note: "多主题长线制作",
+            noteEn: "Multi-season thematic roadmap",
+          },
+          inPlaceUpdate: {
+            total: 574,
+            completed: 220,
+            readyOnVault: 205,
+            inFlight: 1,
+            remaining: 354,
+            etaLabel: "后台持续替换中",
+            etaLabelEn: "Swapping in background",
+            note: "保留原笔记点赞收藏",
+            noteEn: "Keeps likes & saves",
+          },
+          newPublish: {
+            totalQueued: 589,
+            dailyQuotaPerAccount: 50,
+            activeAccounts: 2,
+            nextWindowIso: "2026-12-12T00:06:30+08:00",
+            nextWindowLabel: "今晚 00:06 自动开闸",
+            nextWindowLabelEn: "00:06 CST auto-publish",
+          },
+        },
+        stages: [
+          {
+            id: "S4",
+            index: 4,
+            name: "④ 渲染动画画面",
+            nameEn: "4 · Render Animation",
+            activeCount: 2,
+            completedToday: 264,
+            capacitySlots: 13,
+            detail: "三机并行渲染",
+            detailEn: "3-machine parallel render",
+            sampleEpisodes: ["《城市与街巷》第02集"],
+            sampleEpisodesEn: ["Urban Space S01 · Ep 02"],
+          },
+        ],
+        nodes: [
+          {
+            nodeId: "WS-4090",
+            title: "4090 工作站",
+            titleEn: "RTX 4090 Workstation",
+            role: "主力配音与渲染",
+            roleEn: "Primary voiceover & render",
+            chipLabel: "RTX 4090",
+            online: true,
+            state: "operational",
+            busySlots: 1,
+            totalSlots: 6,
+            activeTaskSummary: "正在跑 1 集动画渲染",
+            activeTaskSummaryEn: "Rendering 1 episode",
+            slotLabels: ["工位 1"],
+            slotItems: [
+              {
+                slotLabel: "工位 1",
+                slotLabelEn: "Slot 1",
+                busy: true,
+                accountLabel: "旅行中的人类学家",
+                accountLabelEn: "Traveling Anthropologist",
+                episodeTitle: "《城市与街巷》第02集",
+                episodeTitleEn: "Urban Space S01 · Ep 02",
+                actionLabel: "④ 渲染动画画面",
+                actionLabelEn: "4 · Render Animation",
+                startedAt: "2026-12-11T00:00:10Z",
+                elapsedSec: 45,
+              },
+            ],
+          },
+        ],
+        workerPools: [],
+        activeEpisodes: [
+          {
+            key: "ta:urban_s01:02",
+            accountId: "traveling-anthropologist",
+            accountLabel: "旅行中的人类学家",
+            accountLabelEn: "Traveling Anthropologist",
+            seriesTitle: "《城市与街巷》",
+            seriesTitleEn: "Urban Space S01",
+            episodeTitle: "第02集 · 泻湖木桩",
+            episodeTitleEn: "Ep 02 · Lagoon Piles",
+            category: "remake",
+            nodeId: "WS-4090",
+            machineLabel: "4090 工作站",
+            machineLabelEn: "RTX 4090 Workstation",
+            stageIndex: 4,
+            stageId: "S4",
+            stepLabel: "④ 渲染动画画面",
+            stepLabelEn: "4 · Render Animation",
+            status: "running",
+            startedAt: "2026-12-11T00:00:10Z",
+            heartbeatAgeSec: 45,
+            detail: "正在逐帧合成动画画面",
+            detailEn: "Rendering 24fps animation frames",
+          },
+        ],
+      },
+    };
+    renderAutoCastPage(
+      acRoot,
+      { generatedAt: "2026-12-11T00:01:00Z", autoCast: populatedFactoryAc },
+      {
+        filter: "delivered",
+        search: "",
+        selectedEpisodeKey: null,
+        showPendingQueues: false,
+        notice: "",
+        viewMode: "factory",
+        liveTransport: "local_sse",
+      },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(acRoot.innerHTML).toContain("Urban Space S01");
+    expect(acRoot.innerHTML).toContain("data-live-elapsed-since=");
+    expect(acRoot.innerHTML).toContain("data-live-countdown-to=");
     expect(acRoot.innerHTML).not.toMatch(CJK_RE);
 
     expect(localizeDynamicText("连续 3 次探活未通过（HTTP 502），已触发异常告警。")).toContain(
