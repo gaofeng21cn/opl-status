@@ -12,9 +12,12 @@ import type {
 } from "../../src/types.ts";
 import { badgeClassForState, esc, fmtLocalTime } from "../shared/format.ts";
 import { getUiLocale, localizeDynamicText, pickLocale, tr } from "../shared/i18n.ts";
+import { bindAutoCastLiveFloorEvents, buildAutoCastLiveFloorHtml } from "./autocast-live-floor.ts";
 
 export type AutoCastSeriesFilter = "delivered" | "all" | "backlog" | "popular";
 export type AutoCastTopicSort = "inventory" | "views" | "saves";
+export type AutoCastViewMode = "overview" | "factory";
+export type AutoCastLiveTransport = "local_sse" | "cloud_pulse" | "snapshot";
 
 export interface AutoCastPageState {
   filter: AutoCastSeriesFilter;
@@ -26,6 +29,12 @@ export interface AutoCastPageState {
   selectedTopicDomainId?: string | null;
   topicSort?: AutoCastTopicSort;
   showAllSeries?: boolean;
+  viewMode?: AutoCastViewMode;
+  liveTransport?: AutoCastLiveTransport;
+  liveCategoryFilter?: string | null;
+  liveStageFilter?: string | null;
+  liveNodeFilter?: string | null;
+  selectedLiveEpisodeKey?: string | null;
 }
 
 export interface AutoCastRenderCallbacks {
@@ -477,7 +486,7 @@ export function renderAutoCastPage(
     ? `<div class="notice-bar home-notice-bar" role="status">${esc(localizeDynamicText(state.notice))}</div>`
     : "";
 
-  if (!prod && !pub) {
+  if (!prod && !pub && !ac.liveFloor) {
     root.innerHTML = `
       ${headerHtml}
       ${noticeHtml}
@@ -489,6 +498,66 @@ export function renderAutoCastPage(
     root.querySelector<HTMLButtonElement>("#test-autocast-alert-btn")?.addEventListener("click", async (ev) => {
       await callbacks.onTestAlert(ev.currentTarget as HTMLButtonElement);
     });
+    return;
+  }
+
+  const viewMode: AutoCastViewMode = state.viewMode === "factory" ? "factory" : "overview";
+  const activeStreamsCount = ac.liveFloor?.activeWorkCount ?? (runnerActive ? 1 : 0);
+  const modeSwitcherHtml = `
+    <div class="ac-mode-bar" role="tablist" aria-label="${esc(tr("宏观矩阵与实时车间视角切换", "Matrix Overview vs Live Factory Floor Switcher"))}">
+      <div class="ac-mode-tabs">
+        <button type="button" role="tab" class="ac-mode-tab ${viewMode === "overview" ? "is-active" : ""}" data-ac-view-mode="overview" aria-selected="${viewMode === "overview" ? "true" : "false"}">
+          <span>${esc(tr("矩阵经营总览", "Matrix Overview"))}</span>
+          <span class="ac-mode-badge tabular">${esc(tr(`${accounts.length} 账号 · ${ac.funnel.sealedEpisodes} 篇`, `${accounts.length} Accts · ${ac.funnel.sealedEpisodes} Items`))}</span>
+        </button>
+        <button type="button" role="tab" class="ac-mode-tab ${viewMode === "factory" ? "is-active" : ""}" data-ac-view-mode="factory" aria-selected="${viewMode === "factory" ? "true" : "false"}">
+          <span class="ac-lf-tab-dot ${activeStreamsCount > 0 ? "is-live" : ""}"></span>
+          <span>${esc(tr("实时车间与流水线", "Live Factory Floor"))}</span>
+          <span class="ac-mode-badge is-live tabular">${esc(activeStreamsCount > 0 ? tr(`${activeStreamsCount} 路并行中`, `${activeStreamsCount} Live`) : tr("7 工序监控", "7-Stage Telemetry"))}</span>
+        </button>
+      </div>
+      <div class="ac-mode-hint">
+        ${esc(
+          viewMode === "factory"
+            ? tr("双速实时遥测：本机 1s SSE 直连流 / 远端 15s 云端增量脉冲 · 持久守护自愈", "Dual-speed telemetry: 1s local SSE / 15s cloud delta pulse · persistent guardian auto-heal")
+            : tr("宏观对账与流量视图 · 点击「实时车间与流水线」查看每一集动画的 7 道工序与算力槽位", "Macro inventory & traffic view · switch to Live Factory Floor for 7-stage conveyor & GPU slots"),
+        )}
+      </div>
+    </div>
+  `;
+
+  const bindModeSwitchButtons = () => {
+    root.querySelectorAll<HTMLButtonElement>("[data-ac-view-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const targetMode: AutoCastViewMode = btn.dataset.acViewMode === "factory" ? "factory" : "overview";
+        if (targetMode !== (state.viewMode ?? "overview")) {
+          state.viewMode = targetMode;
+          try {
+            const nextUrl = new URL(window.location.href);
+            if (targetMode === "factory") nextUrl.searchParams.set("view", "factory");
+            else nextUrl.searchParams.delete("view");
+            window.history.replaceState(window.history.state, "", `${nextUrl.pathname}${nextUrl.search}`);
+          } catch {
+            // Ignore URL sync in headless DOM unit tests
+          }
+          callbacks.onStateChange();
+        }
+      });
+    });
+  };
+
+  if (viewMode === "factory") {
+    root.innerHTML = [
+      headerHtml,
+      noticeHtml,
+      modeSwitcherHtml,
+      buildAutoCastLiveFloorHtml(ac, state),
+    ].join("");
+    root.querySelector<HTMLButtonElement>("#test-autocast-alert-btn")?.addEventListener("click", async (ev) => {
+      await callbacks.onTestAlert(ev.currentTarget as HTMLButtonElement);
+    });
+    bindModeSwitchButtons();
+    bindAutoCastLiveFloorEvents(root, state, callbacks);
     return;
   }
 
@@ -957,7 +1026,10 @@ export function renderAutoCastPage(
             </h2>
             <p class="ac-lane-sub">${esc(tr("2.5D 立体剪纸制作车间 · NAS 单副本母版金库交接", "2.5D papercut production bays · NAS single-master media vault handoff"))}</p>
           </div>
-          <span class="badge badge-neutral">${fmtLocalTime(prod.collectedAt)}</span>
+          <div class="ac-lane-head-actions">
+            <button type="button" class="btn btn-sm" data-ac-view-mode="factory">${esc(tr("实时流水线 →", "Live Floor →"))}</button>
+            <span class="badge badge-neutral">${fmtLocalTime(prod.collectedAt)}</span>
+          </div>
         </div>
 
         ${workshopBaysHtml}
@@ -1749,6 +1821,7 @@ export function renderAutoCastPage(
   root.innerHTML = [
     headerHtml,
     noticeHtml,
+    modeSwitcherHtml,
     quickNavHtml,
     scopeBannerHtml,
     funnelHtml,
@@ -1765,6 +1838,7 @@ export function renderAutoCastPage(
   root.querySelector<HTMLButtonElement>("#test-autocast-alert-btn")?.addEventListener("click", async (ev) => {
     await callbacks.onTestAlert(ev.currentTarget as HTMLButtonElement);
   });
+  bindModeSwitchButtons();
 
   root.querySelectorAll<HTMLAnchorElement>("[data-ac-jump]").forEach((link) => {
     link.addEventListener("click", (ev) => {

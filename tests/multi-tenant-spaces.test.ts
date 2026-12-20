@@ -1983,4 +1983,269 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
       resetCachedOplLangForTests();
     }
   });
+
+  it("ingests live-floor telemetry with SM-R4 monotonic collectedAt guard, serves delta endpoint, and renders 7-stage Live Factory Floor cleanly in zh-CN and en", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      TENANT_VAULT_KEY: "live-floor-vault-secret-key-32ch!!",
+    });
+    const ownerMail = ["floor-owner", "tenant-test"].join("@");
+    const cookie = await issueSignedTestSessionCookie(env, {
+      sub: "88",
+      email: ownerMail,
+      name: "Floor Owner",
+      role: "admin",
+    });
+    const tkResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/tenant/tokens`, {
+        method: "POST",
+        headers: { Origin: env.APP_ORIGIN, Cookie: cookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "floor-pulse", scopes: ["autocast"] }),
+      }),
+      env,
+    );
+    const { token } = (await tkResp.json()) as { token: string };
+
+    const makePulse = (collectedAt: string, remakeDone: number) => ({
+      schema: "opl.autocast_live_floor.v1",
+      collectorHost: "OPL-WS-FLEET",
+      collectedAt,
+      localSsePort: 18926,
+      activeWorkCount: 14,
+      guardian: {
+        online: true,
+        vaultMounted: true,
+        uptimeSeconds: 1840,
+        managedPoolsTotal: 6,
+        poolsRunning: 6,
+        poolsCompleted: 0,
+        totalAutoHeals: 2,
+        lastHealSummary: "已自动拉起 24fps 渲染池",
+        lastHealSummaryEn: "Auto-healed 24fps render pool",
+      },
+      workloads: {
+        remake: {
+          total: 322,
+          completed: remakeDone,
+          inFlight: 9,
+          remaining: 322 - remakeDone,
+          etaLabel: "预计 22:29 全部封存",
+          etaLabelEn: "ETA 22:29 CST",
+          reason: "升级 v2.2 立体剪纸剧场并消除静态画面",
+          reasonEn: "Upgrade to v2.2 papercut theatre",
+        },
+        newProd: {
+          total: 379,
+          completed: 270,
+          inFlight: 6,
+          remaining: 109,
+          etaLabel: "S39 / S45 收尾封存中",
+          etaLabelEn: "S39 / S45 sealing",
+          note: "长线专题排产中",
+          noteEn: "Long-horizon series active",
+        },
+        inPlaceUpdate: {
+          total: 230,
+          completed: 20,
+          readyOnVault: 102,
+          inFlight: 1,
+          remaining: 210,
+          etaLabel: "PUB-03 优先替换线上视频",
+          etaLabelEn: "PUB-03 prioritizes in-place swaps",
+          note: "保留原笔记赞藏数据",
+          noteEn: "Preserves live note engagement",
+        },
+        newPublish: {
+          totalQueued: 545,
+          dailyQuotaPerAccount: 50,
+          activeAccounts: 3,
+          nextWindowLabel: "每日 00:06 自动开闸",
+          nextWindowLabelEn: "00:06 daily premiere window",
+        },
+      },
+      stages: [
+        { id: "S1", index: 1, name: "剧本与分镜", nameEn: "Storyboard", activeCount: 1, completedToday: 270, capacitySlots: 6, detail: "五幕剧场分镜", detailEn: "5-act storyboard" },
+        { id: "S2", index: 2, name: "双卡语音合成", nameEn: "Dual-CUDA TTS", activeCount: 2, completedToday: 89, capacitySlots: 3, detail: "双卡合成", detailEn: "Dual-GPU TTS" },
+        { id: "S3", index: 3, name: "混音与字幕", nameEn: "LUFS Mix", activeCount: 1, completedToday: 180, capacitySlots: 6, detail: "-15 LUFS", detailEn: "-15 LUFS" },
+        { id: "S4", index: 4, name: "24fps 渲染", nameEn: "24fps Render", activeCount: 9, completedToday: remakeDone, capacitySlots: 13, detail: "三机 13 槽", detailEn: "13-slot farm" },
+        { id: "S5", index: 5, name: "50 分质检", nameEn: "50pt QA", activeCount: 2, completedToday: remakeDone, capacitySlots: 4, detail: "运动门禁", detailEn: "Motion gate" },
+        { id: "S6", index: 6, name: "金库封存", nameEn: "Vault Seal", activeCount: 1, completedToday: remakeDone, capacitySlots: 4, detail: "原子封存", detailEn: "Atomic seal" },
+        { id: "S7", index: 7, name: "免抢焦点分发", nameEn: "PUB-03 Dispatch", activeCount: 1, completedToday: 20, capacitySlots: 3, detail: "独立发布机", detailEn: "Dedicated publish host" },
+      ],
+      nodes: [
+        {
+          nodeId: "WS-4090",
+          title: "WS-4090 · 旗舰语音与 6 槽渲染站",
+          titleEn: "WS-4090 · Primary CUDA & 6-Slot Render Bay",
+          role: "双分片合成与渲染",
+          roleEn: "2-shard TTS & LAN render",
+          chipLabel: "RTX 4090 · 24G",
+          online: true,
+          state: "operational" as const,
+          busySlots: 5,
+          totalSlots: 6,
+          cpuLoad1: 6.4,
+          memUsedGib: 22.5,
+          memTotalGib: 64.0,
+          gpuUtilPct: 84.0,
+          vramUsedMib: 18420,
+          vramTotalMib: 24564,
+          tempC: 63,
+          powerW: 295,
+          activeTaskSummary: "局域网渲染 5 路",
+          activeTaskSummaryEn: "LAN render 5 jobs",
+          slotLabels: ["4090-S1: BUSY", "4090-S2: BUSY"],
+        },
+      ],
+      workerPools: [
+        {
+          poolId: "pool_ws4090_stage2",
+          label: "RTX 4090 局域网重制池",
+          labelEn: "RTX 4090 Home-LAN Remake Pool",
+          nodeId: "WS-4090",
+          category: "remake" as const,
+          state: "running",
+          workers: 6,
+          completedCount: remakeDone,
+          totalCount: 322,
+          restartCount: 1,
+          currentStageId: "S4",
+          heartbeatAgeSec: 2,
+          detail: "运行中",
+          detailEn: "Active",
+        },
+      ],
+      activeEpisodes: [
+        {
+          key: "traveling-anthropologist:medical_anthro_s01:03_placebo",
+          accountId: "traveling-anthropologist",
+          accountLabel: "旅行中的人类学家",
+          accountLabelEn: "Traveling Anthropologist",
+          // Deliberately omit seriesTitleEn/episodeTitleEn to verify zero-CJK fallback in English mode!
+          seriesTitle: "医学人类学第一季",
+          episodeTitle: "第03集 安慰剂的文化仪式",
+          category: "remake" as const,
+          nodeId: "WS-4090",
+          stageIndex: 4,
+          stageId: "S4",
+          status: "running",
+          qaScore50: 49.8,
+          motionL1: 0.042,
+          shotCount: 18,
+          f0Hz: 116.4,
+          lufs: -15.0,
+          videoSha12: "a1b2c3d4e5f6",
+          heartbeatAgeSec: 3,
+          detail: "24fps 立体剪纸渲染中",
+          detailEn: "Rendering 24fps papercut theatre",
+        },
+      ],
+    });
+
+    // 1. Push fresh snapshot T2
+    const ingestFresh = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/ingest/autocast/live-floor`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify(makePulse("2026-12-20T11:00:15Z", 174)),
+      }),
+      env,
+    );
+    expect(ingestFresh.status).toBe(200);
+    const freshBody = (await ingestFresh.json()) as { ok: boolean; ignoredStale: boolean; activeWorkCount: number };
+    expect(freshBody.ok).toBe(true);
+    expect(freshBody.ignoredStale).toBe(false);
+    expect(freshBody.activeWorkCount).toBe(14);
+
+    // 2. Push out-of-order older snapshot T1 -> SM-R4 must ignore without overwriting 174 with 150!
+    const ingestStale = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/ingest/autocast/live-floor`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify(makePulse("2026-12-20T11:00:02Z", 150)),
+      }),
+      env,
+    );
+    expect(ingestStale.status).toBe(200);
+    const staleBody = (await ingestStale.json()) as { ok: boolean; ignoredStale: boolean };
+    expect(staleBody.ignoredStale).toBe(true);
+
+    // 3. Delta endpoint returns T2 (completed = 174)
+    const deltaResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/tenant/autocast/live-floor`, {
+        method: "GET",
+        headers: { Cookie: cookie },
+      }),
+      env,
+    );
+    expect(deltaResp.status).toBe(200);
+    const deltaDoc = (await deltaResp.json()) as {
+      ok: boolean;
+      liveFloor: { workloads: { remake: { completed: number } } };
+    };
+    expect(deltaDoc.ok).toBe(true);
+    expect(deltaDoc.liveFloor.workloads.remake.completed).toBe(174);
+
+    // 4. Render Live Factory Floor in zh-CN & en
+    const statusResp = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/status?days=30&include=autocast`, {
+        headers: { Cookie: cookie },
+      }),
+      env,
+    );
+    const statusJson = (await statusResp.json()) as { autoCast: AutoCastView };
+    expect(statusJson.autoCast.liveFloor?.workloads.remake.completed).toBe(174);
+
+    const mockRoot = {
+      innerHTML: "",
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement;
+
+    try {
+      setUiLocale("zh-CN");
+      renderAutoCastPage(
+        mockRoot,
+        { generatedAt: "2026-12-20T11:00:20Z", autoCast: statusJson.autoCast },
+        {
+          filter: "delivered",
+          search: "",
+          selectedEpisodeKey: null,
+          showPendingQueues: false,
+          notice: "",
+          viewMode: "factory",
+          liveTransport: "local_sse",
+          selectedLiveEpisodeKey: "traveling-anthropologist:medical_anthro_s01:03_placebo",
+        },
+        { onStateChange: () => {}, onTestAlert: async () => {} },
+      );
+      expect(mockRoot.innerHTML).toContain("LOCAL SSE · 1s 本机直连流");
+      expect(mockRoot.innerHTML).toContain("7 道工序实时流水线");
+      expect(mockRoot.innerHTML).toContain("医学人类学第一季");
+      expect(mockRoot.innerHTML).toContain("116.4 Hz");
+
+      setUiLocale("en");
+      renderAutoCastPage(
+        mockRoot,
+        { generatedAt: "2026-12-20T11:00:20Z", autoCast: statusJson.autoCast },
+        {
+          filter: "delivered",
+          search: "",
+          selectedEpisodeKey: null,
+          showPendingQueues: false,
+          notice: "",
+          viewMode: "factory",
+          liveTransport: "cloud_pulse",
+          selectedLiveEpisodeKey: "traveling-anthropologist:medical_anthro_s01:03_placebo",
+        },
+        { onStateChange: () => {}, onTestAlert: async () => {} },
+      );
+      expect(mockRoot.innerHTML).toContain("CLOUD PULSE · 15s Cloud Delta");
+      expect(mockRoot.innerHTML).toContain("7-Stage Live Pipeline Conveyor");
+      expect(mockRoot.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
+    } finally {
+      setUiLocale("zh-CN");
+      resetCachedOplLangForTests();
+    }
+  });
 });

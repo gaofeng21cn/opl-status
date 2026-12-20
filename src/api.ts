@@ -13,6 +13,8 @@ import {
 } from "./routes/alerts.ts";
 import {
   evaluateAutoCastDeadman,
+  handleGetAutoCastLiveFloor,
+  handleIngestAutoCastLiveFloor,
   handleIngestAutoCastProduction,
   handleIngestAutoCastPublish,
   handleTestAutoCastAlert,
@@ -280,6 +282,7 @@ const TENANT_ROUTES: ReadonlyMap<string, (req: Request, env: Env, ctx?: Executio
     ["POST /api/tenant/demo-snapshot", handleCreateTenantDemoSnapshot],
     ["POST /api/tenant/home-infra/test-alert", handleTestHomeInfraAlert],
     ["POST /api/tenant/autocast/test-alert", handleTestAutoCastAlert],
+    ["GET /api/tenant/autocast/live-floor", handleGetAutoCastLiveFloor],
   ]);
 
 const ADMIN_ROUTES: ReadonlyMap<string, (req: Request, env: Env, ctx?: ExecutionContext) => Promise<Response>> =
@@ -348,6 +351,9 @@ export async function handleHttpRequest(request: Request, env: Env, ctx?: Execut
   }
   if (method === "POST" && path === "/api/ingest/autocast/publish") {
     return handleIngestAutoCastPublish(request, env);
+  }
+  if (method === "POST" && path === "/api/ingest/autocast/live-floor") {
+    return handleIngestAutoCastLiveFloor(request, env);
   }
   if (method === "POST" && path === "/api/ingest/opl-link-push") {
     return handleIngestOplLinkPush(request, env);

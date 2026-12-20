@@ -3,7 +3,11 @@ import { handleHttpRequest, handleScheduledRun, tryServeStaticAsset } from "./ap
 import { getActiveSession, timingSafeEqualStrings } from "./auth/oidc.ts";
 import { computeConfiguredFixedMonthlyCny, TENCENT_STATIC_BASELINE } from "./catalog.ts";
 import { handleEdgeCapabilityRequest } from "./edge/federation.ts";
-import { persistAutoCastProductionSnapshot, persistAutoCastPublishSnapshot } from "./routes/autocast.ts";
+import {
+  persistAutoCastLiveFloorSnapshot,
+  persistAutoCastProductionSnapshot,
+  persistAutoCastPublishSnapshot,
+} from "./routes/autocast.ts";
 import {
   clearCloudTargetsProbeResult,
   clearTenantHomeInfraSnapshot,
@@ -32,6 +36,7 @@ import {
   setTenantVaultEntry,
 } from "./tenant/vault.ts";
 import type {
+  AutoCastLiveFloorPayload,
   AutoCastProductionPayload,
   AutoCastPublishPayload,
   Env,
@@ -157,6 +162,8 @@ async function mirrorTenantIngestToStandbyD1(
       skipAlertDispatch: true,
       target: auth,
     });
+  } else if (path === "/api/ingest/autocast/live-floor") {
+    await persistAutoCastLiveFloorSnapshot(env, rawJson as AutoCastLiveFloorPayload, nowMs, auth);
   }
 }
 
@@ -731,7 +738,8 @@ export async function handleWorkerFetch(
             method === "POST" &&
             (path === "/api/ingest/home-infra" ||
               path === "/api/ingest/autocast/production" ||
-              path === "/api/ingest/autocast/publish")
+              path === "/api/ingest/autocast/publish" ||
+              path === "/api/ingest/autocast/live-floor")
           ) {
             ctx.waitUntil(
               mirrorTenantIngestToStandbyD1(request, path, bodyBuffer.slice(0), env).catch(() => undefined),

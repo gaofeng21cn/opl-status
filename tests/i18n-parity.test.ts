@@ -620,6 +620,24 @@ describe("i18n Anti-Drift Gate: OS-Language Detection, Chinese-First Fallback, 1
     );
     expect(acRoot.innerHTML.length).toBeGreaterThan(800);
     expect(acRoot.innerHTML).not.toMatch(CJK_RE);
+
+    renderAutoCastPage(
+      acRoot,
+      { generatedAt: "2026-12-11T00:01:00Z", autoCast: sampleAc },
+      {
+        filter: "delivered",
+        search: "",
+        selectedEpisodeKey: null,
+        showPendingQueues: false,
+        notice: "",
+        viewMode: "factory",
+        liveTransport: "cloud_pulse",
+      },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(acRoot.innerHTML).toContain("7-Stage Live Pipeline Conveyor");
+    expect(acRoot.innerHTML).not.toMatch(CJK_RE);
+
     expect(localizeDynamicText("连续 3 次探活未通过（HTTP 502），已触发异常告警。")).toContain(
       "3 consecutive probes failed",
     );

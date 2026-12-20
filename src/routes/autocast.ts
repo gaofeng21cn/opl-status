@@ -20,6 +20,7 @@ import type {
   AutoCastEpisodeStage,
   AutoCastHistoryDay,
   AutoCastLedgerEntry,
+  AutoCastLiveFloorPayload,
   AutoCastMatrixAccountConfig,
   AutoCastMatrixView,
   AutoCastMediaKind,
@@ -29,6 +30,7 @@ import type {
   AutoCastPublishStationInfo,
   AutoCastReconciledEpisode,
   AutoCastReconciledSeries,
+  AutoCastStoredLiveFloorSnapshot,
   AutoCastStoredProductionSnapshot,
   AutoCastStoredPublishSnapshot,
   AutoCastStyleId,
@@ -45,6 +47,7 @@ import { jsonResponse, requireTenantSession } from "./http.ts";
 
 const VAULT_PROD_KEY = "autocast:prod";
 const VAULT_PUB_KEY = "autocast:pub";
+const VAULT_LIVE_FLOOR_KEY = "autocast:live_floor";
 const VAULT_HISTORY_KEY = "autocast:history";
 const VAULT_DEADMAN_KEY = "autocast:deadman";
 const VAULT_SUMMARY_KEY = "autocast:summary";
@@ -1203,6 +1206,13 @@ function upsertHistoryDay(
   return [...map.values()].sort((a, b) => a.dayUtc.localeCompare(b.dayUtc)).slice(-90);
 }
 
+function computeSecondsSince(iso: string | null | undefined, nowMs: number): number | null {
+  if (!iso) return null;
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return null;
+  return Math.max(0, Math.round((nowMs - ts) / 1000));
+}
+
 async function readTenantAutoCastBundle(
   env: Env,
   tenantSub: string,
@@ -1210,18 +1220,21 @@ async function readTenantAutoCastBundle(
 ): Promise<{
   production: AutoCastStoredProductionSnapshot | null;
   publish: AutoCastStoredPublishSnapshot | null;
+  liveFloor: AutoCastStoredLiveFloorSnapshot | null;
   history: AutoCastHistoryDay[];
   deadman: AutoCastDeadmanState;
 }> {
-  const [production, publish, historyRaw, deadmanRaw] = await Promise.all([
+  const [production, publish, liveFloor, historyRaw, deadmanRaw] = await Promise.all([
     getTenantVaultEntry<AutoCastStoredProductionSnapshot>(env, tenantSub, VAULT_PROD_KEY, nowIso),
     getTenantVaultEntry<AutoCastStoredPublishSnapshot>(env, tenantSub, VAULT_PUB_KEY, nowIso),
+    getTenantVaultEntry<AutoCastStoredLiveFloorSnapshot>(env, tenantSub, VAULT_LIVE_FLOOR_KEY, nowIso),
     getTenantVaultEntry<AutoCastHistoryDay[]>(env, tenantSub, VAULT_HISTORY_KEY, nowIso),
     getTenantVaultEntry<AutoCastDeadmanState>(env, tenantSub, VAULT_DEADMAN_KEY, nowIso),
   ]);
   return {
     production,
     publish,
+    liveFloor,
     history: Array.isArray(historyRaw) ? historyRaw : [],
     deadman: deadmanRaw ?? defaultAutoCastDeadman(),
   };
@@ -1258,7 +1271,7 @@ export async function buildAutoCastView(
     : await resolveFallbackSingleTenant(env, nowIso);
 
   const bundle = await readTenantAutoCastBundle(env, target.tenantSub, nowIso);
-  if (opts.onlyIfActive && !bundle.production && !bundle.publish) {
+  if (opts.onlyIfActive && !bundle.production && !bundle.publish && !bundle.liveFloor) {
     const tokens = await listTenantIngestTokens(env.DB, target.tenantSub);
     const hasExplicitAutoCastToken = tokens.some(
       (t) => t.scopes.includes("autocast") && t.lastUsedAt !== null,
@@ -1280,11 +1293,13 @@ export async function buildAutoCastView(
     staleRunningMinutes,
     prodSyncMinutes: computeMinutesSince(bundle.production?.receivedAt, nowMs),
     pubSyncMinutes: computeMinutesSince(bundle.publish?.receivedAt, nowMs),
+    liveFloorSyncSeconds: computeSecondsSince(bundle.liveFloor?.receivedAt, nowMs),
     funnel: rec.funnel,
     matrix: rec.matrix,
     // Raw series and ledgerEntries are already reconciled into reconciledSeries; strip them from view responses to cut payload size.
     production: bundle.production ? { ...bundle.production, series: [] } : null,
     publish: bundle.publish ? { ...bundle.publish, ledgerEntries: [] } : null,
+    liveFloor: bundle.liveFloor,
     reconciledSeries: rec.reconciledSeries,
     upgradeCandidates: rec.upgradeCandidates,
     history: bundle.history,
@@ -1645,6 +1660,126 @@ export async function handleIngestAutoCastPublish(request: Request, env: Env): P
     overallState: res.overallState,
     receivedAt: res.stored.receivedAt,
     storageMode: res.storageMode,
+  });
+}
+
+export async function persistAutoCastLiveFloorSnapshot(
+  env: Env,
+  body: AutoCastLiveFloorPayload,
+  nowMs = Date.now(),
+  explicitTarget?: { tenantSub: string; tenantEmail: string; space: TenantSpaceRecord },
+): Promise<{
+  stored: AutoCastStoredLiveFloorSnapshot;
+  ignoredStale: boolean;
+  storageMode: "d1" | "memory_fallback";
+}> {
+  const nowIso = new Date(nowMs).toISOString();
+  const target = explicitTarget ?? (await resolveFallbackSingleTenant(env, nowIso));
+  const existing = await getTenantVaultEntry<AutoCastStoredLiveFloorSnapshot>(
+    env,
+    target.tenantSub,
+    VAULT_LIVE_FLOOR_KEY,
+    nowIso,
+  );
+  const existingTs = existing?.collectedAt ? Date.parse(existing.collectedAt) : NaN;
+  const incomingTs = body.collectedAt ? Date.parse(body.collectedAt) : NaN;
+  // SM-R4: Reject out-of-order stale telemetry snapshots so older pulses never overwrite newer stage state.
+  if (existing && Number.isFinite(existingTs) && Number.isFinite(incomingTs) && incomingTs < existingTs) {
+    return {
+      stored: existing,
+      ignoredStale: true,
+      storageMode: "d1",
+    };
+  }
+
+  const stored: AutoCastStoredLiveFloorSnapshot = {
+    ...body,
+    schema: body.schema || "opl.autocast_live_floor.v1",
+    collectorHost: body.collectorHost.trim().slice(0, 80),
+    collectedAt: body.collectedAt || nowIso,
+    activeWorkCount: Math.max(0, Number(body.activeWorkCount || 0)),
+    stages: Array.isArray(body.stages) ? body.stages.slice(0, 12) : [],
+    nodes: Array.isArray(body.nodes) ? body.nodes.slice(0, 12) : [],
+    workerPools: Array.isArray(body.workerPools) ? body.workerPools.slice(0, 24) : [],
+    activeEpisodes: Array.isArray(body.activeEpisodes) ? body.activeEpisodes.slice(0, 48) : [],
+    receivedAt: nowIso,
+  };
+
+  const mode = await setTenantVaultEntry(
+    env,
+    target.tenantSub,
+    VAULT_LIVE_FLOOR_KEY,
+    stored,
+    AUTOCAST_SNAPSHOT_TTL_SEC,
+    nowMs,
+  );
+  invalidateStatusCache(env.DB);
+  return {
+    stored,
+    ignoredStale: false,
+    storageMode: mode,
+  };
+}
+
+export async function handleIngestAutoCastLiveFloor(request: Request, env: Env): Promise<Response> {
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const auth = await authenticateTenantIngestRequest(request, env, "autocast", nowIso);
+  if (!auth.ok) {
+    return jsonResponse({ error: auth.error }, auth.status);
+  }
+
+  let body: AutoCastLiveFloorPayload;
+  try {
+    body = (await request.json()) as AutoCastLiveFloorPayload;
+  } catch {
+    return jsonResponse({ error: "invalid_json" }, 400);
+  }
+  if (
+    !body ||
+    typeof body.collectorHost !== "string" ||
+    !body.collectorHost.trim() ||
+    !body.guardian ||
+    !body.workloads ||
+    !Array.isArray(body.stages) ||
+    !Array.isArray(body.nodes) ||
+    !Array.isArray(body.workerPools) ||
+    !Array.isArray(body.activeEpisodes)
+  ) {
+    return jsonResponse({ error: "missing_required_fields" }, 400);
+  }
+
+  const res = await persistAutoCastLiveFloorSnapshot(env, body, nowMs, auth);
+  return jsonResponse({
+    ok: true,
+    tenantSub: auth.tenantSub,
+    side: "live_floor",
+    collectorHost: res.stored.collectorHost,
+    activeWorkCount: res.stored.activeWorkCount,
+    poolsRunning: res.stored.guardian.poolsRunning,
+    ignoredStale: res.ignoredStale,
+    receivedAt: res.stored.receivedAt,
+    storageMode: res.storageMode,
+  });
+}
+
+export async function handleGetAutoCastLiveFloor(request: Request, env: Env): Promise<Response> {
+  const auth = await requireTenantSession(request, env);
+  if (!auth.ok) return auth.response;
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const target = await resolveTenantTargetForSession(env, auth.session, nowIso);
+  const liveFloor = await getTenantVaultEntry<AutoCastStoredLiveFloorSnapshot>(
+    env,
+    target.tenantSub,
+    VAULT_LIVE_FLOOR_KEY,
+    nowIso,
+  );
+  return jsonResponse({
+    ok: true,
+    generatedAt: nowIso,
+    liveFloor,
+    liveFloorSyncSeconds: computeSecondsSince(liveFloor?.receivedAt, nowMs),
   });
 }
 

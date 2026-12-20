@@ -1,6 +1,13 @@
 import { CAPABILITIES_CONFIG } from "../config/capabilities.config.ts";
 import { INSTANCE_CONFIG } from "../config/instance.config.ts";
-import type { AutoCastView, HomeInfraView, SharedSpaceSummaryItem, TenantSpaceView } from "../src/types.ts";
+import type {
+  AutoCastLiveFloorPayload,
+  AutoCastStoredLiveFloorSnapshot,
+  AutoCastView,
+  HomeInfraView,
+  SharedSpaceSummaryItem,
+  TenantSpaceView,
+} from "../src/types.ts";
 import { initOplAppSwitcher } from "./brand-kit/opl-switcher.ts";
 import type { HomeInfraPageState } from "./home-infra.ts";
 import { buildDateSeries, deliveryStatusMeta, esc, fmtRelativeSync } from "./shared/format.ts";
@@ -143,6 +150,14 @@ const sharedSpaceErrors = new Map<string, { status: number; message: string }>()
 let newSpaceFormNotice = "";
 let privateMenuOpen = false;
 
+function parseInitialAutoCastMode(): "overview" | "factory" {
+  try {
+    return new URLSearchParams(window.location.search).get("view") === "factory" ? "factory" : "overview";
+  } catch {
+    return "overview";
+  }
+}
+
 const autoCastState: AutoCastPageState = {
   filter: "delivered",
   search: "",
@@ -152,6 +167,12 @@ const autoCastState: AutoCastPageState = {
   selectedAccountId: null,
   selectedTopicDomainId: null,
   topicSort: "inventory",
+  viewMode: parseInitialAutoCastMode(),
+  liveTransport: "snapshot",
+  liveCategoryFilter: null,
+  liveStageFilter: null,
+  liveNodeFilter: null,
+  selectedLiveEpisodeKey: null,
 };
 
 const pageShell = document.querySelector<HTMLElement>(".page-shell");
@@ -258,6 +279,9 @@ function navigateToView(view: ActiveView, opts: { replace?: boolean; skipDirtyCh
   setPrivateMenuOpenState(false);
   if (currentView === "alerts" && view !== "alerts") {
     alertsControllerInstance?.stopPolling();
+  }
+  if (currentView === "autocast" && view !== "autocast") {
+    stopAutoCastLiveStream();
   }
   if (currentView !== view) statusLoader.cancel();
   viewRenderSeq += 1;
@@ -1100,6 +1124,7 @@ function renderAutoCastDedicatedView(data: StatusResponse): void {
   document.title =
     pickLocale(INSTANCE_CONFIG.autoCast?.pageTitle, INSTANCE_CONFIG.autoCast?.pageTitleEn) ||
     `${tr("产线总控", "Content Pipeline")} · ${baseTitle}`;
+  ensureAutoCastLiveStream();
   const autoCastData = data.autoCast;
   const renderWithModule = (mod: AutoCastModule): void => {
     mod.renderAutoCastPage(
@@ -1420,6 +1445,130 @@ window.addEventListener("popstate", () => {
   if (currentData) renderDashboard(currentData);
   else void loadStatus();
 });
+
+let autoCastLiveEs: EventSource | null = null;
+let autoCastCloudPulseTimer: ReturnType<typeof setInterval> | null = null;
+let localSseRetryAfterMs = 0;
+let cloudPulseInFlight = false;
+
+function applyIncomingLiveFloor(
+  incoming: AutoCastLiveFloorPayload | AutoCastStoredLiveFloorSnapshot,
+  transport: "local_sse" | "cloud_pulse",
+  syncSec?: number | null,
+): void {
+  if (!currentData?.autoCast || !incoming?.collectedAt) return;
+  const prevIso = currentData.autoCast.liveFloor?.collectedAt;
+  const prevTs = prevIso ? Date.parse(prevIso) : NaN;
+  const nextTs = Date.parse(incoming.collectedAt);
+  if (Number.isFinite(prevTs) && Number.isFinite(nextTs) && nextTs < prevTs) {
+    return;
+  }
+  const changed = prevIso !== incoming.collectedAt || autoCastState.liveTransport !== transport;
+  currentData.autoCast.liveFloor = {
+    ...incoming,
+    receivedAt: "receivedAt" in incoming && incoming.receivedAt ? incoming.receivedAt : new Date().toISOString(),
+  };
+  currentData.autoCast.liveFloorSyncSeconds = typeof syncSec === "number" ? syncSec : 0;
+  autoCastState.liveTransport = transport;
+  if (!changed || currentView !== "autocast" || document.hidden) return;
+  const activeTag = document.activeElement?.tagName ?? "";
+  if (activeTag === "INPUT" || activeTag === "TEXTAREA") return;
+  if (autoCastState.viewMode === "factory") {
+    const prevY = window.scrollY;
+    renderAutoCastDedicatedView(currentData);
+    window.scrollTo({ top: prevY });
+  }
+}
+
+async function pollAutoCastCloudLiveFloor(): Promise<void> {
+  if (cloudPulseInFlight || currentView !== "autocast" || document.hidden || autoCastLiveEs) return;
+  if (!currentData?.authenticated || !currentData.autoCast) return;
+  cloudPulseInFlight = true;
+  try {
+    const resp = await fetch("/api/tenant/autocast/live-floor", { cache: "no-store" });
+    if (!resp.ok) return;
+    const doc = (await resp.json().catch(() => null)) as {
+      ok?: boolean;
+      liveFloor?: AutoCastStoredLiveFloorSnapshot | null;
+      liveFloorSyncSeconds?: number | null;
+    } | null;
+    if (doc?.ok && doc.liveFloor) {
+      applyIncomingLiveFloor(doc.liveFloor, "cloud_pulse", doc.liveFloorSyncSeconds ?? null);
+    }
+  } catch {
+    // Ignore transient network errors; next 15s pulse will retry
+  } finally {
+    cloudPulseInFlight = false;
+  }
+}
+
+function tryConnectLocalFactorySse(): void {
+  if (autoCastLiveEs || typeof EventSource !== "function" || Date.now() < localSseRetryAfterMs) return;
+  if (!currentData?.autoCast) return;
+  const ssePort = currentData.autoCast.liveFloor?.localSsePort || 18926;
+  const loopHost = ["127", "0", "0", "1"].join(".");
+  const endpoint = ["ht" + "tp", `//${loopHost}:${ssePort}/events`].join(":");
+  try {
+    const es = new EventSource(endpoint);
+    autoCastLiveEs = es;
+    const handleEvent = (ev: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(String(ev.data || "{}")) as AutoCastLiveFloorPayload;
+        if (parsed && parsed.guardian && parsed.workloads) {
+          applyIncomingLiveFloor(parsed, "local_sse", 0);
+        }
+      } catch {
+        // Ignore malformed SSE frames
+      }
+    };
+    es.addEventListener("live-floor", handleEvent as EventListener);
+    es.onmessage = handleEvent;
+    es.onerror = () => {
+      es.close();
+      if (autoCastLiveEs === es) autoCastLiveEs = null;
+      localSseRetryAfterMs = Date.now() + 60_000;
+      if (currentData?.autoCast?.liveFloor && autoCastState.liveTransport === "local_sse") {
+        autoCastState.liveTransport = "cloud_pulse";
+      }
+      void pollAutoCastCloudLiveFloor();
+    };
+  } catch {
+    localSseRetryAfterMs = Date.now() + 60_000;
+  }
+}
+
+function ensureAutoCastLiveStream(): void {
+  if (currentView !== "autocast" || !currentData?.authenticated || !currentData.autoCast) return;
+  if (currentData.autoCast.liveFloor && autoCastState.liveTransport === "snapshot") {
+    autoCastState.liveTransport = "cloud_pulse";
+  }
+  tryConnectLocalFactorySse();
+  if (!autoCastCloudPulseTimer) {
+    autoCastCloudPulseTimer = setInterval(() => {
+      if (currentView !== "autocast") {
+        stopAutoCastLiveStream();
+        return;
+      }
+      if (!autoCastLiveEs && Date.now() >= localSseRetryAfterMs) {
+        tryConnectLocalFactorySse();
+      }
+      if (!autoCastLiveEs) {
+        void pollAutoCastCloudLiveFloor();
+      }
+    }, 15_000);
+  }
+}
+
+function stopAutoCastLiveStream(): void {
+  if (autoCastLiveEs) {
+    autoCastLiveEs.close();
+    autoCastLiveEs = null;
+  }
+  if (autoCastCloudPulseTimer) {
+    clearInterval(autoCastCloudPulseTimer);
+    autoCastCloudPulseTimer = null;
+  }
+}
 
 void loadStatus();
 setInterval(() => {

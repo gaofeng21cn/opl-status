@@ -1431,6 +1431,164 @@ export interface AutoCastDeadmanState {
   recentEvents: AutoCastDeadmanEvent[];
 }
 
+export type AutoCastLiveFloorCategory = "remake" | "new_prod" | "in_place_update" | "new_publish";
+
+export interface AutoCastLiveFloorGuardian {
+  online: boolean;
+  vaultMounted: boolean;
+  uptimeSeconds: number;
+  managedPoolsTotal: number;
+  poolsRunning: number;
+  poolsCompleted: number;
+  totalAutoHeals: number;
+  reapedOrphanLeases?: number;
+  lastHealSummary?: string | null;
+  lastHealSummaryEn?: string | null;
+}
+
+export interface AutoCastLiveFloorWorkloads {
+  remake: {
+    total: number;
+    completed: number;
+    inFlight: number;
+    remaining: number;
+    etaIso?: string | null;
+    etaLabel: string;
+    etaLabelEn?: string;
+    reason: string;
+    reasonEn?: string;
+  };
+  newProd: {
+    total: number;
+    completed: number;
+    inFlight: number;
+    remaining: number;
+    etaLabel: string;
+    etaLabelEn?: string;
+    note: string;
+    noteEn?: string;
+  };
+  inPlaceUpdate: {
+    total: number;
+    completed: number;
+    readyOnVault: number;
+    inFlight: number;
+    remaining: number;
+    etaLabel: string;
+    etaLabelEn?: string;
+    note: string;
+    noteEn?: string;
+  };
+  newPublish: {
+    totalQueued: number;
+    dailyQuotaPerAccount: number;
+    activeAccounts: number;
+    nextWindowLabel: string;
+    nextWindowLabelEn?: string;
+  };
+}
+
+export interface AutoCastLiveFloorStage {
+  id: string;
+  index: number;
+  name: string;
+  nameEn?: string;
+  activeCount: number;
+  completedToday: number;
+  capacitySlots: number;
+  bottleneck?: boolean;
+  detail: string;
+  detailEn?: string;
+}
+
+export interface AutoCastLiveFloorNode {
+  nodeId: string;
+  title: string;
+  titleEn?: string;
+  role: string;
+  roleEn?: string;
+  chipLabel: string;
+  online: boolean;
+  state: HealthState;
+  busySlots: number;
+  totalSlots: number;
+  cpuLoad1?: number | null;
+  cpuCores?: number | null;
+  memUsedGib?: number | null;
+  memTotalGib?: number | null;
+  gpuName?: string | null;
+  gpuUtilPct?: number | null;
+  vramUsedMib?: number | null;
+  vramTotalMib?: number | null;
+  tempC?: number | null;
+  powerW?: number | null;
+  activeTaskSummary: string;
+  activeTaskSummaryEn?: string;
+  slotLabels: string[];
+}
+
+export interface AutoCastLiveFloorWorkerPool {
+  poolId: string;
+  label: string;
+  labelEn?: string;
+  nodeId: string;
+  category: AutoCastLiveFloorCategory;
+  state: "running" | "completed" | "standby" | "backoff" | "waiting_vault" | "offline" | (string & {});
+  workers: number;
+  completedCount: number;
+  totalCount: number;
+  restartCount: number;
+  currentItem?: string | null;
+  currentStageId: string;
+  heartbeatAgeSec?: number | null;
+  detail: string;
+  detailEn?: string;
+}
+
+export interface AutoCastLiveFloorEpisode {
+  key: string;
+  accountId: string;
+  accountLabel: string;
+  accountLabelEn?: string;
+  seriesTitle: string;
+  seriesTitleEn?: string;
+  episodeTitle: string;
+  episodeTitleEn?: string;
+  category: AutoCastLiveFloorCategory;
+  nodeId: string;
+  stageIndex: number;
+  stageId: string;
+  status: "running" | "sealed" | "queued" | "attention" | (string & {});
+  qaScore50?: number | null;
+  motionL1?: number | null;
+  shotCount?: number | null;
+  f0Hz?: number | null;
+  lufs?: number | null;
+  videoSha12?: string | null;
+  noteId?: string | null;
+  heartbeatAgeSec?: number | null;
+  detail: string;
+  detailEn?: string;
+}
+
+export interface AutoCastLiveFloorPayload {
+  schema?: string;
+  collectorHost: string;
+  collectedAt: string;
+  localSsePort?: number;
+  activeWorkCount: number;
+  guardian: AutoCastLiveFloorGuardian;
+  workloads: AutoCastLiveFloorWorkloads;
+  stages: AutoCastLiveFloorStage[];
+  nodes: AutoCastLiveFloorNode[];
+  workerPools: AutoCastLiveFloorWorkerPool[];
+  activeEpisodes: AutoCastLiveFloorEpisode[];
+}
+
+export interface AutoCastStoredLiveFloorSnapshot extends AutoCastLiveFloorPayload {
+  receivedAt: string;
+}
+
 export interface AutoCastView {
   tenantSub?: string;
   ownerEmail: string;
@@ -1440,6 +1598,7 @@ export interface AutoCastView {
   staleRunningMinutes: number;
   prodSyncMinutes: number | null;
   pubSyncMinutes: number | null;
+  liveFloorSyncSeconds?: number | null;
   funnel: {
     totalSeries: number;
     plannedEpisodes: number;
@@ -1459,6 +1618,7 @@ export interface AutoCastView {
   matrix?: AutoCastMatrixView;
   production: AutoCastStoredProductionSnapshot | null;
   publish: AutoCastStoredPublishSnapshot | null;
+  liveFloor?: AutoCastStoredLiveFloorSnapshot | null;
   reconciledSeries: AutoCastReconciledSeries[];
   upgradeCandidates: AutoCastUpgradeCandidate[];
   history: AutoCastHistoryDay[];
