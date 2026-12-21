@@ -215,6 +215,8 @@ export function dataSourceModeLabel(mode?: string): string {
   switch (mode) {
     case "live_api":
       return tr("API 实时", "Live API");
+    case "bill_derived":
+      return tr("账单联动", "Bill-Synced");
     case "manual_snapshot":
       return tr("手工校对", "Manual Snapshot");
     case "baseline":

@@ -73,6 +73,10 @@
   .pack-grid-2 {
     grid-template-columns: minmax(0, 1fr);
   }
+  .kpi-card {
+    grid-row: auto;
+    grid-template-rows: auto;
+  }
   .host-details-panel,
   .region-card {
     max-width: 100%;

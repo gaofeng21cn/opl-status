@@ -100,6 +100,8 @@ export const INSTANCE_CONFIG = {
       publicTextEn: "Service Availability & Uptime History",
       adminText: "Infrastructure & Host Status Matrix",
       adminTextEn: "Infrastructure & Host Status Matrix",
+      vantageText: "",
+      vantageTextEn: "",
     },
     headlines: {
       operational: {

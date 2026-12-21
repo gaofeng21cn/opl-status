@@ -192,6 +192,8 @@ export interface ServiceDefinition {
   pushProbeKey?: string;
   backupPrefix?: string;
   runnerMatch?: string;
+  probeTag?: string;
+  probeTagEn?: string;
   description: string;
   descriptionEn?: string;
   publicDescription?: string;
@@ -414,9 +416,22 @@ export interface TencentTrafficPackageItem {
   status?: string;
 }
 
+export type TencentBalanceSourceMode = "live_api" | "bill_derived" | "manual_snapshot" | "baseline";
+
+export interface TencentBalanceAnchor {
+  date: string;
+  month: string;
+  balanceCny: number;
+  monthSpendCny: number;
+}
+
 export interface TencentBillingSnapshot {
   updatedAt: string;
   sourceMode: "live_api" | "manual_snapshot" | "baseline";
+  balanceSourceMode?: TencentBalanceSourceMode;
+  spendSourceMode?: "live_api" | "manual_snapshot" | "baseline";
+  balanceAnchor?: TencentBalanceAnchor;
+  settledMonthSpend?: Record<string, number>;
   apiConfigured: boolean;
   lastError?: string;
   month: string;

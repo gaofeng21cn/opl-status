@@ -26,6 +26,8 @@ export interface ServiceViewItem {
   visibility: ServiceVisibility;
   kind: string;
   endpoint?: string;
+  probeTag?: string;
+  probeTagEn?: string;
   description: string;
   descriptionEn?: string;
   state: HealthState;
@@ -673,6 +675,8 @@ export async function queryServiceViews(
       visibility: svc.visibility,
       kind: svc.kind,
       endpoint: svc.endpoint,
+      ...(svc.probeTag ? { probeTag: svc.probeTag } : {}),
+      ...(svc.probeTagEn ? { probeTagEn: svc.probeTagEn } : {}),
       description: includePrivate ? svc.description : (svc.publicDescription ?? svc.description),
       descriptionEn: includePrivate
         ? svc.descriptionEn

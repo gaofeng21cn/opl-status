@@ -199,6 +199,25 @@
   height: 7px;
 }
 
+.matrix-vantage-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  font-weight: 530;
+}
+
+.vantage-pill-icon {
+  width: 12px;
+  height: 12px;
+  opacity: 0.78;
+}
+
 .matrix-toolbar-right {
   display: inline-flex;
   align-items: center;
@@ -235,7 +254,7 @@
 
 .kpi-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(225px, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -244,13 +263,21 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
   padding: 15px 17px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  display: grid;
+  grid-row: span 4;
+  grid-template-rows: subgrid;
+  row-gap: 6px;
+  align-items: start;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
   box-shadow: var(--shadow-card);
+}
+
+@media (max-width: 1060px) and (min-width: 681px) {
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .kpi-label {
@@ -263,6 +290,10 @@
   min-width: 0;
 }
 
+.kpi-tip-badge {
+  cursor: help;
+}
+
 .kpi-value {
   font-size: 1.42rem;
   font-weight: 680;
@@ -270,6 +301,13 @@
   font-variant-numeric: tabular-nums;
   min-width: 0;
   overflow-wrap: anywhere;
+  align-self: center;
+}
+
+.kpi-value-nowrap {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .kpi-sub {
@@ -278,20 +316,62 @@
   font-variant-numeric: tabular-nums;
   min-width: 0;
   overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.kpi-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  align-self: end;
+  padding-top: 2px;
+}
+
+.kpi-foot-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.73rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.kpi-jump-link {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--bp-accent);
+  font-family: inherit;
+  font-size: 0.73rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.kpi-jump-link:hover {
+  text-decoration: underline;
 }
 
 .budget-meter {
-  height: 6px;
+  height: 5px;
   border-radius: 999px;
   background: var(--bg-subtle);
   overflow: hidden;
-  margin-top: 2px;
 }
 
 .budget-meter-fill {
   height: 100%;
   border-radius: 999px;
   background: var(--accent);
+}
+
+.budget-meter-fill.is-ok {
+  background: var(--ok);
+}
+
+.budget-meter-fill.is-subtle {
+  background: color-mix(in srgb, var(--bp-accent) 62%, var(--idle));
 }
 
 .budget-meter-fill.warn {
@@ -328,6 +408,12 @@
 .badge-bad {
   background: var(--bad-soft);
   color: var(--bad-ink);
+}
+
+.badge-info {
+  background: var(--bp-accent-soft);
+  color: var(--bp-accent);
+  border: 1px solid var(--bp-accent-border);
 }
 
 .badge-neutral {
@@ -773,6 +859,28 @@
   border-color: var(--bp-accent-border);
 }
 
+.endpoint-tag-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.endpoint-probe-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  font-weight: 560;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
 .endpoint-ext-icon {
   width: 11px;
   height: 11px;
@@ -851,6 +959,17 @@
   background: var(--bad);
 }
 
+.bar-cell[data-state="unmonitored"] {
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--idle) 42%, transparent) 0,
+    color-mix(in srgb, var(--idle) 42%, transparent) 2px,
+    color-mix(in srgb, var(--bg-subtle) 65%, transparent) 2px,
+    color-mix(in srgb, var(--bg-subtle) 65%, transparent) 4px
+  );
+  opacity: 0.72;
+}
+
 .bar-cell:hover,
 .bar-cell:focus-visible {
   transform: scaleY(1.16);
@@ -902,11 +1021,31 @@
   background: var(--text-primary);
   color: var(--bg-card);
   font-size: 0.77rem;
-  line-height: 1.45;
+  line-height: 1.48;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
   min-width: 215px;
   max-width: 310px;
   font-variant-numeric: tabular-nums;
+}
+
+.bar-tooltip.is-info-tip {
+  min-width: 200px;
+  max-width: 348px;
+}
+
+.tip-body {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  opacity: 0.95;
+}
+
+.tip-list {
+  margin: 0;
+  padding-left: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  opacity: 0.95;
 }
 
 .tip-title {

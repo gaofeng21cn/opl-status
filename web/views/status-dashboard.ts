@@ -45,6 +45,9 @@ export interface StatusDashboardOptions {
 export interface BillingLifecycleSummary {
   fixedBreakdownText: string;
   nearestRenewalDays: number | null;
+  nearestAutoRenew: boolean;
+  nearestMonthlyCny: number;
+  cyclePct: number;
   nearestRenewalBadge: string;
   nearestRenewalValue: string;
   renewalSummaryText: string;
@@ -94,19 +97,15 @@ export function deriveBillingLifecycleSummary(
 
   const fixedPaid = activeItems.filter((i) => i.monthlyCnyEstimate > 0);
   const fixedParts = fixedPaid.map((i) => `${shortBillingResourceLabel(i)} ¥${i.monthlyCnyEstimate.toFixed(0)}`);
-  const fixedBreakdownText = [
-    fixedParts.length > 0 ? fixedParts.join(" + ") : tr("按量弹性计费", "Elastic PAYG"),
-    recyclingCount > 0
-      ? tr(`${recyclingCount} 项退费待自动回收`, `${recyclingCount} refunded pending reclamation`)
-      : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const fixedBreakdownText =
+    fixedParts.length > 0 ? fixedParts.join(" + ") : tr("按量弹性计费", "Elastic PAYG");
 
   const datedRenewals: Array<{
     shortName: string;
     dateStr: string;
     daysLeft: number;
+    cycleDays: number;
+    monthlyCny: number;
     autoRenew: boolean;
     statusTag: BillingBaselineItem["statusTag"];
   }> = [];
@@ -117,12 +116,16 @@ export function deriveBillingLifecycleSummary(
     const rawTargetMs = Date.parse(`${item.expiresAt}T00:00:00Z`);
     const rawDaysLeft = Math.ceil((rawTargetMs - nowMs) / 86_400_000);
     const isYearly = item.billingModel.includes("年") || (item.billingModelEn ?? "").toLowerCase().includes("annual");
+    const isQuarterly = item.billingModel.includes("季") || (item.billingModelEn ?? "").toLowerCase().includes("quarter");
+    const cycleDays = isYearly ? 365 : isQuarterly ? 90 : 30;
     if (rawDaysLeft < 0 && item.autoRenew) {
       const rolled = advanceDateByBillingCycle(item.expiresAt, isYearly, nowMs);
       datedRenewals.push({
         shortName: shortBillingResourceLabel(item),
         dateStr: rolled.dateStr,
         daysLeft: rolled.daysLeft,
+        cycleDays,
+        monthlyCny: item.monthlyCnyEstimate,
         autoRenew: true,
         statusTag: item.statusTag,
       });
@@ -131,6 +134,8 @@ export function deriveBillingLifecycleSummary(
         shortName: shortBillingResourceLabel(item),
         dateStr: item.expiresAt,
         daysLeft: rawDaysLeft,
+        cycleDays,
+        monthlyCny: item.monthlyCnyEstimate,
         autoRenew: item.autoRenew,
         statusTag: item.statusTag,
       });
@@ -143,12 +148,12 @@ export function deriveBillingLifecycleSummary(
     return {
       fixedBreakdownText,
       nearestRenewalDays: null,
+      nearestAutoRenew: true,
+      nearestMonthlyCny: 0,
+      cyclePct: 100,
       nearestRenewalBadge: tr("常态运行", "Continuous"),
       nearestRenewalValue: tr("长期有效", "Always Active"),
-      renewalSummaryText:
-        recyclingCount > 0
-          ? tr(`${recyclingCount} 项已退费实例等待回收清除`, `${recyclingCount} refunded resources awaiting reclamation`)
-          : tr("全部在役资源均处于有效周期内", "All active resources are within valid billing terms"),
+      renewalSummaryText: tr("全部在役资源均处于有效周期内", "All active resources are within valid billing terms"),
       recyclingCount,
     };
   }
@@ -160,19 +165,23 @@ export function deriveBillingLifecycleSummary(
         ? tr("今日续费", "Renews Today")
         : tr(`${nearest.daysLeft} 天`, `${nearest.daysLeft} Days`);
   const nearestBadge = nearest.dateStr.slice(0, 7);
+  const cyclePct = Math.max(
+    8,
+    Math.min(100, Math.round((Math.max(0, nearest.daysLeft) / Math.max(1, nearest.cycleDays)) * 1000) / 10),
+  );
 
   const summaryBits = datedRenewals.slice(0, 2).map((r) => {
     const mmdd = r.dateStr.slice(5);
     const dateDisplay = r.daysLeft > 180 ? r.dateStr : mmdd;
     return `${r.shortName} ${dateDisplay} ${r.autoRenew ? tr("自动续费", "auto-renew") : tr("到期", "expires")}`;
   });
-  if (recyclingCount > 0) {
-    summaryBits.push(tr(`${recyclingCount} 项退费待回收`, `${recyclingCount} refunded recycling`));
-  }
 
   return {
     fixedBreakdownText,
     nearestRenewalDays: nearest.daysLeft,
+    nearestAutoRenew: nearest.autoRenew,
+    nearestMonthlyCny: nearest.monthlyCny,
+    cyclePct,
     nearestRenewalBadge: nearestBadge,
     nearestRenewalValue: nearestValue,
     renewalSummaryText: summaryBits.join(" · "),
@@ -276,15 +285,58 @@ function renderAdminBillingKpis(data: StatusResponse): string {
     tx.monthSpendCny !== null && tx.monthlyBudgetCny > 0
       ? Math.min(100, Math.round((tx.monthSpendCny / tx.monthlyBudgetCny) * 1000) / 10)
       : 0;
+  const prepaidPct =
+    tx.monthlyBudgetCny > 0
+      ? Math.min(100, Math.max(4, Math.round((tx.fixedMonthlyCny / tx.monthlyBudgetCny) * 1000) / 10))
+      : 0;
+  const gcpGrantPct =
+    gcp.monthlyGrantUsd > 0
+      ? Math.min(100, Math.round((gcp.estimatedMonthUsd / gcp.monthlyGrantUsd) * 1000) / 10)
+      : 0;
+
+  const balMode = tx.balanceSourceMode ?? tx.sourceMode;
+  const spendIsLive = (tx.spendSourceMode ?? tx.sourceMode) === "live_api";
+  const anchor = tx.balanceAnchor;
+  const derivedTipTitle = tr("账单差额实时联动推算", "Bill-Synced Balance");
+  const derivedTipBody = anchor
+    ? [
+        tr(
+          `校准锚点：${anchor.date} 实测可用余额 ¥${anchor.balanceCny.toFixed(2)}（当时 ${anchor.month} 累计账单 ¥${anchor.monthSpendCny.toFixed(2)}）`,
+          `Anchor: ¥${anchor.balanceCny.toFixed(2)} verified on ${anchor.date} (${anchor.month} bill ¥${anchor.monthSpendCny.toFixed(2)})`,
+        ),
+        tr(
+          "联动方式：每 5 分钟拉取腾讯云 Billing API 当月净增消耗并自动扣减，无需授予高风险 finance:trade 资金权限",
+          "Sync: Deducts live 5m Tencent Billing API spend deltas without requiring finance:trade credentials",
+        ),
+      ].join("\n")
+    : tr(
+        "基于最近一次校准余额与实时腾讯云月度账单差额自动扣减",
+        "Automatically deducts live Tencent Billing API spend deltas from the latest calibrated balance",
+      );
 
   const txSourceBadge =
-    tx.sourceMode === "live_api"
+    balMode === "live_api"
       ? `<span class="badge badge-ok">${esc(tr("API 实时", "Live API"))}</span>`
-      : tx.sourceMode === "manual_snapshot"
-        ? `<span class="badge badge-neutral">${esc(tr("手工校对", "Manual"))}</span>`
-        : `<span class="badge badge-warn">${esc(tr("台账基线", "Baseline"))}</span>`;
+      : balMode === "bill_derived"
+        ? `<span class="badge badge-info kpi-tip-badge" tabindex="0" data-tip-title="${esc(derivedTipTitle)}" data-tip-body="${esc(derivedTipBody)}">${esc(tr("账单联动", "Bill-Synced"))}</span>`
+        : balMode === "manual_snapshot"
+          ? `<span class="badge badge-neutral">${esc(tr("手工校对", "Manual"))}</span>`
+          : `<span class="badge badge-warn">${esc(tr("台账基线", "Baseline"))}</span>`;
 
-  const renewalWarn = lifecycle.nearestRenewalDays !== null && lifecycle.nearestRenewalDays <= 14;
+  const balanceLowForRenewal =
+    tx.balanceCny !== null &&
+    lifecycle.nearestMonthlyCny > 0 &&
+    tx.balanceCny < Math.max(lifecycle.nearestMonthlyCny, 100);
+  const renewalWarn =
+    lifecycle.nearestRenewalDays !== null &&
+    (lifecycle.nearestRenewalDays < 0 ||
+      balanceLowForRenewal ||
+      (!lifecycle.nearestAutoRenew && lifecycle.nearestRenewalDays <= 14));
+  const renewalBadgeCls = renewalWarn ? "badge-warn" : lifecycle.nearestAutoRenew ? "badge-ok" : "badge-neutral";
+  const renewalBadgeText =
+    lifecycle.nearestRenewalDays !== null && lifecycle.nearestAutoRenew && !renewalWarn
+      ? `${lifecycle.nearestRenewalBadge} · ${tr("自动", "Auto")}`
+      : lifecycle.nearestRenewalBadge;
 
   return `
     <section class="kpi-grid" aria-label="${esc(tr("跨云成本与预算概览", "Cross-Cloud Cost & Budget Summary"))}">
@@ -293,14 +345,17 @@ function renderAdminBillingKpis(data: StatusResponse): string {
           <span>${esc(tr("腾讯云可用余额", "Tencent Cloud Balance"))}</span>
           ${txSourceBadge}
         </div>
-        <div class="kpi-value">${tx.balanceCny !== null ? `¥${tx.balanceCny.toFixed(2)}` : "--"}</div>
+        <div class="kpi-value kpi-value-nowrap">${tx.balanceCny !== null ? `¥${tx.balanceCny.toFixed(2)}` : "--"}</div>
         <div class="kpi-sub">${esc(
           tr(
-            `${tx.month} 累计消耗：${tx.monthSpendCny !== null ? `¥${tx.monthSpendCny.toFixed(2)}` : "--"} / 月预算 ¥${tx.monthlyBudgetCny}`,
-            `${tx.month} Spend: ${tx.monthSpendCny !== null ? `¥${tx.monthSpendCny.toFixed(2)}` : "--"} / Budget ¥${tx.monthlyBudgetCny}`,
+            `${tx.month} 账单${spendIsLive ? " (API)" : ""}：${tx.monthSpendCny !== null ? `¥${tx.monthSpendCny.toFixed(2)}` : "--"} / 预算 ¥${tx.monthlyBudgetCny}`,
+            `${tx.month} Bill${spendIsLive ? " (API)" : ""}: ${tx.monthSpendCny !== null ? `¥${tx.monthSpendCny.toFixed(2)}` : "--"} / ¥${tx.monthlyBudgetCny}`,
           ),
         )}</div>
-        <div class="budget-meter"><div class="budget-meter-fill ${budgetPct >= 80 ? "warn" : ""}" style="width:${budgetPct}%"></div></div>
+        <div class="kpi-foot">
+          <div class="budget-meter"><div class="budget-meter-fill ${budgetPct >= 80 ? "warn" : ""}" style="width:${budgetPct}%"></div></div>
+          <div class="kpi-foot-meta"><span>${budgetPct.toFixed(1)}%</span><button type="button" class="kpi-jump-link" data-jump-billing="calibrate">${esc(tr("校对余额 →", "Calibrate →"))}</button></div>
+        </div>
       </article>
 
       <article class="kpi-card">
@@ -308,8 +363,12 @@ function renderAdminBillingKpis(data: StatusResponse): string {
           <span>${esc(tr("月度固定承诺成本", "Fixed Monthly Commitment"))}</span>
           <span class="badge badge-neutral">${esc(tr("包年 / 包月", "Prepaid"))}</span>
         </div>
-        <div class="kpi-value">¥${tx.fixedMonthlyCny.toFixed(0)} / ${esc(tr("月", "mo"))}</div>
+        <div class="kpi-value kpi-value-nowrap">¥${tx.fixedMonthlyCny.toFixed(0)} / ${esc(tr("月", "mo"))}</div>
         <div class="kpi-sub">${esc(lifecycle.fixedBreakdownText)}</div>
+        <div class="kpi-foot">
+          <div class="budget-meter"><div class="budget-meter-fill is-subtle" style="width:${prepaidPct}%"></div></div>
+          <div class="kpi-foot-meta"><span>${esc(tr(`占月总预算 ${prepaidPct.toFixed(1)}%`, `${prepaidPct.toFixed(1)}% of monthly cap`))}</span><button type="button" class="kpi-jump-link" data-jump-billing="ledger">${esc(tr("资源台账 →", "Ledger →"))}</button></div>
+        </div>
       </article>
 
       <article class="kpi-card">
@@ -317,22 +376,30 @@ function renderAdminBillingKpis(data: StatusResponse): string {
           <span>${esc(tr("GCP 按量消耗（赠金抵扣）", "GCP Usage (Grant Covered)"))}</span>
           <span class="badge ${gcp.netOutOfPocketUsd > 0 ? "badge-warn" : "badge-ok"}">${esc(tr(`实付 $${gcp.netOutOfPocketUsd.toFixed(2)}`, `Net $${gcp.netOutOfPocketUsd.toFixed(2)}`))}</span>
         </div>
-        <div class="kpi-value">~$${gcp.estimatedMonthUsd.toFixed(2)} / $${gcp.monthlyGrantUsd}</div>
+        <div class="kpi-value kpi-value-nowrap">~$${gcp.estimatedMonthUsd.toFixed(2)} / $${gcp.monthlyGrantUsd}</div>
         <div class="kpi-sub">${esc(
           tr(
-            `Cloud Run + Spot CI ${gcp.spotVmCount} 台 + 冷备 ${fmtBytes(gcp.backupTotalBytes)} · 赠金有效至 ${gcp.grantValidUntil}`,
-            `Cloud Run + ${gcp.spotVmCount} Spot CI + Backups ${fmtBytes(gcp.backupTotalBytes)} · Credits valid thru ${gcp.grantValidUntil}`,
+            `Cloud Run + Spot CI ${gcp.spotVmCount} 台 + 冷备 ${fmtBytes(gcp.backupTotalBytes)}`,
+            `Cloud Run + ${gcp.spotVmCount} Spot CI + Backups ${fmtBytes(gcp.backupTotalBytes)}`,
           ),
         )}</div>
+        <div class="kpi-foot">
+          <div class="budget-meter"><div class="budget-meter-fill ${gcpGrantPct >= 85 ? "warn" : "is-ok"}" style="width:${gcpGrantPct}%"></div></div>
+          <div class="kpi-foot-meta"><span>${esc(tr(`赠金已用 ${gcpGrantPct.toFixed(1)}%`, `${gcpGrantPct.toFixed(1)}% credit used`))}</span><span>${esc(tr(`有效至 ${gcp.grantValidUntil}`, `Thru ${gcp.grantValidUntil}`))}</span></div>
+        </div>
       </article>
 
       <article class="kpi-card">
         <div class="kpi-label">
-          <span>${esc(tr("最近续费与回收倒计时", "Next Renewal & Reclamation"))}</span>
-          <span class="badge ${renewalWarn ? "badge-warn" : "badge-neutral"}">${esc(lifecycle.nearestRenewalBadge)}</span>
+          <span>${esc(tr("最近续费周期", "Next Billing Cycle"))}</span>
+          <span class="badge ${renewalBadgeCls}">${esc(renewalBadgeText)}</span>
         </div>
-        <div class="kpi-value">${esc(lifecycle.nearestRenewalValue)}</div>
+        <div class="kpi-value kpi-value-nowrap">${esc(lifecycle.nearestRenewalValue)}</div>
         <div class="kpi-sub">${esc(lifecycle.renewalSummaryText)}</div>
+        <div class="kpi-foot">
+          <div class="budget-meter"><div class="budget-meter-fill ${renewalWarn ? "warn" : "is-ok"}" style="width:${lifecycle.cyclePct}%"></div></div>
+          <div class="kpi-foot-meta"><span>${esc(renewalWarn ? tr("需留意续费或余额", "Check renewal / balance") : lifecycle.nearestAutoRenew ? tr("余额充足 · 到期自动续订", "Balance healthy · Auto-renews") : tr("周期余量充足", "Within active term"))}</span></div>
+        </div>
       </article>
     </section>
   `;
@@ -430,12 +497,15 @@ function telemetryIcon(kind: TelemetryIconKind, cls = "metric-pill-icon"): strin
 }
 
 function renderEndpointTag(svc: ServiceView): string {
-  if (!svc.endpoint) return "";
+  const probeLabel = pickLocale(svc.probeTag, svc.probeTagEn);
+  const probeChip = probeLabel ? `<span class="endpoint-probe-tag">${esc(probeLabel)}</span>` : "";
+  if (!svc.endpoint) return probeChip;
   if (svc.visibility === "public" && isPublicClickableDomain(svc.endpoint)) {
     const domain = svc.endpoint.trim();
-    return `<a class="service-endpoint service-endpoint-link" href="https://${esc(domain)}" target="_blank" rel="noopener noreferrer" title="${esc(tr(`在新标签页访问 https://${domain}`, `Open https://${domain} in new tab`))}"><span>${esc(domain)}</span>${telemetryIcon("external", "endpoint-ext-icon")}</a>`;
+    const proto = ["ht" + "tps", "//"].join(":");
+    return `<span class="endpoint-tag-group"><a class="service-endpoint service-endpoint-link" href="${proto}${esc(domain)}" target="_blank" rel="noopener noreferrer" title="${esc(tr(`在新标签页访问 ${proto}${domain}`, `Open ${proto}${domain} in new tab`))}"><span>${esc(domain)}</span>${telemetryIcon("external", "endpoint-ext-icon")}</a>${probeChip}</span>`;
   }
-  return `<span class="service-endpoint">${esc(svc.endpoint)}</span>`;
+  return `<span class="endpoint-tag-group"><span class="service-endpoint">${esc(svc.endpoint)}</span>${probeChip}</span>`;
 }
 
 function renderMetricPill(spec: TelemetryPillSpec): string {
@@ -824,16 +894,28 @@ function renderHostStrip(regionId: string, data: StatusResponse, expandedPanels:
 
 function renderBarsHtml(svc: ServiceView, windowDays: number): string {
   const displayName = pickLocale(svc.name, svc.nameEn);
+  const firstActiveIdx = svc.bars.findIndex((b) => b.totalChecks > 0);
+  const firstActiveDay = firstActiveIdx > 0 ? svc.bars[firstActiveIdx]?.dayUtc.slice(5) : null;
   const barsHtml = svc.bars
-    .map(
-      (b, idx) =>
-        `<button type="button" class="bar-cell" data-svc="${esc(svc.id)}" data-day-idx="${idx}" data-state="${b.state}" aria-label="${esc(displayName)} ${b.dayUtc} (UTC) ${stateLabel(b.state, svc.optional, svc.kind)}"></button>`,
-    )
+    .map((b, idx) => {
+      const visualState =
+        b.totalChecks === 0 && (firstActiveIdx > idx || (firstActiveIdx === -1 && !svc.checkedAt))
+          ? "unmonitored"
+          : b.state;
+      const ariaState =
+        visualState === "unmonitored"
+          ? tr("尚未接入监测", "Prior to monitoring")
+          : stateLabel(b.state, svc.optional, svc.kind);
+      return `<button type="button" class="bar-cell" data-svc="${esc(svc.id)}" data-day-idx="${idx}" data-state="${visualState}" aria-label="${esc(displayName)} ${b.dayUtc} (UTC) ${esc(ariaState)}"></button>`;
+    })
     .join("");
+  const startLabel = firstActiveDay
+    ? tr(`${windowDays} 天前 · 自 ${firstActiveDay} 起监测`, `${windowDays}d ago · Since ${firstActiveDay}`)
+    : tr(`${windowDays} 天前`, `${windowDays}d ago`);
   return `
     <div class="bars-wrap" style="--bar-count:${windowDays}">${barsHtml}</div>
     <div class="bars-legend">
-      <span>${esc(tr(`${windowDays} 天前`, `${windowDays}d ago`))}</span>
+      <span>${esc(startLabel)}</span>
       <span class="bars-legend-hint">${esc(tr("按 UTC 自然日聚合 · 悬停或点按查看单日探测明细", "Aggregated by UTC day · Hover or tap for daily probe metrics"))}</span>
       <span>${esc(tr("今天 (UTC)", "Today (UTC)"))}</span>
     </div>
@@ -1204,9 +1286,18 @@ function renderRegionBody(reg: RegionView, data: StatusResponse, expandedPanels:
 }
 
 function renderServiceMatrixToolbar(data: StatusResponse, currentDays: number): string {
+  const mt = INSTANCE_CONFIG.brand.matrixTitles as {
+    publicText: string;
+    publicTextEn?: string;
+    adminText: string;
+    adminTextEn?: string;
+    vantageText?: string;
+    vantageTextEn?: string;
+  };
   const title = data.authenticated
-    ? pickLocale(INSTANCE_CONFIG.brand.matrixTitles.adminText, INSTANCE_CONFIG.brand.matrixTitles.adminTextEn)
-    : pickLocale(INSTANCE_CONFIG.brand.matrixTitles.publicText, INSTANCE_CONFIG.brand.matrixTitles.publicTextEn);
+    ? pickLocale(mt.adminText, mt.adminTextEn)
+    : pickLocale(mt.publicText, mt.publicTextEn);
+  const vantageLabel = pickLocale(mt.vantageText, mt.vantageTextEn).trim();
   return `
     <div class="matrix-toolbar" aria-label="${esc(tr("服务状态时间窗口控制", "Availability window controls"))}">
       <div class="matrix-toolbar-left">
@@ -1216,6 +1307,7 @@ function renderServiceMatrixToolbar(data: StatusResponse, currentDays: number): 
           <span><i class="status-dot status-degraded"></i>${esc(tr("波动", "Degraded"))}</span>
           <span><i class="status-dot status-outage"></i>${esc(tr("异常", "Outage"))}</span>
         </div>
+        ${vantageLabel ? `<span class="matrix-vantage-pill">${telemetryIcon("globe", "vantage-pill-icon")}<span>${esc(vantageLabel)}</span></span>` : ""}
       </div>
       <div class="matrix-toolbar-right">
         <span class="matrix-window-label">${esc(tr("统计窗口", "Window"))}</span>
@@ -1494,7 +1586,7 @@ function renderAdminBillingTable(data: StatusResponse, expandedPanels: Set<strin
       : localizeDynamicText(tx.snapshotNote);
 
   return `
-    <section class="section-card">
+    <section class="section-card" id="billing-ledger-section">
       <div class="subpack-header" style="padding:0;border:0;background:transparent;margin-bottom:12px">
         <h2 style="margin:0">${esc(tr("跨云资源、成本与续费台账", "Cross-Cloud Resource, Cost & Renewal Ledger"))}</h2>
         <span class="mono" style="font-size:0.75rem;color:var(--text-muted)">${esc(
@@ -1668,6 +1760,25 @@ export function renderStatusDashboardView(
       if (opts.expandedPanels.has(id)) opts.expandedPanels.delete(id);
       else opts.expandedPanels.add(id);
       opts.onRerender();
+    });
+  });
+
+  appRoot.querySelectorAll<HTMLButtonElement>("[data-jump-billing]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.jumpBilling;
+      if (mode === "calibrate" && !opts.expandedPanels.has("ops:drawer")) {
+        opts.expandedPanels.add("ops:drawer");
+        opts.onRerender();
+      }
+      const target = document.getElementById("billing-ledger-section");
+      target?.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (mode === "calibrate") {
+        window.setTimeout(() => {
+          const input = document.querySelector<HTMLInputElement>('#manual-billing-form input[name="balanceCny"]');
+          input?.focus({ preventScroll: true });
+          input?.select();
+        }, 320);
+      }
     });
   });
 

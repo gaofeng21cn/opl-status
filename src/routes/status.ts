@@ -273,6 +273,8 @@ async function buildLivePublicFallbackViews(
       visibility: svc.visibility,
       kind: svc.kind,
       endpoint: svc.endpoint,
+      ...(svc.probeTag ? { probeTag: svc.probeTag } : {}),
+      ...(svc.probeTagEn ? { probeTagEn: svc.probeTagEn } : {}),
       description: svc.publicDescription ?? svc.description,
       descriptionEn: svc.publicDescriptionEn ?? (!svc.publicDescription ? svc.descriptionEn : undefined),
       state: rec.state,
@@ -810,23 +812,35 @@ export async function handleAdminBillingSnapshot(request: Request, env: Env): Pr
   const nowIso = new Date().toISOString();
   const existing = await getBillingSnapshot<TencentBillingSnapshot>(env.DB, "tencent_cloud");
   const baseBudget = Number(env.TENCENT_MONTHLY_BUDGET_CNY || TENCENT_STATIC_BASELINE.monthlyBudgetCny) || 2500;
+  const nextBalance =
+    typeof input.balanceCny === "number" && Number.isFinite(input.balanceCny)
+      ? Math.round(input.balanceCny * 100) / 100
+      : existing?.balanceCny ?? TENCENT_STATIC_BASELINE.balanceCny;
+  const nextSpend =
+    typeof input.monthSpendCny === "number" && Number.isFinite(input.monthSpendCny)
+      ? Math.round(input.monthSpendCny * 100) / 100
+      : existing?.monthSpendCny ?? TENCENT_STATIC_BASELINE.monthSpendCny;
   const snapshot: TencentBillingSnapshot = {
     updatedAt: nowIso,
     sourceMode: "manual_snapshot",
+    balanceSourceMode: "manual_snapshot",
+    spendSourceMode: existing?.spendSourceMode === "live_api" ? "live_api" : "manual_snapshot",
+    balanceAnchor: {
+      date: nowIso.slice(0, 10),
+      month: nowIso.slice(0, 7),
+      balanceCny: nextBalance,
+      monthSpendCny: nextSpend,
+    },
+    ...(existing?.settledMonthSpend ? { settledMonthSpend: existing.settledMonthSpend } : {}),
+    ...(existing?.trafficPackages ? { trafficPackages: existing.trafficPackages } : {}),
     apiConfigured: Boolean(env.TENCENTCLOUD_BILLING_SECRET_ID && env.TENCENTCLOUD_BILLING_SECRET_KEY),
     month: nowIso.slice(0, 7),
     monthlyBudgetCny:
       typeof input.monthlyBudgetCny === "number" && input.monthlyBudgetCny > 0
         ? input.monthlyBudgetCny
         : existing?.monthlyBudgetCny ?? baseBudget,
-    balanceCny:
-      typeof input.balanceCny === "number" && Number.isFinite(input.balanceCny)
-        ? Math.round(input.balanceCny * 100) / 100
-        : existing?.balanceCny ?? TENCENT_STATIC_BASELINE.balanceCny,
-    monthSpendCny:
-      typeof input.monthSpendCny === "number" && Number.isFinite(input.monthSpendCny)
-        ? Math.round(input.monthSpendCny * 100) / 100
-        : existing?.monthSpendCny ?? TENCENT_STATIC_BASELINE.monthSpendCny,
+    balanceCny: nextBalance,
+    monthSpendCny: nextSpend,
     fixedMonthlyCny: computeConfiguredFixedMonthlyCny(),
     idleMonthlyCny: 0,
     productBreakdown: existing?.productBreakdown ?? [],

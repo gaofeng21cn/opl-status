@@ -524,4 +524,183 @@ describe("Dual-Cloud Active-Passive Failover, Edge Federation, Email Fallback & 
     expect(rec.transitions).toHaveLength(1);
     expect(rec.transitions[0]?.eventType).toBe("incident_resolved");
   });
+
+  it("derives accurate Tencent balance via live bill deltas when finance:trade is withheld, supports cross-month rollover, and prioritizes newer manual snapshot anchors", async () => {
+    const { fetchLiveTencentBillingPayload, resolveTencentBalanceAnchor } = await import(
+      "../src/collectors/tencent-billing.ts"
+    );
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      TENCENTCLOUD_BILLING_SECRET_ID: "AKID_TEST_RO",
+      TENCENTCLOUD_BILLING_SECRET_KEY: "SECRET_TEST_RO",
+      TENCENT_MONTHLY_BUDGET_CNY: "2500",
+      ADMIN_ACCESS_TOKEN: "admin-secret-token-0123456789",
+      ADMIN_TOKEN_EMAIL: "admin@example.com",
+    });
+
+    const anchorBaseline = resolveTencentBalanceAnchor(null, {
+      snapshotDate: "2026-12-19",
+      balanceCny: 2883.59,
+      month: "2026-12",
+      monthSpendCny: 1023.89,
+    });
+    expect(anchorBaseline).toEqual({
+      date: "2026-12-19",
+      month: "2026-12",
+      balanceCny: 2883.59,
+      monthSpendCny: 1023.89,
+    });
+
+    const billCalls: string[] = [];
+    const mockTencentFetch: typeof fetch = async (_url, init) => {
+      const headers = new Headers(init?.headers);
+      const action = headers.get("X-TC-Action");
+      if (action === "DescribeAccountBalance") {
+        return new Response(
+          JSON.stringify({
+            Response: {
+              Error: {
+                Code: "UnauthorizedOperation.CamNoAuth",
+                Message: "you are not authorized to perform operation (finance:trade)",
+              },
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (action === "DescribeBillSummaryByProduct") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { BeginTime?: string };
+        const targetMonth = body.BeginTime ?? "2026-12";
+        billCalls.push(targetMonth);
+        if (targetMonth === "2026-12") {
+          return new Response(
+            JSON.stringify({
+              Response: {
+                SummaryTotal: {
+                  RealTotalCost: "1139.88000000",
+                  CashPayAmount: "1139.88000000",
+                },
+                SummaryOverview: [
+                  { BusinessCodeName: "Serverless 容器服务", RealTotalCost: "1015.57" },
+                  { BusinessCodeName: "轻量应用服务器", RealTotalCost: "150.00" },
+                ],
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            Response: {
+              SummaryTotal: {
+                RealTotalCost: "80.40000000",
+                CashPayAmount: "80.40000000",
+              },
+              SummaryOverview: [{ BusinessCodeName: "Serverless 容器服务", RealTotalCost: "80.40" }],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ Response: { InstanceTrafficPackageSet: [] } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+
+    // Seed existing snapshot carrying the 2026-12-19 console anchor
+    const seededExisting = {
+      updatedAt: "2026-12-19T08:00:00Z",
+      sourceMode: "live_api" as const,
+      balanceAnchor: anchorBaseline!,
+      apiConfigured: true,
+      month: "2026-12",
+      monthlyBudgetCny: 2500,
+      balanceCny: 2883.59,
+      monthSpendCny: 1023.89,
+      fixedMonthlyCny: 160,
+      idleMonthlyCny: 0,
+      productBreakdown: [],
+      snapshotNote: "seed",
+    };
+
+    // 1. Same-month live delta deduction: 2883.59 - (1139.88 - 1023.89) = 2767.60
+    const sameMonth = await fetchLiveTencentBillingPayload(
+      env,
+      "2026-12-21T02:30:00Z",
+      seededExisting,
+      mockTencentFetch,
+    );
+    expect(sameMonth.sourceMode).toBe("live_api");
+    expect(sameMonth.balanceSourceMode).toBe("bill_derived");
+    expect(sameMonth.spendSourceMode).toBe("live_api");
+    expect(sameMonth.monthSpendCny).toBe(1139.88);
+    expect(sameMonth.balanceCny).toBe(2767.6);
+    expect(sameMonth.snapshotNote).toContain("联动扣减账单净增 ¥115.99");
+
+    // 2. Cross-month rollover into 2027-01: settles 2026-12 (1139.88 - 1023.89 = 115.99) + 2027-01 (80.40) = 196.39 -> 2687.20
+    billCalls.length = 0;
+    const nextMonth = await fetchLiveTencentBillingPayload(
+      env,
+      "2027-01-05T02:00:00Z",
+      sameMonth,
+      mockTencentFetch,
+    );
+    expect(nextMonth.balanceSourceMode).toBe("bill_derived");
+    expect(nextMonth.settledMonthSpend?.["2026-12"]).toBe(1139.88);
+    expect(nextMonth.balanceCny).toBe(2687.2);
+    expect(billCalls).toEqual(["2027-01", "2026-12"]);
+
+    // Subsequent 2027-01 poll reuses cached settledMonthSpend["2026-12"] without re-querying 2026-12
+    billCalls.length = 0;
+    const nextMonthCached = await fetchLiveTencentBillingPayload(
+      env,
+      "2027-01-05T02:05:00Z",
+      nextMonth,
+      mockTencentFetch,
+    );
+    expect(nextMonthCached.balanceCny).toBe(2687.2);
+    expect(billCalls).toEqual(["2027-01"]);
+
+    // 3. Manual calibration via POST /api/admin/billing-snapshot sets a newer balanceAnchor
+    const loginResp = await handleWorkerFetch(
+      new Request(`${env.APP_ORIGIN}/auth/token-login`, {
+        method: "POST",
+        headers: {
+          Origin: env.APP_ORIGIN,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ token: "admin-secret-token-0123456789", returnTo: "/" }),
+      }),
+      env,
+    );
+    expect(loginResp.status).toBe(200);
+    const cookiePair = (loginResp.headers.get("Set-Cookie") ?? "").split(";")[0]!;
+
+    const manualResp = await handleWorkerFetch(
+      new Request(`${env.APP_ORIGIN}/api/admin/billing-snapshot`, {
+        method: "POST",
+        headers: {
+          Origin: env.APP_ORIGIN,
+          Cookie: cookiePair,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          balanceCny: 4000,
+          monthSpendCny: 1139.88,
+          note: "Recharged ¥1,232.40",
+        }),
+      }),
+      env,
+    );
+    expect(manualResp.status).toBe(200);
+    const manualJson = (await manualResp.json()) as {
+      ok: boolean;
+      snapshot: typeof sameMonth;
+    };
+    expect(manualJson.ok).toBe(true);
+    expect(manualJson.snapshot.balanceSourceMode).toBe("manual_snapshot");
+    expect(manualJson.snapshot.balanceAnchor?.balanceCny).toBe(4000);
+    expect(manualJson.snapshot.balanceAnchor?.monthSpendCny).toBe(1139.88);
+  });
 });

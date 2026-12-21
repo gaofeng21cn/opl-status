@@ -88,8 +88,18 @@ const DYNAMIC_EXACT_MAP: Readonly<Record<string, string>> = {
   "云服务器 CVM": "Cloud Virtual Machine",
   "容器服务 TKE": "TKE Kubernetes Engine",
   "弹性容器服务 EKS": "TKE Serverless (EKS)",
+  "Serverless 容器服务": "TKE Serverless (EKS)",
+  "域名注册": "Domain Registration",
   "云硬盘 CBS": "Cloud Block Storage",
+  "云硬盘CBS": "Cloud Block Storage",
   "对象存储 COS": "Cloud Object Storage",
+  "COS 对象存储": "Cloud Object Storage",
+  "NAT网关": "NAT Gateway",
+  "负载均衡": "Cloud Load Balancer",
+  "公网 IP": "Elastic Public IP",
+  "文件存储CFS": "Cloud File Storage (CFS)",
+  "月度计费精度差异": "Monthly Billing Rounding Adjustment",
+  "云数据库PostgreSQL": "TencentDB for PostgreSQL",
   "私有网络 VPC": "VPC Network",
   "弹性公网IP": "Elastic Public IP",
   "等待首次原子快照写入": "Awaiting initial atomic snapshot write",
@@ -305,6 +315,13 @@ export function localizeDynamicText(raw: string | null | undefined, serviceNameE
   const txLiveMatch = /^腾讯云 Billing API 实时同步（(\S+)\s+累计账单.+）$/.exec(text);
   if (txLiveMatch) {
     return `Live Tencent Cloud Billing API sync (${txLiveMatch[1]} MTD spend & balance)`;
+  }
+  const txDerivedMatch =
+    /^腾讯云 Billing API 实时同步（(\S+)\s+净消耗\s+(¥[\d.]+)；可用余额按\s+(\S+)\s+实测\s+(¥[\d.]+)\s+联动扣减账单净增\s+(¥[\d.]+)）$/.exec(
+      text,
+    );
+  if (txDerivedMatch) {
+    return `Live Tencent Cloud Billing API (${txDerivedMatch[1]} net spend ${txDerivedMatch[2]}; balance synced from ${txDerivedMatch[3]} verified ${txDerivedMatch[4]} minus ${txDerivedMatch[5]} live bill delta)`;
   }
   const txHybridMatch = /^腾讯云 Billing API 实时同步（(\S+)\s+净消耗\s+(¥[\d.]+).+）$/.exec(text);
   if (txHybridMatch) {

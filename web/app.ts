@@ -97,6 +97,7 @@ function pathForView(view: ActiveView): string {
 }
 
 let currentDays: 30 | 90 = 90;
+let userPinnedDays = false;
 let currentView: ActiveView = parseViewFromLocation();
 let currentData: StatusResponse | null = null;
 let dashboardNotice = "";
@@ -104,11 +105,19 @@ let lastStatusFetchAt = 0;
 let viewRenderSeq = 0;
 const statusLoader = createStatusLoader();
 
+function readSavedTopoCollapsed(): boolean {
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem("opl_status_cloud_topo_collapsed_v1") === "1";
+  } catch {
+    return false;
+  }
+}
+
 const expandedPanels = new Set<string>();
 const cloudTopoState: CloudTopologyState = {
   selectedNodeId: null,
   zoom: "fit",
-  collapsed: false,
+  collapsed: readSavedTopoCollapsed(),
   inspectorOpen: false,
   fullscreen: false,
 };
@@ -1287,6 +1296,7 @@ function renderDashboard(data: StatusResponse, opts: { preserveWindowScroll?: bo
     cloudTopoState,
     dashboardNotice,
     onDaysChange: (nextDays) => {
+      userPinnedDays = true;
       if (nextDays === currentDays) return;
       currentDays = nextDays;
       void loadStatus({ preserveWindowScroll: true });
@@ -1295,6 +1305,11 @@ function renderDashboard(data: StatusResponse, opts: { preserveWindowScroll?: bo
       dashboardNotice = next;
     },
     onRerender: () => {
+      try {
+        localStorage.setItem("opl_status_cloud_topo_collapsed_v1", cloudTopoState.collapsed ? "1" : "0");
+      } catch {
+        // Ignore storage errors
+      }
       if (currentData) renderDashboard(currentData, { preserveWindowScroll: true });
     },
     onReloadStatus: () => {
@@ -1356,7 +1371,18 @@ function loadStatus(opts: { preserveWindowScroll?: boolean } = {}): Promise<void
       });
     }
     lastStatusFetchAt = Date.now();
-    renderDashboard(hydrateServiceBars(data), opts);
+    let effectiveData = data;
+    if (!userPinnedDays && currentDays === 90 && data.windowDays === 90 && data.services.length > 0) {
+      const maxMonitoredDays = data.services.reduce(
+        (max, svc) => Math.max(max, svc.bars.filter((b) => b.totalChecks > 0).length),
+        0,
+      );
+      if (maxMonitoredDays > 0 && maxMonitoredDays <= 30) {
+        currentDays = 30;
+        effectiveData = { ...data, windowDays: 30 };
+      }
+    }
+    renderDashboard(hydrateServiceBars(effectiveData), opts);
   }, (status) => {
     appRoot.innerHTML = `<section class="banner banner-outage"><div class="banner-left"><span class="status-dot-wrap status-dot-wrap-outage"><span class="status-dot status-outage"></span></span><div><h1>${esc(tr("服务状态读取失败", "Failed to Load Service Status"))}${status ? ` (HTTP ${status})` : ""}</h1><p class="banner-sub">${esc(tr("网络异常或边缘网关繁忙，请稍后刷新页面重试", "Network error or edge gateway busy; please refresh shortly"))}</p></div></div></section>`;
   });

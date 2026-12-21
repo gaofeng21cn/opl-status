@@ -69,6 +69,8 @@ export interface ServiceView {
   visibility: "public" | "private";
   kind: ServiceDefinition["kind"] | string;
   endpoint?: string;
+  probeTag?: string;
+  probeTagEn?: string;
   description: string;
   descriptionEn?: string;
   state: HealthState;
