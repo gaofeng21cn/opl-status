@@ -77,6 +77,16 @@
   border-inline-end: 1px solid var(--border);
 }
 
+@media (min-width: 961px) {
+  .rail-cell {
+    display: grid;
+    grid-row: span 3;
+    grid-template-rows: subgrid;
+    row-gap: 4px;
+    align-items: start;
+  }
+}
+
 .rail-cell:last-child {
   border-inline-end: 0;
 }

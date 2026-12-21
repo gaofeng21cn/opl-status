@@ -19,6 +19,7 @@ import {
   buildEdgeStatusCacheKey,
   federateEdgeCachePurge,
   getLocalEdgeCache,
+  peekOrRefreshEdgeCapabilities,
   probeEdgeCapabilities,
 } from "../edge/federation.ts";
 import { isGcpCollectorConfigured } from "../collectors/gcp.ts";
@@ -59,7 +60,14 @@ import type {
 } from "../types.ts";
 import { buildAutoCastView, readAutoCastNavSummary } from "./autocast.ts";
 import { buildHomeInfraView, readHomeInfraNavSummary } from "./home-infra.ts";
-import { buildD1QuotaDegradedInfo, jsonResponse, requireAdminSession, securityHeaders } from "./http.ts";
+import {
+  buildD1QuotaDegradedInfo,
+  computeStableStatusWeakEtag,
+  jsonResponse,
+  jsonResponseWithEtag,
+  jsonTextResponseWithEtag,
+  requireAdminSession,
+} from "./http.ts";
 
 const STATUS_CACHE_TTL_MS = 60_000;
 const STATUS_EDGE_CACHE_TTL_SEC = 60;
@@ -597,10 +605,8 @@ export async function handleStatusApi(request: Request, env: Env, ctx?: Executio
   }
   if (!session) {
     const publicJson = await getOrBuildPublicStatusJson(env, windowDays, ctx);
-    return new Response(publicJson, {
-      status: 200,
-      headers: securityHeaders("application/json; charset=utf-8", "private, no-store"),
-    });
+    const etag = computeStableStatusWeakEtag(publicJson, "pub");
+    return jsonTextResponseWithEtag(request, publicJson, etag, "private, no-cache");
   }
 
   const nowMs = Date.now();
@@ -625,7 +631,7 @@ export async function handleStatusApi(request: Request, env: Env, ctx?: Executio
       string,
       unknown
     >;
-    return jsonResponse({
+    return jsonResponseWithEtag(request, {
       ...publicPayload,
       authenticated: true,
       isAdmin: false,
@@ -681,7 +687,7 @@ export async function handleStatusApi(request: Request, env: Env, ctx?: Executio
 
   const txBilling = txBillingRaw ?? buildBaselineTencentSnapshot(env, nowIso);
   const gcpBilling = gcpBillingRaw ?? defaultGcpBaselineSnapshot(env, nowIso);
-  const edgeCaps = await probeEdgeCapabilities(env);
+  const edgeCaps = await peekOrRefreshEdgeCapabilities(env, ctx);
   const runtimeEnv = evaluateRuntimeEnvironment(env, edgeCaps);
 
   const hostDataSources = Object.fromEntries(
@@ -700,7 +706,7 @@ export async function handleStatusApi(request: Request, env: Env, ctx?: Executio
   );
   const runnerSnapId = INSTANCE_CONFIG.gcpSummaryStrip.runnerSnapshotId;
 
-  return jsonResponse({
+  return jsonResponseWithEtag(request, {
     authenticated: true,
     isAdmin: true,
     canCreateSharedSpace,

@@ -20,6 +20,7 @@ import {
 } from "../web/shared/i18n.ts";
 import type { StatusResponse } from "../web/shared/types.ts";
 import { renderAutoCastPage } from "../web/views/autocast.ts";
+import * as cloudTopologyMod from "../web/views/cloud-topology.ts";
 import { renderStatusDashboardView } from "../web/views/status-dashboard.ts";
 import { createTestD1 } from "./d1-mock.ts";
 import { makeEnv } from "./helpers.ts";
@@ -314,6 +315,27 @@ describe("i18n Anti-Drift Gate: OS-Language Detection, Chinese-First Fallback, 1
     expect(pubRoot.innerHTML.length).toBeGreaterThan(500);
     expect(pubRoot.innerHTML).not.toMatch(CJK_RE);
 
+    // Also verify full lazy-loaded cloud-topology blueprint renders zero CJK in English
+    renderStatusDashboardView(pubRoot, pubData, {
+      currentDays: 30,
+      expandedPanels: new Set(["pack:hk-relay-pack"]),
+      cloudTopoState: {
+        zoom: "fit",
+        selectedNodeId: null,
+        collapsed: false,
+        inspectorOpen: true,
+        fullscreen: false,
+      },
+      cloudTopologyMod,
+      dashboardNotice: "",
+      onDaysChange: () => {},
+      onNoticeChange: () => {},
+      onRerender: () => {},
+      onReloadStatus: async () => {},
+    });
+    expect(pubRoot.innerHTML).toContain("cloud-topo-canvas-scroll");
+    expect(pubRoot.innerHTML).not.toMatch(CJK_RE);
+
     const adminRoot = new MockElement() as unknown as HTMLElement;
     renderStatusDashboardView(adminRoot, adminData, {
       currentDays: 30,
@@ -325,6 +347,7 @@ describe("i18n Anti-Drift Gate: OS-Language Detection, Chinese-First Fallback, 1
         inspectorOpen: true,
         fullscreen: false,
       },
+      cloudTopologyMod,
       dashboardNotice: "由 ops@example.com 手工校对更新",
       onDaysChange: () => {},
       onNoticeChange: () => {},
@@ -333,6 +356,20 @@ describe("i18n Anti-Drift Gate: OS-Language Detection, Chinese-First Fallback, 1
     });
     expect(adminRoot.innerHTML.length).toBeGreaterThan(1000);
     expect(adminRoot.innerHTML).not.toMatch(CJK_RE);
+
+    if (CAPABILITIES_CONFIG.auth.allowTokenLogin) {
+      const loginEnResp = await handleHttpRequest(
+        new Request(`${env.APP_ORIGIN}/auth/login?mode=token`, {
+          headers: { Cookie: "opl_lang=en; opl_theme=dark" },
+        }),
+        env,
+      );
+      expect(loginEnResp.status).toBe(200);
+      const loginEnHtml = await loginEnResp.text();
+      expect(loginEnHtml).toContain('lang="en" data-theme="dark"');
+      expect(loginEnHtml).toContain("/opl-app-icon.webp");
+      expect(loginEnHtml).not.toMatch(CJK_RE);
+    }
 
     // Home Infra view (populated snapshot)
     const homeRoot = new MockElement() as unknown as HTMLElement;

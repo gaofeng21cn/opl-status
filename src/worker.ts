@@ -1,8 +1,14 @@
 import { getAlertSettings, normalizeAlertSettings, saveAlertSettings } from "./alerts/dispatcher.ts";
 import { handleHttpRequest, handleScheduledRun, tryServeStaticAsset } from "./api.ts";
-import { getActiveSession, timingSafeEqualStrings } from "./auth/oidc.ts";
+import { getActiveSession, hasSessionCookie, timingSafeEqualStrings } from "./auth/oidc.ts";
 import { computeConfiguredFixedMonthlyCny, TENCENT_STATIC_BASELINE } from "./catalog.ts";
-import { handleEdgeCapabilityRequest } from "./edge/federation.ts";
+import {
+  buildEdgeStatusCacheKey,
+  getLocalEdgeCache,
+  handleEdgeCapabilityRequest,
+  purgeLocalEdgeStatusCache,
+} from "./edge/federation.ts";
+import { matchesIfNoneMatch } from "./routes/http.ts";
 import {
   persistAutoCastLiveFloorSnapshot,
   persistAutoCastProductionSnapshot,
@@ -703,13 +709,42 @@ export async function handleWorkerFetch(
       });
     }
 
+    const isAnonymousPublicStatusGet =
+      (method === "GET" || method === "HEAD") && path === "/api/status" && !hasSessionCookie(request);
+    const edgeCache = isAnonymousPublicStatusGet ? getLocalEdgeCache() : null;
+    const edgeStatusDays = Number(url.searchParams.get("days") ?? "90") === 30 ? 30 : 90;
+    const edgeStatusCacheKey = edgeCache ? buildEdgeStatusCacheKey(env.APP_ORIGIN, edgeStatusDays) : "";
+
+    if (edgeCache && edgeStatusCacheKey) {
+      try {
+        const edgeHit = await edgeCache.match(edgeStatusCacheKey);
+        if (edgeHit) {
+          const hitHeaders = cloneHeadersWithBackend(edgeHit.headers, "edge-cache");
+          hitHeaders.set("Cache-Control", "private, no-cache");
+          const hitEtag = edgeHit.headers.get("ETag");
+          if (hitEtag && matchesIfNoneMatch(request, hitEtag)) {
+            await edgeHit.body?.cancel();
+            return new Response(null, { status: 304, headers: hitHeaders });
+          }
+          return new Response(method === "HEAD" ? null : edgeHit.body, {
+            status: 200,
+            headers: hitHeaders,
+          });
+        }
+      } catch {
+        // Fail-open to primary origin on Edge Cache API error
+      }
+    }
+
     const hasBody = method !== "GET" && method !== "HEAD";
     const bodyBuffer = hasBody ? await request.arrayBuffer() : undefined;
 
     const targetUrl = `${primaryOrigin}${path}${url.search}`;
     const fwdHeaders = new Headers();
     request.headers.forEach((value, key) => {
-      if (key.toLowerCase() === "host") return;
+      const lower = key.toLowerCase();
+      if (lower === "host") return;
+      if (edgeCache && lower === "if-none-match") return;
       fwdHeaders.set(key, value);
     });
     fwdHeaders.set("X-Forwarded-Host", url.host);
@@ -734,7 +769,32 @@ export async function handleWorkerFetch(
       });
 
       if (!shouldFailoverStatus(method, upstreamResp.status)) {
+        if (edgeCache && edgeStatusCacheKey && method === "GET" && upstreamResp.status === 200 && !upstreamResp.headers.has("set-cookie")) {
+          const copyForEdge = upstreamResp.clone();
+          const edgeStoreHeaders = new Headers(copyForEdge.headers);
+          edgeStoreHeaders.set("Cache-Control", "public, max-age=30");
+          const cachePutTask = copyForEdge
+            .arrayBuffer()
+            .then((bytes) =>
+              edgeCache.put(edgeStatusCacheKey, new Response(bytes, { status: 200, headers: edgeStoreHeaders })),
+            )
+            .catch(() => undefined);
+          if (ctx && typeof ctx.waitUntil === "function") {
+            ctx.waitUntil(cachePutTask);
+          }
+          const upstreamEtag = upstreamResp.headers.get("ETag");
+          if (upstreamEtag && matchesIfNoneMatch(request, upstreamEtag)) {
+            await upstreamResp.body?.cancel();
+            return new Response(null, {
+              status: 304,
+              headers: cloneHeadersWithBackend(upstreamResp.headers, "primary"),
+            });
+          }
+        }
         if (upstreamResp.ok && ctx && typeof ctx.waitUntil === "function") {
+          if (method === "POST" && path === "/api/admin/refresh") {
+            ctx.waitUntil(purgeLocalEdgeStatusCache(env.APP_ORIGIN).catch(() => undefined));
+          }
           if (
             bodyBuffer &&
             ((method === "PUT" && path === "/api/admin/alerts") ||

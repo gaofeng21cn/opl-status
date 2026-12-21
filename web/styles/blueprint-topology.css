@@ -969,3 +969,44 @@
   border-color: var(--bp-accent);
   box-shadow: 0 0 0 2px var(--bp-accent-border);
 }
+
+@media (max-width: 1040px) {
+  .topo-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .topo-canvas-pane {
+    border-inline-end: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .topo-workspace.is-inspector-closed .topo-canvas-pane {
+    border-bottom: 0;
+  }
+}
+
+@media (max-width: 959px) {
+  .topo-canvas-scroll {
+    max-height: 460px;
+  }
+  .topo-svg.topo-svg-fit {
+    width: 920px;
+    max-height: none;
+    min-width: 920px;
+  }
+  .topo-inspector-drawer {
+    position: static;
+    width: auto;
+    max-width: none;
+    border-inline-start: 0;
+    border-top: 1px solid var(--border);
+    box-shadow: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .topo-tab[aria-selected="true"]::after {
+    border-block-end-color: Highlight;
+  }
+  .topo-node.is-selected .topo-node-box {
+    stroke: Highlight;
+  }
+}

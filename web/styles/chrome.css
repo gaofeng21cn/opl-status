@@ -406,6 +406,234 @@ body.is-wide-view .topbar {
   white-space: nowrap;
 }
 
+.account-dropdown {
+  position: relative;
+  display: inline-flex;
+}
+
+.account-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 9px 0 5px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.79rem;
+  font-weight: 560;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.account-trigger:hover {
+  background: var(--bg-subtle);
+}
+
+.account-dropdown.is-open .account-trigger {
+  border-color: var(--bp-accent-border);
+  background: color-mix(in srgb, var(--bp-accent) 7%, var(--bg-card));
+}
+
+.account-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bp-accent-soft);
+  border: 1px solid var(--bp-accent-border);
+  color: var(--bp-accent);
+  font-size: 0.72rem;
+  font-weight: 680;
+  flex-shrink: 0;
+}
+
+.account-short-label {
+  max-width: 124px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-dropdown.is-open .nav-chevron {
+  transform: rotate(180deg);
+}
+
+.account-menu {
+  position: absolute;
+  top: calc(100% + 7px);
+  right: 0;
+  z-index: 85;
+  min-width: 236px;
+  max-width: min(300px, calc(100vw - 24px));
+  padding: 7px;
+  border-radius: 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  box-shadow: 0 14px 34px rgba(15, 23, 42, 0.16), 0 2px 8px rgba(15, 23, 42, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.account-menu[hidden] {
+  display: none;
+}
+
+.account-menu-meta {
+  padding: 6px 9px 7px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.account-menu-email {
+  font-size: 0.79rem;
+  font-weight: 620;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.account-menu-role {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.account-menu-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.81rem;
+  font-weight: 540;
+  cursor: pointer;
+  text-align: left;
+}
+
+.account-menu-btn:hover {
+  background: var(--bg-subtle);
+}
+
+.account-menu-btn-danger {
+  color: var(--bad-ink);
+}
+
+.account-menu-btn-danger:hover {
+  background: var(--bad-soft);
+}
+
+.account-probe-mobile-only {
+  display: none;
+}
+
+@media (max-width: 760px) {
+  .probe-btn-desktop {
+    display: none;
+  }
+
+  .account-probe-mobile-only {
+    display: flex;
+  }
+
+  .account-short-label {
+    max-width: 82px;
+  }
+}
+
+/* Shared Space Creation Form (/spaces/new) */
+.space-create-card {
+  max-width: 780px;
+  margin: 0 auto;
+}
+
+.space-create-head {
+  margin-bottom: 16px;
+}
+
+.space-create-head h2 {
+  margin: 0 0 6px;
+}
+
+.space-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.space-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 12px;
+}
+
+.space-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.space-input,
+.space-select {
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.84rem;
+  font-weight: 400;
+  transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.space-input:focus,
+.space-select:focus {
+  outline: none;
+  border-color: var(--bp-accent);
+  background: var(--bg-card);
+}
+
+.slug-preview-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  font-weight: 500;
+  width: fit-content;
+}
+
+.slug-preview-pill code {
+  color: var(--bp-accent);
+  font-weight: 620;
+}
+
+.space-form-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
 .main-content {
   display: flex;
   flex-direction: column;

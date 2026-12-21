@@ -43,7 +43,7 @@ import type {
   TenantSpaceRecord,
   UserSession,
 } from "../types.ts";
-import { jsonResponse, requireTenantSession } from "./http.ts";
+import { jsonResponse, jsonResponseWithEtag, requireTenantSession } from "./http.ts";
 
 const VAULT_PROD_KEY = "autocast:prod";
 const VAULT_PUB_KEY = "autocast:pub";
@@ -1778,12 +1778,17 @@ export async function handleGetAutoCastLiveFloor(request: Request, env: Env): Pr
     VAULT_LIVE_FLOOR_KEY,
     nowIso,
   );
-  return jsonResponse({
-    ok: true,
-    generatedAt: nowIso,
-    liveFloor,
-    liveFloorSyncSeconds: computeSecondsSince(liveFloor?.receivedAt, nowMs),
-  });
+  const etag = `W/"lf-${target.tenantSub.slice(0, 10)}-${liveFloor?.collectedAt ?? "none"}-${liveFloor?.receivedAt ?? "none"}"`;
+  return jsonResponseWithEtag(
+    request,
+    {
+      ok: true,
+      generatedAt: nowIso,
+      liveFloor,
+      liveFloorSyncSeconds: computeSecondsSince(liveFloor?.receivedAt, nowMs),
+    },
+    etag,
+  );
 }
 
 async function evaluateSingleTenantAutoCastDeadman(

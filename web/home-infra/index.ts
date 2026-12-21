@@ -308,7 +308,7 @@ export function renderHomeInfraPage(
       ? { left: prevCanvas.scrollLeft, top: prevCanvas.scrollTop }
       : null;
   const prevSecondaryFold = root.querySelector<HTMLDetailsElement>("#compute-topo-inventory-fold");
-  const prevSecondaryOpen = Boolean(prevSecondaryFold?.open);
+  const prevSecondaryOpen = prevSecondaryFold ? prevSecondaryFold.open : Boolean(state.computeFoldOpen);
 
   const overallBadge = `<span class="badge ${badgeClassForState(hi.overallState)}">${esc(infraStateLabel(hi.overallState))}</span>`;
   const heartbeatBadge =
@@ -909,13 +909,22 @@ export function renderHomeInfraPage(
 
       <div class="blueprint-caption">
         <span>${esc(graph.caption ?? graph.subtitle)}</span>
-        <span class="mono">${esc(tr("点击节点打开详情抽屉 · 拖拽平移 · Ctrl/⌘+滚轮缩放", "Click node to inspect · Drag to pan · Ctrl/⌘+Scroll to zoom"))}</span>
+        <span class="mono">${esc(
+          typeof window !== "undefined" &&
+            typeof window.matchMedia === "function" &&
+            window.matchMedia("(pointer: coarse)").matches
+            ? tr("点按节点查看详情 · 单指拖拽平移 · 顶部按钮缩放", "Tap node to inspect · Drag to pan · Toolbar zoom")
+            : tr("点击节点打开详情抽屉 · 拖拽平移 · Ctrl/⌘+滚轮缩放", "Click node to inspect · Drag to pan · Ctrl/⌘+Scroll to zoom"),
+        )}</span>
       </div>
     </section>
   `;
 
   const servicesStripHtml = renderClusterServicesStrip(snap, { isSharedCompute: Boolean(shared) });
-  const coordinationHtml = renderClusterCoordinationSection(snap, { isSharedCompute: Boolean(shared) });
+  const coordinationHtml = renderClusterCoordinationSection(snap, {
+    isSharedCompute: Boolean(shared),
+    hostFilter: state.coordHostFilter ?? "all",
+  });
   const storagePoolsHtml = renderStoragePoolsSection(snap, { isSharedCompute: Boolean(shared) });
   const userResourcesHtml = renderUserResourcesSection(snap, state, { isSharedCompute: Boolean(shared) });
   const opsSplitHtml = renderOpsSplitSection(hi, snap, data.generatedAt, buildDateSeriesFn);
@@ -1179,6 +1188,12 @@ export function renderHomeInfraPage(
       const node = el.dataset.jumpNode ?? null;
       const preFold = root.querySelector<HTMLDetailsElement>("#compute-topo-inventory-fold");
       if (preFold) preFold.open = true;
+      state.computeFoldOpen = true;
+      try {
+        window.localStorage.setItem("opl_status_compute_fold_open_v1", "1");
+      } catch {
+        // Ignore storage errors
+      }
       state.activeTab = tab;
       state.selectedNodeId = node;
       state.inspectorOpen = true;
@@ -1196,6 +1211,26 @@ export function renderHomeInfraPage(
         }
       });
     }
+  });
+
+  const secondaryFoldEl = root.querySelector<HTMLDetailsElement>("#compute-topo-inventory-fold");
+  secondaryFoldEl?.addEventListener("toggle", () => {
+    state.computeFoldOpen = secondaryFoldEl.open;
+    try {
+      window.localStorage.setItem("opl_status_compute_fold_open_v1", secondaryFoldEl.open ? "1" : "0");
+    } catch {
+      // Ignore storage errors
+    }
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-coord-host-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = (btn.dataset.coordHostFilter as "all" | "idle_gpu" | "attention") || "all";
+      if (next !== (state.coordHostFilter ?? "all")) {
+        state.coordHostFilter = next;
+        callbacks.onStateChange();
+      }
+    });
   });
 
   root.querySelectorAll<HTMLButtonElement>("[data-domain-filter]").forEach((btn) => {

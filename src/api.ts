@@ -57,7 +57,7 @@ export {
   type CollectionOptions,
 };
 
-const SPA_HTML_ROUTES = new Set(["/", "/index.html", "/home-infra", "/autocast", "/alerts"]);
+const SPA_HTML_ROUTES = new Set(["/", "/index.html", "/home-infra", "/autocast", "/alerts", "/spaces/new"]);
 
 function fnv1aHex(input: string): string {
   let h = 0x811c9dc5;
@@ -131,6 +131,11 @@ function getEmbeddedChunkAssets(): Record<string, string> {
   return raw.chunks && typeof raw.chunks === "object" ? raw.chunks : {};
 }
 
+function getEmbeddedCssChunkAssets(): Record<string, string> {
+  const raw = EMBEDDED_ASSETS as { cssChunks?: Record<string, string> };
+  return raw.cssChunks && typeof raw.cssChunks === "object" ? raw.cssChunks : {};
+}
+
 export function tryServeStaticAsset(request: Request, url: URL, method: string): Response | null {
   const isGetOrHead = method === "GET" || method === "HEAD";
   if (!isGetOrHead) return null;
@@ -197,6 +202,26 @@ export function tryServeStaticAsset(request: Request, url: URL, method: string):
       "text/css; charset=utf-8",
       assetCacheControl,
     );
+  }
+  if (path.startsWith("/styles/")) {
+    const cssName = path.slice("/styles/".length);
+    const cssMap = getEmbeddedCssChunkAssets();
+    if (
+      cssName &&
+      !cssName.includes("/") &&
+      !cssName.includes("..") &&
+      Object.prototype.hasOwnProperty.call(cssMap, cssName)
+    ) {
+      return serveStaticTextAsset(
+        request,
+        method,
+        `styles/${cssName}`,
+        cssMap[cssName]!,
+        "text/css; charset=utf-8",
+        assetCacheControl,
+      );
+    }
+    return null;
   }
   if (path === "/opl-app-icon.webp" || path === "/favicon.webp") {
     return serveStaticBinaryAsset(

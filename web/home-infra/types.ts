@@ -62,6 +62,8 @@ export interface HomeInfraPageState {
   fullscreen: boolean;
   zoom: TopoZoom;
   domainFilter: InventoryDomainFilter;
+  coordHostFilter?: "all" | "idle_gpu" | "attention";
+  computeFoldOpen?: boolean;
   userSortBy?: UserResourceSortBy;
   showAllUsers?: boolean;
   showFriendDevices: boolean;

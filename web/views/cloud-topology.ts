@@ -316,7 +316,13 @@ export function renderCloudTopologySection(data: StatusResponse, state: CloudTop
 
       <div class="blueprint-caption">
         <span>${esc(graph.caption ?? graph.subtitle)}</span>
-        <span class="mono">${tr("点击节点查看详情 · 拖拽平移 · Ctrl/⌘+滚轮缩放", "Click node to inspect · Drag to pan · Ctrl/⌘+Wheel to zoom")}</span>
+        <span class="mono">${
+          typeof window !== "undefined" &&
+          typeof window.matchMedia === "function" &&
+          window.matchMedia("(pointer: coarse)").matches
+            ? tr("点按节点查看详情 · 单指拖拽平移 · 顶部按钮缩放", "Tap node to inspect · Drag to pan · Toolbar zoom")
+            : tr("点击节点查看详情 · 拖拽平移 · Ctrl/⌘+滚轮缩放", "Click node to inspect · Drag to pan · Ctrl/⌘+Wheel to zoom")
+        }</span>
       </div>
     </section>
   `;

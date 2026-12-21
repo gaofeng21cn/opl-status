@@ -468,6 +468,7 @@ export function renderAutoCastPage(
       ? `<span class="badge badge-neutral">${esc(tr(`${accounts.length} 账号 · ${Math.max(matrixView.topicDomains.length, 1)} 主题域`, `${accounts.length} Acct(s) · ${Math.max(matrixView.topicDomains.length, 1)} Domain(s)`))}</span>`
       : "";
 
+  const statusReasonTooltip = `${localizeDynamicText(ac.headline)} — ${localizeDynamicText(ac.subheadline)}`;
   const headerHtml = `
     <section class="home-page-head">
       <div class="home-page-title-block">
@@ -475,7 +476,7 @@ export function renderAutoCastPage(
           <h1>${esc(panelTitle)}</h1>
           <span class="badge badge-neutral">${esc(tr("私有空间", "Private Space"))}</span>
           ${matrixBadgeHtml}
-          <span class="badge ${badgeClassForState(ac.overallState)}">${esc(pipelineStateLabel(ac.overallState))}</span>
+          <span class="badge ${badgeClassForState(ac.overallState)}" title="${esc(statusReasonTooltip)}">${esc(pipelineStateLabel(ac.overallState))}</span>
         </div>
         <p class="region-subtitle">${esc(localizeDynamicText(ac.headline))} — ${esc(localizeDynamicText(ac.subheadline))}</p>
       </div>
@@ -551,20 +552,18 @@ export function renderAutoCastPage(
     });
   };
 
-  if (viewMode === "factory") {
-    root.innerHTML = [
-      headerHtml,
-      noticeHtml,
-      modeSwitcherHtml,
-      buildAutoCastLiveFloorHtml(ac, state),
-    ].join("");
-    root.querySelector<HTMLButtonElement>("#test-autocast-alert-btn")?.addEventListener("click", async (ev) => {
-      await callbacks.onTestAlert(ev.currentTarget as HTMLButtonElement);
+  const prevTableScrollLefts = Array.from(root.querySelectorAll<HTMLElement>(".ac-table-wrap")).map(
+    (el) => el.scrollLeft,
+  );
+  const restoreTableScrollLefts = () => {
+    if (prevTableScrollLefts.length === 0) return;
+    root.querySelectorAll<HTMLElement>(".ac-table-wrap").forEach((el, idx) => {
+      const saved = prevTableScrollLefts[idx];
+      if (typeof saved === "number" && saved > 0) {
+        el.scrollLeft = saved;
+      }
     });
-    bindModeSwitchButtons();
-    bindAutoCastLiveFloorEvents(root, state, callbacks);
-    return;
-  }
+  };
 
   const vault = matrixView.vault;
   const dupNotes = pub?.ledgerSummary.dupNotes ?? 0;
@@ -575,6 +574,48 @@ export function renderAutoCastPage(
       ? ((ac.funnel.liveAlignedEpisodes / ac.funnel.liveTotalEpisodes) * 100).toFixed(1)
       : "100.0";
   const ledgerHealthy = dupNotes === 0 && dupEps === 0 && unresolved === 0;
+  const redlineBannerHtml =
+    !ledgerHealthy || ac.overallState === "outage"
+      ? `
+      <section class="section-card ac-alert-card" style="margin-bottom:16px" role="alert">
+        <div class="section-head">
+          <div>
+            <h2>${esc(
+              !ledgerHealthy
+                ? tr("台账对账异常待核查", "Ledger Reconciliation Attention Required")
+                : localizeDynamicText(ac.headline),
+            )}</h2>
+            <p class="region-subtitle" style="margin:2px 0 0">${esc(
+              !ledgerHealthy
+                ? tr(
+                    `触发原因：重复笔记 ${dupNotes} · 重复剧集 ${dupEps} · 待复核任务 ${unresolved} · 当前 SHA 对齐率 ${alignRate}%`,
+                    `Trigger: Duplicate notes ${dupNotes} · Duplicate episodes ${dupEps} · Unresolved tasks ${unresolved} · SHA parity ${alignRate}%`,
+                  )
+                : localizeDynamicText(ac.subheadline),
+            )}</p>
+          </div>
+          <span class="badge badge-bad">${esc(tr("告警详情", "Alert Detail"))}</span>
+        </div>
+      </section>
+    `
+      : "";
+
+  if (viewMode === "factory") {
+    root.innerHTML = [
+      headerHtml,
+      noticeHtml,
+      modeSwitcherHtml,
+      redlineBannerHtml,
+      buildAutoCastLiveFloorHtml(ac, state),
+    ].join("");
+    restoreTableScrollLefts();
+    root.querySelector<HTMLButtonElement>("#test-autocast-alert-btn")?.addEventListener("click", async (ev) => {
+      await callbacks.onTestAlert(ev.currentTarget as HTMLButtonElement);
+    });
+    bindModeSwitchButtons();
+    bindAutoCastLiveFloorEvents(root, state, callbacks);
+    return;
+  }
 
   // Quick Cognitive Navigation & Essential Infrastructure Bar (replaces raw engine registry dump)
   const quickNavHtml = (() => {
@@ -1310,20 +1351,7 @@ export function renderAutoCastPage(
     `;
   })();
 
-  // Alert-Only Redline Banner (only shown if conflict/unresolved > 0) + Compact 14-Day Trajectory Strip
-  const redlineBannerHtml = !ledgerHealthy
-    ? `
-      <section class="section-card ac-alert-card" style="margin-bottom:16px" role="alert">
-        <div class="section-head">
-          <div>
-            <h2>${esc(tr("台账对账异常待核查", "Ledger Reconciliation Attention Required"))}</h2>
-            <p class="region-subtitle" style="margin:2px 0 0">${esc(tr(`重复笔记 ${dupNotes} · 重复条目 ${dupEps} · 待复核任务 ${unresolved} · 当前 SHA 对齐率 ${alignRate}%`, `Duplicate notes ${dupNotes} · Duplicate items ${dupEps} · Unresolved tasks ${unresolved} · SHA parity ${alignRate}%`))}</p>
-          </div>
-          <span class="badge badge-bad">${esc(tr("需人工复核", "Action Required"))}</span>
-        </div>
-      </section>
-    `
-    : "";
+  // Compact 14-Day Trajectory Strip (redlineBannerHtml is shared across factory & overview views above)
 
   const historyStripHtml = (() => {
     if (!ac.history || ac.history.length === 0) return "";
@@ -1368,44 +1396,6 @@ export function renderAutoCastPage(
       ? "all"
       : state.filter;
 
-  const q = state.search.trim().toLowerCase();
-  const filteredSeries = scopedAllSeries.filter((s) => {
-    const isDelivered = s.sealedCount > 0 || s.liveVerifiedCount > 0 || s.liveOutdatedCount > 0;
-    if (effectiveSeriesFilter === "delivered") {
-      if (!isDelivered) return false;
-    } else if (effectiveSeriesFilter === "backlog") {
-      const hasDiff = s.stagedPendingCount > 0 || s.liveOutdatedCount > 0 || s.localOnlyCount > 0;
-      if (!hasDiff) return false;
-    } else if (effectiveSeriesFilter === "popular") {
-      if (!topPopularIds.has(s.seriesId)) return false;
-    }
-    if (!q) return true;
-    const domText = `${s.topicDomainLabel || ""} ${s.topicDomainLabelEn || ""}`.toLowerCase();
-    if (
-      s.displayName.toLowerCase().includes(q) ||
-      s.seriesId.toLowerCase().includes(q) ||
-      domText.includes(q)
-    ) {
-      return true;
-    }
-    return s.episodes.some((e) => e.title.toLowerCase().includes(q) || e.episodeDir.toLowerCase().includes(q));
-  });
-
-  const sortedSeries = [...filteredSeries].sort((a, b) => {
-    const aPend = a.stagedPendingCount + a.liveOutdatedCount + a.localOnlyCount;
-    const bPend = b.stagedPendingCount + b.liveOutdatedCount + b.localOnlyCount;
-    if (aPend !== bPend) return bPend - aPend;
-    const aDeliv = a.sealedCount > 0 ? 1 : 0;
-    const bDeliv = b.sealedCount > 0 ? 1 : 0;
-    if (aDeliv !== bDeliv) return bDeliv - aDeliv;
-    return (
-      b.collects * 4 +
-      b.views -
-      (a.collects * 4 + a.views) ||
-      a.displayName.localeCompare(b.displayName, "zh-CN")
-    );
-  });
-
   let selectedInfo: { series: AutoCastReconciledSeries; ep: AutoCastReconciledEpisode } | null = null;
   if (state.selectedEpisodeKey) {
     for (const s of ac.reconciledSeries) {
@@ -1422,71 +1412,131 @@ export function renderAutoCastPage(
     }
   }
 
-  const shouldCapSeries = !q && !state.showAllSeries && sortedSeries.length > DEFAULT_VISIBLE_SERIES_LIMIT;
-  const visibleSeries = shouldCapSeries ? sortedSeries.slice(0, DEFAULT_VISIBLE_SERIES_LIMIT) : sortedSeries;
+  const buildSeriesGridAndFooter = (rawQuery: string): { gridHtml: string; footerHtml: string } => {
+    const query = rawQuery.trim().toLowerCase();
+    const filteredSeries = scopedAllSeries.filter((s) => {
+      const isDelivered = s.sealedCount > 0 || s.liveVerifiedCount > 0 || s.liveOutdatedCount > 0;
+      if (effectiveSeriesFilter === "delivered") {
+        if (!isDelivered) return false;
+      } else if (effectiveSeriesFilter === "backlog") {
+        const hasDiff = s.stagedPendingCount > 0 || s.liveOutdatedCount > 0 || s.localOnlyCount > 0;
+        if (!hasDiff) return false;
+      } else if (effectiveSeriesFilter === "popular") {
+        if (!topPopularIds.has(s.seriesId)) return false;
+      }
+      if (!query) return true;
+      const domText = `${s.topicDomainLabel || ""} ${s.topicDomainLabelEn || ""}`.toLowerCase();
+      if (
+        s.displayName.toLowerCase().includes(query) ||
+        s.seriesId.toLowerCase().includes(query) ||
+        domText.includes(query)
+      ) {
+        return true;
+      }
+      return s.episodes.some((e) => e.title.toLowerCase().includes(query) || e.episodeDir.toLowerCase().includes(query));
+    });
 
-  const seriesCardsHtml = visibleSeries
-    .map((s) => {
-      const hasBacklog = s.stagedPendingCount > 0 || s.liveOutdatedCount > 0 || s.localOnlyCount > 0;
-      const isPlanningOnly = s.sealedCount === 0 && s.liveVerifiedCount === 0;
-      const isAllSealedPendingFirst = s.liveVerifiedCount === 0 && s.sealedCount > 0 && s.sealedCount >= s.plannedCount;
-      const statusPillText = isPlanningOnly
-        ? tr(`在研 ${s.plannedCount} 篇`, `Planning ${s.plannedCount}`)
-        : s.graduated
-          ? tr(`${s.liveVerifiedCount}/${s.plannedCount} 已上线`, `${s.liveVerifiedCount}/${s.plannedCount} Live`)
-          : isAllSealedPendingFirst
-            ? tr(`已封存 ${s.sealedCount}/${s.plannedCount} · 待发`, `Sealed ${s.sealedCount}/${s.plannedCount} · Queued`)
-            : s.liveVerifiedCount === 0 && s.sealedCount > 0
-              ? tr(`封存中 ${s.sealedCount}/${s.plannedCount}`, `Sealing ${s.sealedCount}/${s.plannedCount}`)
-              : tr(`已上 ${s.liveVerifiedCount}/${s.plannedCount}`, `Live ${s.liveVerifiedCount}/${s.plannedCount}`);
-      const domLabel = pickLocale(s.topicDomainLabel, s.topicDomainLabelEn);
-      const acctLabel = pickLocale(s.accountName, s.accountNameEn);
-      const cellsHtml = s.episodes
-        .map((ep) => {
-          const epKey = `${s.accountId || defaultAcctId}::${s.seriesId}::${ep.episodeId}`;
-          const isSel = state.selectedEpisodeKey === epKey;
-          const label = String(ep.number).padStart(2, "0");
-          const durTip = fmtDurationSec(ep.durationSeconds);
-          const tip = `${s.displayName} · ${label} ${ep.title}${durTip ? ` (${durTip})` : ""} | ${stageLabel(ep.stage)}${ep.noteId ? ` | Note ${ep.noteId}` : ""}`;
-          return `<button type="button" class="ac-ep-cell ac-stage-${esc(ep.stage)} ${isSel ? "is-selected" : ""}" data-ep-key="${esc(epKey)}" title="${esc(tip)}">${esc(label)}</button>`;
-        })
-        .join("");
+    const sortedSeries = [...filteredSeries].sort((a, b) => {
+      const aPend = a.stagedPendingCount + a.liveOutdatedCount + a.localOnlyCount;
+      const bPend = b.stagedPendingCount + b.liveOutdatedCount + b.localOnlyCount;
+      if (aPend !== bPend) return bPend - aPend;
+      const aDeliv = a.sealedCount > 0 ? 1 : 0;
+      const bDeliv = b.sealedCount > 0 ? 1 : 0;
+      if (aDeliv !== bDeliv) return bDeliv - aDeliv;
+      return (
+        b.collects * 4 +
+        b.views -
+        (a.collects * 4 + a.views) ||
+        a.displayName.localeCompare(b.displayName, "zh-CN")
+      );
+    });
 
-      return `
-        <div class="ac-series-card ${hasBacklog ? "has-backlog" : ""}">
-          <div class="ac-series-top">
-            <div class="ac-series-name">${esc(s.displayName)}</div>
-            <span class="ac-style-tag ${s.graduated ? "is-papercut" : ""}">${esc(statusPillText)}</span>
+    const shouldCapSeries = !query && !state.showAllSeries && sortedSeries.length > DEFAULT_VISIBLE_SERIES_LIMIT;
+    const visibleSeries = shouldCapSeries ? sortedSeries.slice(0, DEFAULT_VISIBLE_SERIES_LIMIT) : sortedSeries;
+
+    const cardsHtml = visibleSeries
+      .map((s) => {
+        const hasBacklog = s.stagedPendingCount > 0 || s.liveOutdatedCount > 0 || s.localOnlyCount > 0;
+        const isPlanningOnly = s.sealedCount === 0 && s.liveVerifiedCount === 0;
+        const isAllSealedPendingFirst =
+          s.liveVerifiedCount === 0 && s.sealedCount > 0 && s.sealedCount >= s.plannedCount;
+        const statusPillText = isPlanningOnly
+          ? tr(`在研 ${s.plannedCount} 篇`, `Planning ${s.plannedCount}`)
+          : s.graduated
+            ? tr(`${s.liveVerifiedCount}/${s.plannedCount} 已上线`, `${s.liveVerifiedCount}/${s.plannedCount} Live`)
+            : isAllSealedPendingFirst
+              ? tr(`已封存 ${s.sealedCount}/${s.plannedCount} · 待发`, `Sealed ${s.sealedCount}/${s.plannedCount} · Queued`)
+              : s.liveVerifiedCount === 0 && s.sealedCount > 0
+                ? tr(`封存中 ${s.sealedCount}/${s.plannedCount}`, `Sealing ${s.sealedCount}/${s.plannedCount}`)
+                : tr(`已上 ${s.liveVerifiedCount}/${s.plannedCount}`, `Live ${s.liveVerifiedCount}/${s.plannedCount}`);
+        const domLabel = pickLocale(s.topicDomainLabel, s.topicDomainLabelEn);
+        const acctLabel = pickLocale(s.accountName, s.accountNameEn);
+        const matchedEpisodes: string[] = [];
+        const cellsHtml = s.episodes
+          .map((ep) => {
+            const epKey = `${s.accountId || defaultAcctId}::${s.seriesId}::${ep.episodeId}`;
+            const isSel = state.selectedEpisodeKey === epKey;
+            const label = String(ep.number).padStart(2, "0");
+            const isEpHit =
+              query.length > 0 &&
+              (ep.title.toLowerCase().includes(query) || ep.episodeDir.toLowerCase().includes(query));
+            if (isEpHit && matchedEpisodes.length < 2) {
+              matchedEpisodes.push(`#${label} ${ep.title}`);
+            }
+            const durTip = fmtDurationSec(ep.durationSeconds);
+            const tip = `${s.displayName} · ${label} ${ep.title}${durTip ? ` (${durTip})` : ""} | ${stageLabel(ep.stage)}${ep.noteId ? ` | Note ${ep.noteId}` : ""}`;
+            return `<button type="button" class="ac-ep-cell ac-stage-${esc(ep.stage)} ${isSel ? "is-selected" : ""} ${isEpHit ? "is-search-hit" : ""}" data-ep-key="${esc(epKey)}" title="${esc(tip)}">${esc(label)}</button>`;
+          })
+          .join("");
+
+        const matchHintHtml =
+          matchedEpisodes.length > 0
+            ? `<div class="ac-search-match-hint" title="${esc(matchedEpisodes.join(" · "))}">${esc(tr("命中单集：", "Matched: "))}${esc(matchedEpisodes.join(" · "))}</div>`
+            : "";
+
+        return `
+          <div class="ac-series-card ${hasBacklog ? "has-backlog" : ""}">
+            <div class="ac-series-top">
+              <div class="ac-series-name">${esc(s.displayName)}</div>
+              <span class="ac-style-tag ${s.graduated ? "is-papercut" : ""}">${esc(statusPillText)}</span>
+            </div>
+            <div class="ac-series-tags">
+              ${!activeAccountId && accounts.length > 1 && acctLabel ? `<span class="ac-mini-tag">${esc(acctLabel)}</span>` : ""}
+              ${domLabel ? `<span class="ac-mini-tag">${esc(domLabel)}</span>` : ""}
+              ${s.mediaKind && s.mediaKind !== "video" ? `<span class="ac-mini-tag">${esc(formatMediaKindLabel(s.mediaKind))}</span>` : ""}
+            </div>
+            <div class="ac-ep-cells">${cellsHtml}</div>
+            ${matchHintHtml}
+            <div class="ac-series-foot">
+              <span class="tabular">${esc(isPlanningOnly ? tr("排产筹备中", "In Planning") : tr(`核验 ${s.liveVerifiedCount}/${s.plannedCount} 篇${s.stagedPendingCount > 0 ? ` · 待发 ${s.stagedPendingCount}` : ""}${s.liveOutdatedCount > 0 ? ` · 待更 ${s.liveOutdatedCount}` : ""}`, `Verified ${s.liveVerifiedCount}/${s.plannedCount}${s.stagedPendingCount > 0 ? ` · Queued ${s.stagedPendingCount}` : ""}${s.liveOutdatedCount > 0 ? ` · Rev ${s.liveOutdatedCount}` : ""}`))}</span>
+              <span class="tabular">${esc(s.views > 0 ? `▶ ${fmtCompactNum(s.views)} · ★ ${fmtCompactNum(s.collects)}` : isPlanningOnly ? tr("待投产", "Pre-launch") : tr("待首发/累积中", "Staged / Accumulating"))}</span>
+            </div>
           </div>
-          <div class="ac-series-tags">
-            ${!activeAccountId && accounts.length > 1 && acctLabel ? `<span class="ac-mini-tag">${esc(acctLabel)}</span>` : ""}
-            ${domLabel ? `<span class="ac-mini-tag">${esc(domLabel)}</span>` : ""}
-            ${s.mediaKind && s.mediaKind !== "video" ? `<span class="ac-mini-tag">${esc(formatMediaKindLabel(s.mediaKind))}</span>` : ""}
-          </div>
-          <div class="ac-ep-cells">${cellsHtml}</div>
-          <div class="ac-series-foot">
-            <span class="tabular">${esc(isPlanningOnly ? tr("排产筹备中", "In Planning") : tr(`核验 ${s.liveVerifiedCount}/${s.plannedCount} 篇${s.stagedPendingCount > 0 ? ` · 待发 ${s.stagedPendingCount}` : ""}${s.liveOutdatedCount > 0 ? ` · 待更 ${s.liveOutdatedCount}` : ""}`, `Verified ${s.liveVerifiedCount}/${s.plannedCount}${s.stagedPendingCount > 0 ? ` · Queued ${s.stagedPendingCount}` : ""}${s.liveOutdatedCount > 0 ? ` · Rev ${s.liveOutdatedCount}` : ""}`))}</span>
-            <span class="tabular">${esc(s.views > 0 ? `▶ ${fmtCompactNum(s.views)} · ★ ${fmtCompactNum(s.collects)}` : isPlanningOnly ? tr("待投产", "Pre-launch") : tr("待首发/累积中", "Staged / Accumulating"))}</span>
-          </div>
+        `;
+      })
+      .join("");
+
+    const gridHtml =
+      cardsHtml || `<div class="ac-kpi-sub">${esc(tr("无匹配当前筛选条件的专题", "No series match the active filter"))}</div>`;
+
+    const footerHtml =
+      !query && sortedSeries.length > DEFAULT_VISIBLE_SERIES_LIMIT
+        ? `
+        <div class="ac-series-more-bar">
+          <button type="button" id="ac-toggle-all-series-btn" class="btn btn-sm">
+            ${esc(
+              state.showAllSeries
+                ? tr(`收起至前 ${DEFAULT_VISIBLE_SERIES_LIMIT} 个专题`, `Collapse to Top ${DEFAULT_VISIBLE_SERIES_LIMIT} Series`)
+                : tr(`展开全部 ${sortedSeries.length} 个专题（当前展示前 ${DEFAULT_VISIBLE_SERIES_LIMIT} 项）`, `Show All ${sortedSeries.length} Series (Showing Top ${DEFAULT_VISIBLE_SERIES_LIMIT})`),
+            )}
+          </button>
         </div>
-      `;
-    })
-    .join("");
+      `
+        : "";
+    return { gridHtml, footerHtml };
+  };
 
-  const seriesExpandFooterHtml =
-    !q && sortedSeries.length > DEFAULT_VISIBLE_SERIES_LIMIT
-      ? `
-      <div class="ac-series-more-bar">
-        <button type="button" id="ac-toggle-all-series-btn" class="btn btn-sm">
-          ${esc(
-            state.showAllSeries
-              ? tr(`收起至前 ${DEFAULT_VISIBLE_SERIES_LIMIT} 个专题`, `Collapse to Top ${DEFAULT_VISIBLE_SERIES_LIMIT} Series`)
-              : tr(`展开全部 ${sortedSeries.length} 个专题（当前展示前 ${DEFAULT_VISIBLE_SERIES_LIMIT} 项）`, `Show All ${sortedSeries.length} Series (Showing Top ${DEFAULT_VISIBLE_SERIES_LIMIT})`),
-          )}
-        </button>
-      </div>
-    `
-      : "";
+  const initialSeriesRender = buildSeriesGridAndFooter(state.search);
 
   const inspectorHtml = selectedInfo
     ? (() => {
@@ -1549,10 +1599,10 @@ export function renderAutoCastPage(
 
       ${inspectorHtml}
 
-      <div class="ac-series-grid" style="margin-top:12px">
-        ${seriesCardsHtml || `<div class="ac-kpi-sub">${esc(tr("无匹配当前筛选条件的专题", "No series match the active filter"))}</div>`}
+      <div id="ac-series-grid-mount" class="ac-series-grid" style="margin-top:12px">
+        ${initialSeriesRender.gridHtml}
       </div>
-      ${seriesExpandFooterHtml}
+      <div id="ac-series-more-mount">${initialSeriesRender.footerHtml}</div>
     </section>
   `;
 
@@ -1839,16 +1889,22 @@ export function renderAutoCastPage(
     topicMatrixSectionHtml,
     compassHtml,
   ].join("");
+  restoreTableScrollLefts();
 
   root.querySelector<HTMLButtonElement>("#test-autocast-alert-btn")?.addEventListener("click", async (ev) => {
     await callbacks.onTestAlert(ev.currentTarget as HTMLButtonElement);
   });
   bindModeSwitchButtons();
 
-  root.querySelectorAll<HTMLAnchorElement>("[data-ac-jump]").forEach((link) => {
+  const jumpLinks = Array.from(root.querySelectorAll<HTMLAnchorElement>("[data-ac-jump]"));
+  const setActiveJumpPill = (activeId: string) => {
+    jumpLinks.forEach((lk) => lk.classList.toggle("is-active", lk.dataset.acJump === activeId));
+  };
+  jumpLinks.forEach((link) => {
     link.addEventListener("click", (ev) => {
       const targetId = link.dataset.acJump;
       if (!targetId) return;
+      setActiveJumpPill(targetId);
       const el = root.querySelector<HTMLElement>(`#${targetId}`);
       if (el && typeof el.scrollIntoView === "function") {
         ev.preventDefault();
@@ -1856,16 +1912,46 @@ export function renderAutoCastPage(
       }
     });
   });
+  if (typeof IntersectionObserver === "function" && jumpLinks.length > 0) {
+    const prevObs = (root as unknown as { __acJumpObs?: IntersectionObserver }).__acJumpObs;
+    prevObs?.disconnect();
+    const obs = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((en) => en.isIntersecting)
+          .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
+        if (visible?.target?.id) {
+          setActiveJumpPill(visible.target.id);
+        }
+      },
+      { rootMargin: "-84px 0px -65% 0px", threshold: 0.05 },
+    );
+    jumpLinks.forEach((lk) => {
+      const sec = lk.dataset.acJump ? root.querySelector<HTMLElement>(`#${lk.dataset.acJump}`) : null;
+      if (sec) obs.observe(sec);
+    });
+    (root as unknown as { __acJumpObs?: IntersectionObserver }).__acJumpObs = obs;
+  }
 
   root.querySelector<HTMLButtonElement>("#ac-toggle-queues-btn")?.addEventListener("click", () => {
     state.showPendingQueues = !state.showPendingQueues;
     callbacks.onStateChange();
   });
 
-  root.querySelector<HTMLButtonElement>("#ac-toggle-all-series-btn")?.addEventListener("click", () => {
-    state.showAllSeries = !state.showAllSeries;
-    callbacks.onStateChange();
-  });
+  const bindSeriesMountEvents = () => {
+    root.querySelector<HTMLButtonElement>("#ac-toggle-all-series-btn")?.addEventListener("click", () => {
+      state.showAllSeries = !state.showAllSeries;
+      callbacks.onStateChange();
+    });
+    root.querySelectorAll<HTMLButtonElement>("#ac-series-grid-mount [data-ep-key]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.epKey || null;
+        state.selectedEpisodeKey = state.selectedEpisodeKey === key ? null : key;
+        callbacks.onStateChange();
+      });
+    });
+  };
+  bindSeriesMountEvents();
 
   const toggleAccountScope = (acctIdRaw: string) => {
     const nextAcct = acctIdRaw.trim() || null;
@@ -1947,22 +2033,17 @@ export function renderAutoCastPage(
 
   const searchInput = root.querySelector<HTMLInputElement>("#ac-series-search");
   searchInput?.addEventListener("input", () => {
-    const caret = searchInput.selectionStart ?? searchInput.value.length;
     state.search = searchInput.value;
-    callbacks.onStateChange();
-    const nextInput = root.querySelector<HTMLInputElement>("#ac-series-search");
-    if (nextInput) {
-      nextInput.focus({ preventScroll: true });
-      nextInput.setSelectionRange(caret, caret);
+    const gridMount = root.querySelector<HTMLElement>("#ac-series-grid-mount");
+    const moreMount = root.querySelector<HTMLElement>("#ac-series-more-mount");
+    if (gridMount && moreMount) {
+      const updated = buildSeriesGridAndFooter(state.search);
+      gridMount.innerHTML = updated.gridHtml;
+      moreMount.innerHTML = updated.footerHtml;
+      bindSeriesMountEvents();
+      return;
     }
-  });
-
-  root.querySelectorAll<HTMLButtonElement>("[data-ep-key]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const key = btn.dataset.epKey || null;
-      state.selectedEpisodeKey = state.selectedEpisodeKey === key ? null : key;
-      callbacks.onStateChange();
-    });
+    callbacks.onStateChange();
   });
 
   root.querySelector<HTMLButtonElement>("#ac-clear-ep-btn")?.addEventListener("click", () => {

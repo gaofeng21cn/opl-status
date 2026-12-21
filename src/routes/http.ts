@@ -21,6 +21,61 @@ export function jsonResponse(payload: unknown, status = 200, cacheControl = "pri
   });
 }
 
+function fnv1aPairHex(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < input.length; i += 1) {
+    const c = input.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c + (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, "0")}${(h2 >>> 0).toString(16).padStart(8, "0")}`;
+}
+
+export function computeStableStatusWeakEtag(jsonText: string, prefix = "st"): string {
+  const canonical = jsonText.replace(/"generatedAt":"[^"]+",?/g, "");
+  return `W/"${prefix}-${canonical.length.toString(36)}-${fnv1aPairHex(canonical)}"`;
+}
+
+export function matchesIfNoneMatch(request: Request, etag: string): boolean {
+  const inm = request.headers.get("If-None-Match");
+  if (!inm) return false;
+  const bare = etag.startsWith("W/") ? etag.slice(2) : etag;
+  return inm.split(",").some((raw) => {
+    const token = raw.trim();
+    if (token === "*") return true;
+    const tokenBare = token.startsWith("W/") ? token.slice(2) : token;
+    return tokenBare === bare;
+  });
+}
+
+export function jsonTextResponseWithEtag(
+  request: Request,
+  jsonText: string,
+  etag: string,
+  cacheControl = "private, no-cache",
+): Response {
+  const headers = securityHeaders("application/json; charset=utf-8", cacheControl);
+  headers.set("ETag", etag);
+  if (matchesIfNoneMatch(request, etag)) {
+    return new Response(null, { status: 304, headers });
+  }
+  return new Response(jsonText, { status: 200, headers });
+}
+
+export function jsonResponseWithEtag(
+  request: Request,
+  payload: unknown,
+  etag?: string,
+  cacheControl = "private, no-cache",
+): Response {
+  const jsonText = JSON.stringify(payload);
+  const resolvedEtag = etag ?? computeStableStatusWeakEtag(jsonText);
+  return jsonTextResponseWithEtag(request, jsonText, resolvedEtag, cacheControl);
+}
+
 export function verifySameOrigin(request: Request, env: Env): boolean {
   const origin = request.headers.get("Origin");
   if (!origin) return true;

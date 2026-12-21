@@ -65,7 +65,11 @@ export function canFederateToEdge(env: Env): boolean {
   );
 }
 
-const edgeCapsCache = new WeakMap<Env, { caps: EdgeCapabilitiesSnapshot; expiresAtMs: number }>();
+const edgeCapsCache = new WeakMap<
+  Env,
+  { caps: EdgeCapabilitiesSnapshot; expiresAtMs: number; staleUntilMs: number }
+>();
+const edgeCapsInFlight = new WeakMap<Env, Promise<EdgeCapabilitiesSnapshot | null>>();
 
 export async function probeEdgeCapabilities(env: Env): Promise<EdgeCapabilitiesSnapshot | null> {
   if (!canFederateToEdge(env)) return null;
@@ -74,63 +78,103 @@ export async function probeEdgeCapabilities(env: Env): Promise<EdgeCapabilitiesS
   if (cached && cached.expiresAtMs > nowMs) {
     return cached.caps;
   }
+  const existingFlight = edgeCapsInFlight.get(env);
+  if (existingFlight) {
+    return existingFlight;
+  }
 
-  const edgeOrigin = env.APP_ORIGIN.trim().replace(/\/$/, "");
-  const authHeaders = {
-    Authorization: `Bearer ${env.PRIMARY_PROXY_SECRET!.trim()}`,
-    "X-OPL-Edge-Federation": "1",
-    "X-OPL-Edge-Email-Relay": "1",
-  };
+  const runProbe = (async (): Promise<EdgeCapabilitiesSnapshot | null> => {
+    const edgeOrigin = env.APP_ORIGIN.trim().replace(/\/$/, "");
+    const authHeaders = {
+      Authorization: `Bearer ${env.PRIMARY_PROXY_SECRET!.trim()}`,
+      "X-OPL-Edge-Federation": "1",
+      "X-OPL-Edge-Email-Relay": "1",
+    };
 
-  try {
-    const resp = await fetch(`${edgeOrigin}/internal/edge-capability`, {
-      method: "GET",
-      headers: authHeaders,
-      signal: AbortSignal.timeout(4000),
-    });
-    if (resp.ok) {
-      const data = (await resp.json().catch(() => null)) as {
-        ok?: boolean;
-        capabilities?: EdgeCapabilitiesSnapshot;
-      } | null;
-      if (data?.ok && data.capabilities) {
-        edgeCapsCache.set(env, { caps: data.capabilities, expiresAtMs: nowMs + 60_000 });
-        return data.capabilities;
-      }
-    } else if (resp.status === 404) {
-      await resp.body?.cancel();
-      // Rolling-deploy fallback to legacy /internal/edge-email
-      const legacyResp = await fetch(`${edgeOrigin}/internal/edge-email`, {
+    try {
+      const resp = await fetch(`${edgeOrigin}/internal/edge-capability`, {
         method: "GET",
         headers: authHeaders,
-        signal: AbortSignal.timeout(3500),
+        signal: AbortSignal.timeout(4000),
       });
-      if (legacyResp.ok) {
-        const legacy = (await legacyResp.json().catch(() => null)) as {
+      if (resp.ok) {
+        const data = (await resp.json().catch(() => null)) as {
           ok?: boolean;
-          provider?: EdgeCapabilitiesSnapshot["emailProvider"];
+          capabilities?: EdgeCapabilitiesSnapshot;
         } | null;
-        if (legacy?.ok && legacy.provider) {
-          const fallbackCaps: EdgeCapabilitiesSnapshot = {
-            emailProvider: legacy.provider,
-            tencentBillingConfigured: false,
-            apnsConfigured: false,
-            oidcConfigured: true,
-            edgeCacheAvailable: true,
-          };
-          edgeCapsCache.set(env, { caps: fallbackCaps, expiresAtMs: nowMs + 30_000 });
-          return fallbackCaps;
+        if (data?.ok && data.capabilities) {
+          const ts = Date.now();
+          edgeCapsCache.set(env, {
+            caps: data.capabilities,
+            expiresAtMs: ts + 60_000,
+            staleUntilMs: ts + 600_000,
+          });
+          return data.capabilities;
+        }
+      } else if (resp.status === 404) {
+        await resp.body?.cancel();
+        const legacyResp = await fetch(`${edgeOrigin}/internal/edge-email`, {
+          method: "GET",
+          headers: authHeaders,
+          signal: AbortSignal.timeout(3500),
+        });
+        if (legacyResp.ok) {
+          const legacy = (await legacyResp.json().catch(() => null)) as {
+            ok?: boolean;
+            provider?: EdgeCapabilitiesSnapshot["emailProvider"];
+          } | null;
+          if (legacy?.ok && legacy.provider) {
+            const fallbackCaps: EdgeCapabilitiesSnapshot = {
+              emailProvider: legacy.provider,
+              tencentBillingConfigured: false,
+              apnsConfigured: false,
+              oidcConfigured: true,
+              edgeCacheAvailable: true,
+            };
+            const ts = Date.now();
+            edgeCapsCache.set(env, {
+              caps: fallbackCaps,
+              expiresAtMs: ts + 30_000,
+              staleUntilMs: ts + 300_000,
+            });
+            return fallbackCaps;
+          }
+        } else {
+          await legacyResp.body?.cancel();
         }
       } else {
-        await legacyResp.body?.cancel();
+        await resp.body?.cancel();
       }
-    } else {
-      await resp.body?.cancel();
+    } catch {
+      // Fail-open if edge capability probe is unreachable
     }
-  } catch {
-    // Fail-open if edge capability probe is unreachable
+    return cached?.caps ?? null;
+  })().finally(() => {
+    edgeCapsInFlight.delete(env);
+  });
+
+  edgeCapsInFlight.set(env, runProbe);
+  return runProbe;
+}
+
+export async function peekOrRefreshEdgeCapabilities(
+  env: Env,
+  ctx?: ExecutionContext,
+): Promise<EdgeCapabilitiesSnapshot | null> {
+  if (!canFederateToEdge(env)) return null;
+  const nowMs = Date.now();
+  const cached = edgeCapsCache.get(env);
+  if (cached && cached.expiresAtMs > nowMs) {
+    return cached.caps;
   }
-  return null;
+  if (cached && cached.staleUntilMs > nowMs) {
+    const refreshPromise = probeEdgeCapabilities(env).catch(() => null);
+    if (ctx && typeof ctx.waitUntil === "function") {
+      ctx.waitUntil(refreshPromise);
+    }
+    return cached.caps;
+  }
+  return probeEdgeCapabilities(env);
 }
 
 export async function federateEmailViaEdge(

@@ -1,3 +1,49 @@
+.alerts-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.alerts-kpi-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  padding: 14px 16px;
+  display: grid;
+  grid-row: span 2;
+  grid-template-rows: subgrid;
+  row-gap: 6px;
+  align-items: start;
+  min-width: 0;
+  box-shadow: var(--shadow-card);
+}
+
+@media (max-width: 820px) {
+  .alerts-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.alerts-deliveries-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px 14px;
+  margin-bottom: 12px;
+}
+
+.alerts-deliveries-head h2 {
+  margin: 0;
+}
+
+.alerts-filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .alerts-form {
   display: flex;
   flex-direction: column;

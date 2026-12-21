@@ -93,10 +93,12 @@ export function createAlertsController(deps: AlertsControllerDeps): {
   hasData: () => boolean;
   hasUnsavedChanges: () => boolean;
 } {
+  type DeliveryFilterKey = "all" | "failed" | "email" | "opl_link_push" | "webhook";
   let alertsData: AdminAlertsResponse | null = null;
   let formDraft: AlertsFormDraft | null = null;
   let alertsNotice = "";
   let alertsNoticeTone: "info" | "ok" | "warn" = "info";
+  let deliveryFilter: DeliveryFilterKey = "all";
   let draftNewTarget: { name: string; apnsToken: string; publicKey: string; sandbox: boolean } | null = null;
   let draftRemovedTargetIds = new Set<string>();
   let activeQrBind: { pollKey: string; uri: string; expiresAt: string } | null = null;
@@ -114,6 +116,7 @@ export function createAlertsController(deps: AlertsControllerDeps): {
     activeQrBind = null;
     alertsData = null;
     formDraft = null;
+    deliveryFilter = "all";
     draftNewTarget = null;
     draftRemovedTargetIds = new Set<string>();
   };
@@ -309,9 +312,28 @@ export function createAlertsController(deps: AlertsControllerDeps): {
       return tr("通道测试", "Channel Test");
     };
 
+    const failedDeliveriesCount = deliveries.filter((d) => d.status !== "sent").length;
+    const filteredDeliveries = deliveries.filter((d) => {
+      if (deliveryFilter === "failed") return d.status !== "sent";
+      if (deliveryFilter === "email" || deliveryFilter === "opl_link_push" || deliveryFilter === "webhook") {
+        return d.channel === deliveryFilter;
+      }
+      return true;
+    });
+
+    const deliveryFilterPillsHtml = `
+      <div class="alerts-filter-pills" role="tablist" aria-label="${esc(tr("投递记录筛选", "Filter Delivery Logs"))}">
+        <button type="button" class="btn btn-sm ${deliveryFilter === "all" ? "btn-toggle-active" : ""}" data-delivery-filter="all">${esc(tr(`全部 (${deliveries.length})`, `All (${deliveries.length})`))}</button>
+        <button type="button" class="btn btn-sm ${deliveryFilter === "failed" ? "btn-toggle-active" : ""}" data-delivery-filter="failed">${esc(tr(`异常 / 跳过 (${failedDeliveriesCount})`, `Non-Sent (${failedDeliveriesCount})`))}</button>
+        <button type="button" class="btn btn-sm ${deliveryFilter === "email" ? "btn-toggle-active" : ""}" data-delivery-filter="email">${esc(tr("邮件", "Email"))}</button>
+        <button type="button" class="btn btn-sm ${deliveryFilter === "opl_link_push" ? "btn-toggle-active" : ""}" data-delivery-filter="opl_link_push">${esc(tr("手机推送", "Mobile Push"))}</button>
+        <button type="button" class="btn btn-sm ${deliveryFilter === "webhook" ? "btn-toggle-active" : ""}" data-delivery-filter="webhook">Webhook</button>
+      </div>
+    `;
+
     const deliveryRows =
-      deliveries.length > 0
-        ? deliveries
+      filteredDeliveries.length > 0
+        ? filteredDeliveries
             .map(
               (d) => `
           <tr>
@@ -324,7 +346,11 @@ export function createAlertsController(deps: AlertsControllerDeps): {
           </tr>`,
             )
             .join("")
-        : `<tr><td colspan="6" style="text-align:center;color:var(--text-muted)">${esc(tr("暂无投递记录，可点击上方任意通道右侧的「发送测试」验证链路", "No delivery logs yet. Use the Test button on any channel above to verify delivery."))}</td></tr>`;
+        : `<tr><td colspan="6" style="text-align:center;color:var(--text-muted)">${esc(
+            deliveries.length === 0
+              ? tr("暂无投递记录，可点击上方任意通道右侧的「发送测试」验证链路", "No delivery logs yet. Use the Test button on any channel above to verify delivery.")
+              : tr("当前筛选条件下暂无投递回执", "No delivery receipts match the active filter"),
+          )}</td></tr>`;
 
     const currentRecipientsList = normalizeRecipientList(draft.recipientsText);
     let suggestedEmailHtml = "";
@@ -389,16 +415,16 @@ export function createAlertsController(deps: AlertsControllerDeps): {
 
         ${alertsNotice ? `<div class="${noticeToneCls}" role="status">${esc(localizeDynamicText(alertsNotice))}</div>` : ""}
 
-        <div class="kpi-grid" style="margin-bottom:16px">
-          <article class="kpi-card">
+        <div class="alerts-kpi-grid">
+          <article class="alerts-kpi-card">
             <div class="kpi-label"><span>${esc(tr("邮件通知通道", "Email Channel"))}</span><span class="badge ${channels.email.ready ? "badge-ok" : channels.email.provider !== "unconfigured" && !settings.email.enabled ? "badge-neutral" : "badge-warn"}">${esc(channels.email.ready ? tr("已就绪", "Ready") : channels.email.provider !== "unconfigured" && !settings.email.enabled ? tr("待启用", "Disabled") : tr("待完善", "Setup Needed"))}</span></div>
             <div class="kpi-sub">${esc(localizeDynamicText(channels.email.detail))}</div>
           </article>
-          <article class="kpi-card">
+          <article class="alerts-kpi-card">
             <div class="kpi-label"><span>${esc(tr("OPL Link 手机推送", "OPL Link Mobile Push"))}</span><span class="badge ${channels.oplLinkPush.ready ? "badge-ok" : "badge-neutral"}">${esc(channels.oplLinkPush.ready ? tr("已就绪", "Ready") : tr("待绑定设备", "No Device"))}</span></div>
             <div class="kpi-sub">${esc(localizeDynamicText(channels.oplLinkPush.detail))}</div>
           </article>
-          <article class="kpi-card">
+          <article class="alerts-kpi-card">
             <div class="kpi-label"><span>${esc(tr("Webhook 机器人", "Webhook Bot"))}</span><span class="badge ${channels.webhook.ready ? "badge-ok" : "badge-neutral"}">${esc(channels.webhook.ready ? tr("已就绪", "Ready") : tr("可选未启用", "Optional"))}</span></div>
             <div class="kpi-sub">${esc(localizeDynamicText(channels.webhook.detail))}</div>
           </article>
@@ -519,7 +545,10 @@ export function createAlertsController(deps: AlertsControllerDeps): {
       </section>
 
       <section class="section-card">
-        <h2>${esc(tr("最近告警投递回执（近 30 条）", "Recent Alert Deliveries (Last 30)"))}</h2>
+        <div class="alerts-deliveries-head">
+          <h2>${esc(tr("最近告警投递回执（近 30 条）", "Recent Alert Deliveries (Last 30)"))}</h2>
+          ${deliveryFilterPillsHtml}
+        </div>
         <div class="table-wrapper" tabindex="0">
           <table class="billing-table">
             <thead><tr><th>${esc(tr("投递时间", "Time"))}</th><th>${esc(tr("事件类型", "Event"))}</th><th>${esc(tr("投递通道", "Channel"))}</th><th>${esc(tr("接收目标", "Target"))}</th><th>${esc(tr("状态", "Status"))}</th><th>${esc(tr("回执摘要", "Receipt Summary"))}</th></tr></thead>
@@ -801,48 +830,11 @@ export function createAlertsController(deps: AlertsControllerDeps): {
       });
     });
 
-    deps.appRoot.querySelectorAll<HTMLButtonElement>(".test-channel-btn").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        syncDraftFromDom();
-        btn.disabled = true;
-        const prev = btn.textContent;
-        btn.textContent = tr("发送中…", "Sending…");
-        try {
-          const resp = await fetch("/api/admin/alerts/test", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ channel: btn.dataset.channel }),
-          });
-          const res = (await resp.json()) as {
-            results?: Array<{ channel: string; status: string; detail: string }>;
-            deliveries?: AdminAlertsResponse["deliveries"];
-            message?: string;
-          };
-          if (res.deliveries && alertsData) alertsData.deliveries = res.deliveries;
-          const items = res.results ?? [];
-          if (items.length > 0) {
-            alertsNotice = items
-              .map((r) => `${alertChannelLabel(r.channel)} · ${deliveryStatusMeta(r.status).label}: ${localizeDynamicText(r.detail)}`)
-              .join(tr("；", "; "));
-            alertsNoticeTone = items.every((r) => r.status === "sent") ? "ok" : "warn";
-          } else {
-            alertsNotice = localizeDynamicText(res.message) || tr(`测试请求已完成 (HTTP ${resp.status})`, `Test request completed (HTTP ${resp.status})`);
-            alertsNoticeTone = resp.ok ? "info" : "warn";
-          }
-        } finally {
-          btn.disabled = false;
-          btn.textContent = prev;
-          render();
-        }
-      });
-    });
-
-    form?.addEventListener("submit", async (e) => {
-      e.preventDefault();
+    const persistDraftToServer = async (silentSuccess = false): Promise<boolean> => {
       syncDraftFromDom();
-      if (!formDraft) return;
-
-      const targets: Array<Record<string, unknown>> = settings.oplLinkPush.targets
+      if (!formDraft || !alertsData) return false;
+      const currentTargets = alertsData.settings.oplLinkPush.targets;
+      const targets: Array<Record<string, unknown>> = currentTargets
         .filter((t) => !draftRemovedTargetIds.has(t.id))
         .map((t) => ({
           id: t.id,
@@ -900,28 +892,96 @@ export function createAlertsController(deps: AlertsControllerDeps): {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      if (resp.ok) {
-        const updated = (await resp.json()) as {
-          settings: AdminAlertsResponse["settings"];
-          channels: AdminAlertsResponse["channels"];
-          suggestedEmail?: AdminAlertsResponse["suggestedEmail"];
-        };
-        const nextSuggested = updated.suggestedEmail ?? alertsData?.suggestedEmail;
-        alertsData = {
-          settings: updated.settings,
-          channels: updated.channels,
-          deliveries: alertsData?.deliveries ?? [],
-          suggestedEmail: nextSuggested,
-        };
-        formDraft = buildInitialFormDraft(updated.settings, nextSuggested);
-        draftNewTarget = null;
-        draftRemovedTargetIds = new Set<string>();
-        alertsNotice = tr("告警策略与通知通道配置已保存生效。", "Alert policies and notification channel settings saved.");
-        alertsNoticeTone = "ok";
-      } else {
+      if (!resp.ok) {
         alertsNotice = tr(`保存配置失败 (HTTP ${resp.status})`, `Failed to save settings (HTTP ${resp.status})`);
         alertsNoticeTone = "warn";
+        return false;
       }
+      const updated = (await resp.json()) as {
+        settings: AdminAlertsResponse["settings"];
+        channels: AdminAlertsResponse["channels"];
+        suggestedEmail?: AdminAlertsResponse["suggestedEmail"];
+      };
+      const nextSuggested = updated.suggestedEmail ?? alertsData.suggestedEmail;
+      alertsData = {
+        settings: updated.settings,
+        channels: updated.channels,
+        deliveries: alertsData.deliveries ?? [],
+        suggestedEmail: nextSuggested,
+      };
+      formDraft = buildInitialFormDraft(updated.settings, nextSuggested);
+      draftNewTarget = null;
+      draftRemovedTargetIds = new Set<string>();
+      if (!silentSuccess) {
+        alertsNotice = tr("告警策略与通知通道配置已保存生效。", "Alert policies and notification channel settings saved.");
+        alertsNoticeTone = "ok";
+      }
+      return true;
+    };
+
+    deps.appRoot.querySelectorAll<HTMLButtonElement>("[data-delivery-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        syncDraftFromDom();
+        const next = (btn.dataset.deliveryFilter as DeliveryFilterKey) || "all";
+        if (next !== deliveryFilter) {
+          deliveryFilter = next;
+          render();
+        }
+      });
+    });
+
+    deps.appRoot.querySelectorAll<HTMLButtonElement>(".test-channel-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        syncDraftFromDom();
+        btn.disabled = true;
+        const prev = btn.textContent;
+        const autoSaved = hasUnsavedChanges();
+        btn.textContent = autoSaved
+          ? tr("保存并测试…", "Saving & Testing…")
+          : tr("发送中…", "Sending…");
+        try {
+          if (autoSaved) {
+            const savedOk = await persistDraftToServer(true);
+            if (!savedOk) return;
+          }
+          const resp = await fetch("/api/admin/alerts/test", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ channel: btn.dataset.channel }),
+          });
+          const res = (await resp.json()) as {
+            results?: Array<{ channel: string; status: string; detail: string }>;
+            deliveries?: AdminAlertsResponse["deliveries"];
+            message?: string;
+          };
+          if (res.deliveries && alertsData) alertsData.deliveries = res.deliveries;
+          const items = res.results ?? [];
+          const savePrefix = autoSaved ? tr("已自动保存最新更改 · ", "Auto-saved latest edits · ") : "";
+          if (items.length > 0) {
+            alertsNotice =
+              savePrefix +
+              items
+                .map((r) => `${alertChannelLabel(r.channel)} · ${deliveryStatusMeta(r.status).label}: ${localizeDynamicText(r.detail)}`)
+                .join(tr("；", "; "));
+            alertsNoticeTone = items.every((r) => r.status === "sent") ? "ok" : "warn";
+          } else {
+            alertsNotice =
+              savePrefix +
+              (localizeDynamicText(res.message) ||
+                tr(`测试请求已完成 (HTTP ${resp.status})`, `Test request completed (HTTP ${resp.status})`));
+            alertsNoticeTone = resp.ok ? "info" : "warn";
+          }
+        } finally {
+          btn.disabled = false;
+          btn.textContent = prev;
+          render();
+        }
+      });
+    });
+
+    form?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      await persistDraftToServer(false);
       render();
     });
   };

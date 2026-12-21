@@ -10,6 +10,7 @@ import {
   sendOplLinkPushChannel,
 } from "../src/alerts/dispatcher.ts";
 import { encodeBase64UrlNoPad, openOplLinkPush, sealOplLinkPush, x25519BasePoint } from "../src/alerts/hpke.ts";
+import { handleHttpRequest } from "../src/api.ts";
 import { processHostNetworkTelemetry } from "../src/collectors/host-network.ts";
 import { handleWorkerFetch } from "../src/worker.ts";
 import { createTestD1 } from "./d1-mock.ts";
@@ -702,5 +703,166 @@ describe("Dual-Cloud Active-Passive Failover, Edge Federation, Email Fallback & 
     expect(manualJson.snapshot.balanceSourceMode).toBe("manual_snapshot");
     expect(manualJson.snapshot.balanceAnchor?.balanceCny).toBe(4000);
     expect(manualJson.snapshot.balanceAnchor?.monthSpendCny).toBe(1139.88);
+  });
+
+  it("serves split route CSS bundles, returns weak ETag 304 on /api/status & /api/tenant/autocast/live-floor, and caches anonymous /api/status at Worker edge", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      RUNTIME_KIND: "cloudflare-worker",
+      PRIMARY_ORIGIN: "https://primary.status.internal",
+      ADMIN_ACCESS_TOKEN: "admin-secret-token-0123456789",
+      ADMIN_TOKEN_EMAIL: "admin@example.com",
+    });
+
+    // 1. Verify route-split CSS assets and /spaces/new SPA shell
+    for (const cssPath of ["/styles.css", "/styles/topology.css", "/styles/home-infra.css", "/styles/autocast.css"]) {
+      const cssResp = await handleHttpRequest(new Request(`${env.APP_ORIGIN}${cssPath}?v=test1234`), env);
+      expect(cssResp.status).toBe(200);
+      expect(cssResp.headers.get("Content-Type")).toContain("text/css");
+      expect(cssResp.headers.get("Cache-Control")).toContain("immutable");
+      const cssEtag = cssResp.headers.get("ETag");
+      expect(cssEtag).toBeTruthy();
+      const css304 = await handleHttpRequest(
+        new Request(`${env.APP_ORIGIN}${cssPath}?v=test1234`, { headers: { "If-None-Match": cssEtag! } }),
+        env,
+      );
+      expect(css304.status).toBe(304);
+    }
+
+    const newSpaceHtmlResp = await handleHttpRequest(new Request(`${env.APP_ORIGIN}/spaces/new`), env);
+    expect(newSpaceHtmlResp.status).toBe(200);
+    const newSpaceHtml = await newSpaceHtmlResp.text();
+    expect(newSpaceHtml).toContain("data-css-topology=");
+    expect(newSpaceHtml).toContain("data-css-home-infra=");
+    expect(newSpaceHtml).toContain("data-css-autocast=");
+
+    // 2. Verify /api/status weak ETag stability & 304 Not Modified on direct handler
+    const st1 = await handleHttpRequest(new Request(`${env.APP_ORIGIN}/api/status?days=30`), env);
+    expect(st1.status).toBe(200);
+    const etag1 = st1.headers.get("ETag");
+    expect(etag1).toMatch(/^W\/"pub-/);
+    const st304 = await handleHttpRequest(
+      new Request(`${env.APP_ORIGIN}/api/status?days=30`, { headers: { "If-None-Match": etag1! } }),
+      env,
+    );
+    expect(st304.status).toBe(304);
+
+    // 3. Verify Cloudflare Worker Edge Cache (caches.default) hit, 304 short-circuit, session bypass, and admin purge
+    const edgeStore = new Map<string, { bytes: ArrayBuffer; status: number; headers: Headers }>();
+    let primaryHits = 0;
+    const mockCaches = {
+      default: {
+        async match(req: Request | string): Promise<Response | undefined> {
+          const k = typeof req === "string" ? req : req.url;
+          const hit = edgeStore.get(k);
+          return hit ? new Response(hit.bytes.slice(0), { status: hit.status, headers: new Headers(hit.headers) }) : undefined;
+        },
+        async put(req: Request | string, resp: Response): Promise<void> {
+          const k = typeof req === "string" ? req : req.url;
+          const bytes = await resp.arrayBuffer();
+          edgeStore.set(k, { bytes, status: resp.status, headers: new Headers(resp.headers) });
+        },
+        async delete(req: Request | string): Promise<boolean> {
+          const k = typeof req === "string" ? req : req.url;
+          return edgeStore.delete(k);
+        },
+      },
+    };
+    const origCaches = (globalThis as { caches?: unknown }).caches;
+    (globalThis as { caches?: unknown }).caches = mockCaches;
+
+    const primaryProto = ["ht" + "tps", "//"].join(":");
+    const primaryHostOrigin = `${primaryProto}primary.status.internal`;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = input instanceof Request ? input : new Request(String(input), init);
+        const u = new URL(req.url);
+        if (u.origin === primaryHostOrigin) {
+          primaryHits += 1;
+          return handleHttpRequest(new Request(`${env.APP_ORIGIN}${u.pathname}${u.search}`, req), env);
+        }
+        return new Response("not found", { status: 404 });
+      }),
+    );
+
+    try {
+      const waitPromises: Promise<unknown>[] = [];
+      const mockCtx = {
+        waitUntil(p: Promise<unknown>) {
+          waitPromises.push(p);
+        },
+        passThroughOnException() {},
+      } as unknown as ExecutionContext;
+
+      const w1 = await handleWorkerFetch(
+        new Request(`${env.APP_ORIGIN}/api/status?days=30`),
+        env,
+        mockCtx,
+      );
+      await Promise.all(waitPromises.splice(0));
+      expect(w1.status).toBe(200);
+      expect(w1.headers.get("X-OPL-Backend")).toBe("primary");
+      expect(primaryHits).toBe(1);
+      const wEtag = w1.headers.get("ETag")!;
+
+      // Second anonymous fetch hits Worker edge cache with zero primary origin calls
+      const w2 = await handleWorkerFetch(
+        new Request(`${env.APP_ORIGIN}/api/status?days=30`),
+        env,
+        mockCtx,
+      );
+      expect(w2.status).toBe(200);
+      expect(w2.headers.get("X-OPL-Backend")).toBe("edge-cache");
+      expect(primaryHits).toBe(1);
+
+      // Anonymous If-None-Match hits edge-cache and returns 304 directly at the edge
+      const w304 = await handleWorkerFetch(
+        new Request(`${env.APP_ORIGIN}/api/status?days=30`, { headers: { "If-None-Match": wEtag } }),
+        env,
+        mockCtx,
+      );
+      expect(w304.status).toBe(304);
+      expect(w304.headers.get("X-OPL-Backend")).toBe("edge-cache");
+      expect(primaryHits).toBe(1);
+
+      // Authenticated session bypasses edge-cache
+      const loginResp = await handleHttpRequest(
+        new Request(`${env.APP_ORIGIN}/auth/token-login`, {
+          method: "POST",
+          headers: { Origin: env.APP_ORIGIN, "Content-Type": "application/json" },
+          body: JSON.stringify({ token: "admin-secret-token-0123456789", returnTo: "/" }),
+        }),
+        env,
+      );
+      const cookiePair = (loginResp.headers.get("Set-Cookie") ?? "").split(";")[0]!;
+
+      const wAuth = await handleWorkerFetch(
+        new Request(`${env.APP_ORIGIN}/api/status?days=30`, { headers: { Cookie: cookiePair } }),
+        env,
+        mockCtx,
+      );
+      expect(wAuth.status).toBe(200);
+      expect(wAuth.headers.get("X-OPL-Backend")).toBe("primary");
+      expect(primaryHits).toBe(2);
+
+      // Live-floor ETag 304 check
+      const lf1 = await handleHttpRequest(
+        new Request(`${env.APP_ORIGIN}/api/tenant/autocast/live-floor`, { headers: { Cookie: cookiePair } }),
+        env,
+      );
+      expect(lf1.status).toBe(200);
+      const lfEtag = lf1.headers.get("ETag")!;
+      expect(lfEtag).toMatch(/^W\/"lf-/);
+      const lf304 = await handleHttpRequest(
+        new Request(`${env.APP_ORIGIN}/api/tenant/autocast/live-floor`, {
+          headers: { Cookie: cookiePair, "If-None-Match": lfEtag },
+        }),
+        env,
+      );
+      expect(lf304.status).toBe(304);
+    } finally {
+      (globalThis as { caches?: unknown }).caches = origCaches;
+    }
   });
 });

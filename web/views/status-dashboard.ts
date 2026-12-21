@@ -25,21 +25,51 @@ import type {
   StatusResponse,
   TencentTrafficPackageItem,
 } from "../shared/types.ts";
-import {
-  bindCloudTopologyEvents,
-  renderCloudTopologySection,
-  type CloudTopologyState,
-} from "./cloud-topology.ts";
+import type { CloudTopologyState } from "./cloud-topology.ts";
+
+export type CloudTopologyModule = typeof import("./cloud-topology.ts");
 
 export interface StatusDashboardOptions {
   currentDays: number;
   expandedPanels: Set<string>;
   cloudTopoState: CloudTopologyState;
+  cloudTopologyMod?: CloudTopologyModule | null;
+  onRequestTopologyLoad?: () => void;
   dashboardNotice: string;
   onDaysChange: (days: 30 | 90) => void;
   onNoticeChange: (nextNotice: string) => void;
   onRerender: () => void;
   onReloadStatus: () => Promise<void>;
+}
+
+function renderLightweightTopologyShell(state: CloudTopologyState, isLoading: boolean): string {
+  const frameTitle = `SYSTEM TOPOLOGY · ${INSTANCE_CONFIG.brand.parentName.toUpperCase()}`;
+  const btnHtml = state.collapsed
+    ? `<button type="button" id="cloud-topo-collapse-btn" class="btn btn-sm" aria-expanded="false">${esc(tr("展开架构图", "Expand Diagram"))}</button>`
+    : `<span class="badge badge-neutral">${esc(tr("按需加载画布…", "Loading blueprint…"))}</span>`;
+  const bodyHtml = !state.collapsed && isLoading
+    ? `<div style="padding:16px"><div class="sk-bar sk-bar-lg" style="margin-bottom:10px"></div><div class="sk-bar sk-bar-md"></div></div>`
+    : "";
+  return `
+    <section class="section-card topo-workspace blueprint-frame ${state.collapsed ? "is-collapsed-shell" : ""}" aria-label="Service Topology">
+      <header class="blueprint-frame__bar">
+        <span class="blueprint-frame__title">
+          <svg class="blueprint-frame__icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="2" y="2" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="2" width="4.5" height="4.5" rx="1"/><rect x="5.75" y="9.5" width="4.5" height="4.5" rx="1"/><path d="M4.25 6.5V8h7.5V6.5M8 8v1.5"/></svg>
+          <span>${esc(frameTitle)}</span>
+        </span>
+        <div class="blueprint-frame__right">
+          <div class="blueprint-frame__legend" aria-hidden="true">
+            <span><i class="blueprint-dot blueprint-dot--accent"></i>${esc(tr("焦点", "Focal"))}</span>
+            <span><i class="blueprint-dot blueprint-dot--ok"></i>${esc(tr("正常", "Healthy"))}</span>
+            <span><i class="blueprint-dot blueprint-dot--warn"></i>${esc(tr("波动", "Degraded"))}</span>
+            <span><i class="blueprint-dot blueprint-dot--bad"></i>${esc(tr("异常", "Outage"))}</span>
+          </div>
+          ${btnHtml}
+        </div>
+      </header>
+      ${bodyHtml}
+    </section>
+  `;
 }
 
 export interface BillingLifecycleSummary {
@@ -1718,7 +1748,11 @@ export function renderStatusDashboardView(
       : "";
 
   const activeIncidentsHtml = renderActiveIncidentsSpotlight(openIncidents);
-  const topologyHtml = renderCloudTopologySection(data, opts.cloudTopoState);
+  const topoMod = opts.cloudTopologyMod ?? null;
+  const needsLazyTopoLoad = !opts.cloudTopoState.collapsed && !topoMod;
+  const topologyHtml = topoMod
+    ? topoMod.renderCloudTopologySection(data, opts.cloudTopoState)
+    : renderLightweightTopologyShell(opts.cloudTopoState, Boolean(opts.onRequestTopologyLoad));
   const incidentHistoryHtml = renderIncidentHistory(data.incidents);
 
   appRoot.innerHTML = data.authenticated
@@ -1743,7 +1777,17 @@ export function renderStatusDashboardView(
         incidentHistoryHtml,
       ].join("");
 
-  bindCloudTopologyEvents(appRoot, opts.cloudTopoState, opts.onRerender, prevCloudScroll);
+  if (topoMod) {
+    topoMod.bindCloudTopologyEvents(appRoot, opts.cloudTopoState, opts.onRerender, prevCloudScroll);
+  } else {
+    document.getElementById("cloud-topo-collapse-btn")?.addEventListener("click", () => {
+      opts.cloudTopoState.collapsed = !opts.cloudTopoState.collapsed;
+      opts.onRerender();
+    });
+    if (needsLazyTopoLoad) {
+      opts.onRequestTopologyLoad?.();
+    }
+  }
 
   appRoot.querySelectorAll<HTMLButtonElement>(".seg-btn[data-days]").forEach((btn) => {
     btn.addEventListener("click", () => {

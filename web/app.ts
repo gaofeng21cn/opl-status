@@ -20,24 +20,92 @@ import type { ActiveView, StatusResponse } from "./shared/types.ts";
 import type { createAlertsController } from "./views/alerts-config.ts";
 import type { AutoCastPageState } from "./views/autocast.ts";
 import type { CloudTopologyState } from "./views/cloud-topology.ts";
-import { renderStatusDashboardView } from "./views/status-dashboard.ts";
+import { renderStatusDashboardView, type CloudTopologyModule } from "./views/status-dashboard.ts";
 
 type HomeInfraModule = typeof import("./home-infra.ts");
 type AutoCastModule = typeof import("./views/autocast.ts");
 type AlertsModule = typeof import("./views/alerts-config.ts");
 type AlertsController = ReturnType<typeof createAlertsController>;
+type RouteCssBundleKey = "topology" | "homeInfra" | "autocast";
 
+const routeCssPromises = new Map<RouteCssBundleKey, Promise<void>>();
+
+function ensureRouteStylesheet(bundle: RouteCssBundleKey): Promise<void> {
+  const existing = routeCssPromises.get(bundle);
+  if (existing) return existing;
+  if (typeof document === "undefined" || typeof document.createElement !== "function") {
+    return Promise.resolve();
+  }
+  const coreLink = document.getElementById("opl-core-css") as HTMLLinkElement | null;
+  const href =
+    bundle === "topology"
+      ? coreLink?.dataset.cssTopology
+      : bundle === "homeInfra"
+        ? coreLink?.dataset.cssHomeInfra
+        : coreLink?.dataset.cssAutocast;
+  if (!href || !document.head) {
+    return Promise.resolve();
+  }
+  const promise = new Promise<void>((resolve) => {
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = href;
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    const fallbackTimer = window.setTimeout(finish, 1500);
+    link.addEventListener("load", () => {
+      window.clearTimeout(fallbackTimer);
+      finish();
+    });
+    link.addEventListener("error", () => {
+      window.clearTimeout(fallbackTimer);
+      routeCssPromises.delete(bundle);
+      finish();
+    });
+    document.head.appendChild(link);
+  });
+  routeCssPromises.set(bundle, promise);
+  return promise;
+}
+
+let cloudTopoModPromise: Promise<CloudTopologyModule> | null = null;
+let cloudTopoModCached: CloudTopologyModule | null = null;
 let homeInfraModPromise: Promise<HomeInfraModule> | null = null;
 let homeInfraModCached: HomeInfraModule | null = null;
 let autoCastModPromise: Promise<AutoCastModule> | null = null;
 let autoCastModCached: AutoCastModule | null = null;
 let alertsModPromise: Promise<AlertsModule> | null = null;
+let idlePrefetchScheduled = false;
+
+function loadCloudTopologyMod(): Promise<CloudTopologyModule> {
+  if (cloudTopoModCached) return Promise.resolve(cloudTopoModCached);
+  if (!cloudTopoModPromise) {
+    cloudTopoModPromise = Promise.all([import("./views/cloud-topology.ts"), ensureRouteStylesheet("topology")])
+      .then(([mod]) => {
+        cloudTopoModCached = mod;
+        return mod;
+      })
+      .catch((err) => {
+        cloudTopoModPromise = null;
+        throw err;
+      });
+  }
+  return cloudTopoModPromise;
+}
 
 function loadHomeInfraMod(): Promise<HomeInfraModule> {
   if (homeInfraModCached) return Promise.resolve(homeInfraModCached);
   if (!homeInfraModPromise) {
-    homeInfraModPromise = import("./home-infra.ts")
-      .then((mod) => {
+    homeInfraModPromise = Promise.all([
+      import("./home-infra.ts"),
+      ensureRouteStylesheet("topology"),
+      ensureRouteStylesheet("homeInfra"),
+    ])
+      .then(([mod]) => {
         homeInfraModCached = mod;
         return mod;
       })
@@ -52,8 +120,8 @@ function loadHomeInfraMod(): Promise<HomeInfraModule> {
 function loadAutoCastMod(): Promise<AutoCastModule> {
   if (autoCastModCached) return Promise.resolve(autoCastModCached);
   if (!autoCastModPromise) {
-    autoCastModPromise = import("./views/autocast.ts")
-      .then((mod) => {
+    autoCastModPromise = Promise.all([import("./views/autocast.ts"), ensureRouteStylesheet("autocast")])
+      .then(([mod]) => {
         autoCastModCached = mod;
         return mod;
       })
@@ -73,6 +141,27 @@ function loadAlertsMod(): Promise<AlertsModule> {
     });
   }
   return alertsModPromise;
+}
+
+function scheduleSignedInChunkPrefetch(data: StatusResponse): void {
+  if (!data.authenticated || idlePrefetchScheduled || typeof window === "undefined") return;
+  idlePrefetchScheduled = true;
+  const runPrefetch = () => {
+    void loadHomeInfraMod().catch(() => {});
+    if (data.privateSpacesSummary?.autoCast || data.autoCast) {
+      void loadAutoCastMod().catch(() => {});
+    }
+    if (data.isAdmin !== false) {
+      void loadAlertsMod().catch(() => {});
+    }
+  };
+  const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void })
+    .requestIdleCallback;
+  if (typeof ric === "function") {
+    ric(runPrefetch, { timeout: 2600 });
+  } else {
+    window.setTimeout(runPrefetch, 1400);
+  }
 }
 
 function parseViewFromLocation(): ActiveView {
@@ -133,6 +222,17 @@ function readSavedTabOrder(): string[] {
   }
 }
 
+function readSavedComputeFoldOpen(): boolean | undefined {
+  try {
+    const raw = window.localStorage.getItem("opl_status_compute_fold_open_v1");
+    if (raw === "1") return true;
+    if (raw === "0") return false;
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function makeFreshInfraPageState(tabOrder: string[] = []): HomeInfraPageState {
   return {
     activeTab: "home",
@@ -145,6 +245,7 @@ function makeFreshInfraPageState(tabOrder: string[] = []): HomeInfraPageState {
     fullscreen: false,
     zoom: "fit",
     domainFilter: "all",
+    computeFoldOpen: readSavedComputeFoldOpen(),
     showFriendDevices: false,
     showTenantAccess: false,
     newTokenPlaintext: null,
@@ -158,6 +259,7 @@ const sharedSpaceStates = new Map<string, HomeInfraPageState>();
 const sharedSpaceErrors = new Map<string, { status: number; message: string }>();
 let newSpaceFormNotice = "";
 let privateMenuOpen = false;
+let accountMenuOpen = false;
 
 function parseInitialAutoCastMode(): "overview" | "factory" {
   try {
@@ -184,7 +286,13 @@ const autoCastState: AutoCastPageState = {
   selectedLiveEpisodeKey: null,
   liveScheduleAccountFilter: null,
   expandedScheduleDayKey: null,
-  liveAlertsEnabled: (() => { try { return typeof localStorage !== "undefined" && localStorage.getItem("opl-autocast-live-alerts") === "1"; } catch { return false; } })(),
+  liveAlertsEnabled: (() => {
+    try {
+      return typeof localStorage !== "undefined" && localStorage.getItem("opl-autocast-live-alerts") === "1";
+    } catch {
+      return false;
+    }
+  })(),
 };
 
 const pageShell = document.querySelector<HTMLElement>(".page-shell");
@@ -201,9 +309,25 @@ const langToggle = document.getElementById("lang-toggle") as HTMLButtonElement |
 
 function setPrivateMenuOpenState(nextOpen: boolean): void {
   privateMenuOpen = nextOpen;
+  if (nextOpen && accountMenuOpen) {
+    setAccountMenuOpenState(false);
+  }
   const wrap = topbarNav?.querySelector<HTMLElement>("[data-private-nav-dropdown]");
   const btn = wrap?.querySelector<HTMLButtonElement>("[data-private-menu-toggle]");
   const menu = wrap?.querySelector<HTMLElement>(".nav-dropdown-menu");
+  if (wrap) wrap.classList.toggle("is-open", nextOpen);
+  if (btn) btn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+  if (menu) menu.hidden = !nextOpen;
+}
+
+function setAccountMenuOpenState(nextOpen: boolean): void {
+  accountMenuOpen = nextOpen;
+  if (nextOpen && privateMenuOpen) {
+    setPrivateMenuOpenState(false);
+  }
+  const wrap = authControls.querySelector<HTMLElement>("[data-account-dropdown]");
+  const btn = wrap?.querySelector<HTMLButtonElement>("[data-account-menu-toggle]");
+  const menu = wrap?.querySelector<HTMLElement>(".account-menu");
   if (wrap) wrap.classList.toggle("is-open", nextOpen);
   if (btn) btn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
   if (menu) menu.hidden = !nextOpen;
@@ -243,8 +367,32 @@ async function getAlertsController(): Promise<AlertsController> {
   return alertsControllerInstance;
 }
 
-function renderChunkLoadingPlaceholder(text: string): void {
-  appRoot.innerHTML = `<section class="section-card"><p class="banner-sub" style="margin:0">${esc(text)}</p></section>`;
+function renderChunkLoadingPlaceholder(text: string, kpiCount = 4): void {
+  const cards = Array.from({ length: kpiCount })
+    .map(
+      () => `
+      <div class="route-skeleton-card" aria-hidden="true">
+        <span class="sk-bar sk-bar-sm"></span>
+        <span class="sk-bar sk-bar-lg"></span>
+        <span class="sk-bar sk-bar-md"></span>
+      </div>`,
+    )
+    .join("");
+  appRoot.innerHTML = `
+    <div class="route-skeleton-wrap" role="status" aria-live="polite">
+      <div class="route-skeleton-head">
+        <span class="banner-sub" style="margin:0">${esc(text)}</span>
+        <span class="sk-bar" style="width:92px"></span>
+      </div>
+      <div class="route-skeleton-kpis" style="grid-template-columns:repeat(${kpiCount},minmax(0,1fr))">${cards}</div>
+      <div class="route-skeleton-panel" aria-hidden="true">
+        <span class="sk-bar sk-bar-sm"></span>
+        <span class="sk-bar" style="width:94%;height:14px"></span>
+        <span class="sk-bar" style="width:86%;height:14px"></span>
+        <span class="sk-bar" style="width:72%;height:14px"></span>
+      </div>
+    </div>
+  `;
 }
 
 function renderChunkLoadError(titleText: string): void {
@@ -289,6 +437,7 @@ function navigateToView(view: ActiveView, opts: { replace?: boolean; skipDirtyCh
     return;
   }
   setPrivateMenuOpenState(false);
+  setAccountMenuOpenState(false);
   if (currentView === "alerts" && view !== "alerts") {
     alertsControllerInstance?.stopPolling();
   }
@@ -307,7 +456,7 @@ function navigateToView(view: ActiveView, opts: { replace?: boolean; skipDirtyCh
   if (view === "alerts") {
     if (currentData?.authenticated && currentData.isAdmin !== false) {
       const seq = viewRenderSeq;
-      renderChunkLoadingPlaceholder(tr("正在加载告警与通知控制台…", "Loading Alerts Console…"));
+      renderChunkLoadingPlaceholder(tr("正在加载告警与通知控制台…", "Loading Alerts Console…"), 3);
       void getAlertsController()
         .then((ctrl) => {
           if (seq !== viewRenderSeq || currentView !== "alerts") return;
@@ -328,18 +477,18 @@ function navigateToView(view: ActiveView, opts: { replace?: boolean; skipDirtyCh
   if (isSharedSpaceView(view) && currentData?.authenticated) {
     const slug = view.slice(6);
     if (!sharedSpaceViews.has(slug)) {
-      renderChunkLoadingPlaceholder(tr("正在加载共享状态大屏…", "Loading shared space…"));
+      renderChunkLoadingPlaceholder(tr("正在加载共享状态大屏…", "Loading shared space…"), 4);
       void loadStatus();
       return;
     }
   }
   if (view === "home-infra" && currentData?.authenticated && !currentData.homeInfra) {
-    renderChunkLoadingPlaceholder(tr("正在加载私人监控空间…", "Loading private space…"));
+    renderChunkLoadingPlaceholder(tr("正在加载私人监控空间…", "Loading private space…"), 4);
     void loadStatus();
     return;
   }
   if (view === "autocast" && currentData?.authenticated && !currentData.autoCast) {
-    renderChunkLoadingPlaceholder(tr("正在加载内容矩阵产线…", "Loading content matrix…"));
+    renderChunkLoadingPlaceholder(tr("正在加载内容矩阵产线…", "Loading content matrix…"), 4);
     void loadStatus();
     return;
   }
@@ -358,11 +507,62 @@ function updateFooterSyncDisplay(): void {
   }
 }
 
+async function runManualProbeRefresh(triggerBtn?: HTMLButtonElement | null): Promise<void> {
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = tr("探测中…", "Probing…");
+  }
+  try {
+    const resp = await fetch("/api/admin/refresh", { method: "POST" });
+    if (!resp.ok) {
+      const errBody = (await resp.json().catch(() => null)) as { message?: string } | null;
+      dashboardNotice = errBody?.message || `${tr("手动探测失败", "Manual probe failed")} (${resp.status})`;
+      if (currentData) renderDashboard(currentData, { preserveWindowScroll: true });
+      return;
+    }
+    dashboardNotice = "";
+    statusLoader.cancel();
+    statusLoader.invalidateEtags();
+    await loadStatus({ preserveWindowScroll: true, forceFresh: true });
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = tr("立即探测", "Probe Now");
+    }
+  }
+}
+
+async function runSignOut(): Promise<void> {
+  if (!confirmLeaveAlertsIfDirty()) return;
+  setAccountMenuOpenState(false);
+  statusLoader.cancel();
+  const result = await fetch("/auth/logout", { method: "POST", signal: AbortSignal.timeout(15_000) }).catch(
+    () => null,
+  );
+  if (!result?.ok) {
+    window.alert(tr("未能确认退出，请重试。", "Could not confirm sign-out. Please retry."));
+    return;
+  }
+  statusLoader.cancel();
+  statusLoader.invalidateEtags();
+  lastLiveFloorEtag = null;
+  alertsControllerInstance?.reset();
+  currentData = null;
+  dashboardNotice = "";
+  sharedSpaceViews.clear();
+  sharedSpaceErrors.clear();
+  sharedSpaceStates.clear();
+  appRoot.replaceChildren();
+  authControls.replaceChildren();
+  navigateToView("status", { replace: true, skipDirtyCheck: true });
+}
+
 function renderAuthControls(data: StatusResponse): void {
   const loginHref = loginHrefForCurrentView(data.auth.loginUrl);
 
   if (!data.authenticated || !data.user) {
     privateMenuOpen = false;
+    accountMenuOpen = false;
     if (topbarNav) {
       topbarNav.hidden = true;
       topbarNav.innerHTML = "";
@@ -401,56 +601,56 @@ function renderAuthControls(data: StatusResponse): void {
     });
   }
 
+  const email = data.user.email;
+  const shortHandle = (data.user.name || email.split("@")[0] || email).trim();
+  const avatarChar = (shortHandle[0] || "U").toUpperCase();
+  const roleDesc = isAdmin
+    ? tr("公共大屏运维管理员", "Public Ops Administrator")
+    : tr("多租户空间成员", "Space Member");
+
   authControls.innerHTML = `
-    <span class="user-pill" title="${esc(isAdmin ? tr("当前已登录公共大屏管理员账号", "Signed-in public ops administrator") : tr("当前已登录多租户空间账号", "Signed-in tenant account"))}">${esc(data.user.email)}</span>
     ${
       isAdmin
-        ? `<button type="button" id="refresh-now-btn" class="btn" title="${esc(tr("立即触发全量服务探活与账单采集", "Trigger immediate probe & billing refresh"))}">${esc(tr("立即探测", "Probe Now"))}</button>`
+        ? `<button type="button" id="refresh-now-btn" class="btn probe-btn-desktop" title="${esc(tr("立即触发全量服务探活与账单采集", "Trigger immediate probe & billing refresh"))}">${esc(tr("立即探测", "Probe Now"))}</button>`
         : ""
     }
-    <button type="button" id="logout-btn" class="btn btn-ghost">${esc(tr("退出", "Sign Out"))}</button>
+    <div class="account-dropdown ${accountMenuOpen ? "is-open" : ""}" data-account-dropdown>
+      <button type="button" class="account-trigger" data-account-menu-toggle aria-haspopup="menu" aria-expanded="${accountMenuOpen ? "true" : "false"}" title="${esc(`${email} · ${roleDesc}`)}">
+        <span class="account-avatar" aria-hidden="true">${esc(avatarChar)}</span>
+        <span class="account-short-label">${esc(shortHandle)}</span>
+        <svg class="nav-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+      </button>
+      <div class="account-menu" role="menu" ${accountMenuOpen ? "" : "hidden"}>
+        <div class="account-menu-meta">
+          <span class="account-menu-email">${esc(email)}</span>
+          <span class="account-menu-role">${esc(roleDesc)}</span>
+        </div>
+        ${
+          isAdmin
+            ? `<button type="button" id="refresh-now-mobile-btn" class="account-menu-btn account-probe-mobile-only" role="menuitem"><span>${esc(tr("立即触发全量探测", "Probe All Services Now"))}</span></button>`
+            : ""
+        }
+        <button type="button" id="logout-btn" class="account-menu-btn account-menu-btn-danger" role="menuitem">
+          <span>${esc(tr("退出当前账号", "Sign Out"))}</span>
+        </button>
+      </div>
+    </div>
   `;
 
-  document.getElementById("refresh-now-btn")?.addEventListener("click", async (ev) => {
-    const btn = ev.currentTarget as HTMLButtonElement;
-    btn.disabled = true;
-    btn.textContent = tr("探测中…", "Probing…");
-    try {
-      const resp = await fetch("/api/admin/refresh", { method: "POST" });
-      if (!resp.ok) {
-        const errBody = (await resp.json().catch(() => null)) as { message?: string } | null;
-        dashboardNotice = errBody?.message || `${tr("手动探测失败", "Manual probe failed")} (${resp.status})`;
-        if (currentData) renderDashboard(currentData, { preserveWindowScroll: true });
-        return;
-      }
-      dashboardNotice = "";
-      statusLoader.cancel();
-      await loadStatus({ preserveWindowScroll: true });
-    } finally {
-      btn.disabled = false;
-      btn.textContent = tr("立即探测", "Probe Now");
-    }
+  authControls.querySelector<HTMLButtonElement>("[data-account-menu-toggle]")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setAccountMenuOpenState(!accountMenuOpen);
   });
 
-  document.getElementById("logout-btn")?.addEventListener("click", async () => {
-    if (!confirmLeaveAlertsIfDirty()) return;
-    statusLoader.cancel();
-    const result = await fetch("/auth/logout", { method: "POST", signal: AbortSignal.timeout(15_000) })
-      .catch(() => null);
-    if (!result?.ok) {
-      window.alert(tr("未能确认退出，请重试。", "Could not confirm sign-out. Please retry."));
-      return;
-    }
-    statusLoader.cancel();
-    alertsControllerInstance?.reset();
-    currentData = null;
-    dashboardNotice = "";
-    sharedSpaceViews.clear();
-    sharedSpaceErrors.clear();
-    sharedSpaceStates.clear();
-    appRoot.replaceChildren();
-    authControls.replaceChildren();
-    navigateToView("status", { replace: true, skipDirtyCheck: true });
+  document.getElementById("refresh-now-btn")?.addEventListener("click", (ev) => {
+    void runManualProbeRefresh(ev.currentTarget as HTMLButtonElement);
+  });
+  document.getElementById("refresh-now-mobile-btn")?.addEventListener("click", (ev) => {
+    setAccountMenuOpenState(false);
+    void runManualProbeRefresh(ev.currentTarget as HTMLButtonElement);
+  });
+  document.getElementById("logout-btn")?.addEventListener("click", () => {
+    void runSignOut();
   });
 }
 
@@ -468,12 +668,22 @@ function parseCloudTargetsText(targetsText: string): Array<{ name?: string; url:
     });
 }
 
+function deriveSlugSuggestion(inputName: string): string {
+  const cleaned = inputName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 38)
+    .replace(/-+$/g, "");
+  return cleaned.length >= 3 ? cleaned : "";
+}
+
 function renderNewSharedSpaceView(data: StatusResponse): void {
   const baseTitle = pickLocale(INSTANCE_CONFIG.brand.siteTitle, INSTANCE_CONFIG.brand.siteTitleEn);
   document.title = `${tr("上架多人共享大屏", "Create Shared Space")} · ${baseTitle}`;
   if (!data.authenticated) {
     appRoot.innerHTML = `
-      <section class="section-card">
+      <section class="section-card space-create-card">
         <h2>${esc(tr("上架多人共享状态大屏", "Create Shared Status Space"))}</h2>
         <p class="banner-sub" style="margin:0 0 14px">${esc(tr("请先使用管理员账号登录后创建多人共享大屏。", "Sign in with an administrator account to create a shared status space."))}</p>
         <a class="btn btn-primary" href="${esc(loginHrefForCurrentView(data.auth.loginUrl))}">${esc(tr(`使用 ${data.auth.providerName} 登录`, `Sign in with ${data.auth.providerName}`))}</a>
@@ -483,7 +693,7 @@ function renderNewSharedSpaceView(data: StatusResponse): void {
   }
   if (!data.canCreateSharedSpace) {
     appRoot.innerHTML = `
-      <section class="section-card">
+      <section class="section-card space-create-card">
         <h2>${esc(tr("无权创建新的多人共享大屏", "Insufficient Permissions to Create Shared Space"))}</h2>
         <p class="banner-sub" style="margin:0 0 14px">${esc(tr("当前实例仅允许平台运维管理员上架新的多人共享大屏；上架后可委派任意课题组成员担任空间管理员。", "Only platform administrators can create new shared spaces; once created, any team member can be delegated as space admin."))}</p>
         <button type="button" id="back-from-new-space-btn" class="btn">${esc(tr("返回状态首页", "Back to Status"))}</button>
@@ -494,60 +704,91 @@ function renderNewSharedSpaceView(data: StatusResponse): void {
   }
 
   appRoot.innerHTML = `
-    <section class="section-card" style="max-width:760px;margin:0 auto">
-      <h2 style="margin:0 0 6px">${esc(tr("上架多人共享状态大屏", "Create Multi-Member Shared Space"))}</h2>
-      <p class="region-subtitle" style="margin:0 0 16px">${esc(tr("将「谁能只读查看」与「谁能管理凭证和成员」清晰拆开（例如：所有内部成员可查看课题组算力负载，指定 1–2 位协管员负责维护探针 Token 与告警）。", "Separate read-only viewers from space administrators (e.g., all lab members can view GPU/compute utilization while 1–2 operators manage probe tokens and alerts)."))}</p>
-      ${newSpaceFormNotice ? `<div class="notice-bar" style="margin-bottom:12px">${esc(newSpaceFormNotice)}</div>` : ""}
-      <form id="create-shared-space-form" style="display:flex;flex-direction:column;gap:12px">
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px">
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600">
+    <section class="section-card space-create-card">
+      <div class="space-create-head">
+        <h2>${esc(tr("上架多人共享状态大屏", "Create Multi-Member Shared Space"))}</h2>
+        <p class="region-subtitle">${esc(tr("将「谁能只读查看」与「谁能管理凭证和成员」清晰拆开（例如：所有内部成员可查看课题组算力负载，指定 1–2 位协管员负责维护探针 Token 与告警）。", "Separate read-only viewers from space administrators (e.g., all lab members can view GPU/compute utilization while 1–2 operators manage probe tokens and alerts)."))}</p>
+      </div>
+      ${newSpaceFormNotice ? `<div class="notice-bar notice-bar-warn" style="margin-bottom:12px">${esc(newSpaceFormNotice)}</div>` : ""}
+      <form id="create-shared-space-form" class="space-create-form">
+        <div class="space-form-grid">
+          <label class="space-field">
             <span>${esc(tr("大屏名称 *", "Space Name *"))}</span>
-            <input type="text" id="new-space-name" required placeholder="${esc(tr("例如：课题组计算资源", "e.g., Lab Compute Cluster"))}" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-subtle);color:var(--text-primary);font-weight:400" />
+            <input type="text" id="new-space-name" class="space-input" required placeholder="${esc(tr("例如：课题组计算资源", "e.g., Lab Compute Cluster"))}" />
           </label>
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600">
+          <label class="space-field">
             <span>${esc(tr("路径标识 Slug *（英文小写与连字符）", "URL Slug * (lowercase letters, digits, hyphens)"))}</span>
-            <input type="text" id="new-space-slug" required pattern="[a-z0-9][a-z0-9-]{1,36}[a-z0-9]" placeholder="${esc(tr("例如：lab-compute（访问路径 /spaces/lab-compute）", "e.g., lab-compute (/spaces/lab-compute)"))}" class="mono" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-subtle);color:var(--text-primary);font-weight:400" />
+            <input type="text" id="new-space-slug" class="space-input mono" required pattern="[a-z0-9][a-z0-9-]{1,36}[a-z0-9]" placeholder="${esc(tr("例如：lab-compute", "e.g., lab-compute"))}" />
           </label>
         </div>
-        <label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600">
+        <div class="slug-preview-pill">
+          <span>${esc(tr("大屏访问路径预览：", "Space URL Preview:"))}</span>
+          <code id="new-space-slug-preview">/spaces/lab-compute</code>
+        </div>
+        <label class="space-field">
           <span>${esc(tr("副标题说明（可选）", "Subtitle / Description (Optional)"))}</span>
-          <input type="text" id="new-space-desc" placeholder="${esc(tr("例如：实验室 4090 / Mac Studio 算力工作站与共享数据集 NAS 实时状态", "e.g., Live GPU, CPU, and shared storage telemetry across lab workstations"))}" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-subtle);color:var(--text-primary);font-weight:400" />
+          <input type="text" id="new-space-desc" class="space-input" placeholder="${esc(tr("例如：实验室 4090 / Mac Studio 算力工作站与共享数据集 NAS 实时状态", "e.g., Live GPU, CPU, and shared storage telemetry across lab workstations"))}" />
         </label>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px">
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600">
+        <div class="space-form-grid">
+          <label class="space-field">
             <span>${esc(tr("默认只读查看范围（Viewer Scope）", "Default Read-Only Viewer Scope"))}</span>
-            <select id="new-space-visibility" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-subtle);color:var(--text-primary);font-weight:400">
+            <select id="new-space-visibility" class="space-select">
               <option value="internal_members" selected>${esc(tr("全部内部成员自动可查看（推荐 · 外部商业客户不可见）", "All internal members (Recommended · hidden from external guests)"))}</option>
               <option value="members_only">${esc(tr("仅下方显式名单内成员可查看", "Explicitly listed members only"))}</option>
               <option value="all_authenticated">${esc(tr("全部已登录用户均可只读查看", "All authenticated users (read-only)"))}</option>
             </select>
           </label>
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600">
+          <label class="space-field">
             <span>${esc(tr("额外自动放行查看的邮箱域名（可选）", "Additional Allowed Viewer Domains (Optional)"))}</span>
-            <input type="text" id="new-space-domains" placeholder="${esc(tr("逗号分隔，如 lab.example.org", "Comma-separated, e.g., lab.example.org"))}" class="mono" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-subtle);color:var(--text-primary);font-weight:400" />
+            <input type="text" id="new-space-domains" class="space-input mono" placeholder="${esc(tr("逗号分隔，如 lab.example.org", "Comma-separated, e.g., lab.example.org"))}" />
           </label>
         </div>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px">
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600">
+        <div class="space-form-grid">
+          <label class="space-field">
             <span>${esc(tr("指定空间管理员（Admin · 可管理探针与成员，你本人默认在内）", "Space Admins (can manage tokens & members; you are included)"))}</span>
-            <input type="text" id="new-space-admins" placeholder="${esc(tr("可选填入 1–2 位协管员邮箱，逗号分隔", "Optional co-admin emails, comma-separated"))}" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-subtle);color:var(--text-primary);font-weight:400" />
+            <input type="text" id="new-space-admins" class="space-input" placeholder="${esc(tr("可选填入 1–2 位协管员邮箱，逗号分隔", "Optional co-admin emails, comma-separated"))}" />
           </label>
-          <label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;font-weight:600">
+          <label class="space-field">
             <span>${esc(tr("补充指定查看成员（Viewer · 如用个人邮箱的组内同学）", "Additional Viewers (e.g., personal email addresses)"))}</span>
-            <input type="text" id="new-space-viewers" placeholder="${esc(tr("可选粘贴成员个人邮箱，逗号分隔", "Optional viewer emails, comma-separated"))}" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-subtle);color:var(--text-primary);font-weight:400" />
+            <input type="text" id="new-space-viewers" class="space-input" placeholder="${esc(tr("可选粘贴成员个人邮箱，逗号分隔", "Optional viewer emails, comma-separated"))}" />
           </label>
         </div>
-        <label class="check-field" style="font-size:12.5px">
+        <label class="check-field" style="font-size:0.8rem">
           <input type="checkbox" id="new-space-hide-ip" checked />
           ${esc(tr("对普通只读查看成员隐藏节点内网 IP（若课题组成员需直接看机器内网 IP 连 SSH，可取消勾选）", "Redact private LAN IPs for read-only viewers (uncheck if members need LAN IPs for SSH)"))}
         </label>
-        <div style="display:flex;gap:10px;align-items:center;margin-top:4px">
+        <div class="space-form-actions">
           <button type="submit" id="submit-new-space-btn" class="btn btn-primary">${esc(tr("创建并进入大屏", "Create & Open Space"))}</button>
           <button type="button" id="cancel-new-space-btn" class="btn">${esc(tr("取消", "Cancel"))}</button>
         </div>
       </form>
     </section>
   `;
+
+  const nameInput = document.getElementById("new-space-name") as HTMLInputElement | null;
+  const slugInput = document.getElementById("new-space-slug") as HTMLInputElement | null;
+  const slugPreview = document.getElementById("new-space-slug-preview");
+  let slugManuallyEdited = false;
+
+  const updateSlugPreview = () => {
+    const val = slugInput?.value.trim().toLowerCase() || "lab-compute";
+    if (slugPreview) slugPreview.textContent = `/spaces/${val}`;
+  };
+
+  slugInput?.addEventListener("input", () => {
+    slugManuallyEdited = Boolean(slugInput.value.trim());
+    updateSlugPreview();
+  });
+
+  nameInput?.addEventListener("input", () => {
+    if (!slugManuallyEdited && slugInput) {
+      const suggested = deriveSlugSuggestion(nameInput.value);
+      if (suggested) {
+        slugInput.value = suggested;
+        updateSlugPreview();
+      }
+    }
+  });
 
   document.getElementById("cancel-new-space-btn")?.addEventListener("click", () => {
     newSpaceFormNotice = "";
@@ -596,6 +837,7 @@ function renderNewSharedSpaceView(data: StatusResponse): void {
         return;
       }
       newSpaceFormNotice = "";
+      statusLoader.invalidateEtags();
       const createdSlug = res.spaceView.sharedSpace?.slug ?? slug;
       sharedSpaceViews.set(createdSlug, res.spaceView);
       const st = makeFreshInfraPageState();
@@ -650,7 +892,7 @@ function renderSharedSpaceDedicatedView(data: StatusResponse, slug: string): voi
 
   const spaceView = sharedSpaceViews.get(slug);
   if (!spaceView) {
-    appRoot.innerHTML = `<section class="section-card"><p class="banner-sub" style="margin:0">${esc(tr("正在加载共享大屏", "Loading shared space"))} <code>/spaces/${esc(slug)}</code> …</p></section>`;
+    renderChunkLoadingPlaceholder(`${tr("正在加载共享大屏", "Loading shared space")} /spaces/${slug} …`, 4);
     void loadStatus();
     return;
   }
@@ -666,6 +908,7 @@ function renderSharedSpaceDedicatedView(data: StatusResponse, slug: string): voi
 
   const applyUpdatedSpace = (res: { spaceView?: HomeInfraView; sharedSpaces?: SharedSpaceSummaryItem[] }) => {
     if (currentView === `space:${slug}`) statusLoader.cancel();
+    statusLoader.invalidateEtags();
     if (res.spaceView) sharedSpaceViews.set(slug, res.spaceView);
     if (currentData && res.sharedSpaces) {
       currentData.sharedSpaces = res.sharedSpaces;
@@ -853,6 +1096,7 @@ function renderSharedSpaceDedicatedView(data: StatusResponse, slug: string): voi
           const resp = await fetch(baseApi, { method: "DELETE" });
           if (resp.ok) {
             const res = (await resp.json()) as { sharedSpaces?: SharedSpaceSummaryItem[] };
+            statusLoader.invalidateEtags();
             sharedSpaceViews.delete(slug);
             sharedSpaceStates.delete(slug);
             if (currentData && res.sharedSpaces) {
@@ -900,7 +1144,7 @@ function renderSharedSpaceDedicatedView(data: StatusResponse, slug: string): voi
     return;
   }
   const seq = viewRenderSeq;
-  renderChunkLoadingPlaceholder(tr("正在加载共享大屏视图…", "Loading shared space view…"));
+  renderChunkLoadingPlaceholder(tr("正在加载共享大屏视图…", "Loading shared space view…"), 4);
   void loadHomeInfraMod()
     .then((mod) => {
       if (seq === viewRenderSeq && currentView === `space:${slug}` && sharedSpaceViews.has(slug)) {
@@ -969,6 +1213,7 @@ function renderHomeInfraDedicatedView(data: StatusResponse): void {
             body: JSON.stringify({ label, scopes }),
           });
           if (resp.ok) {
+            statusLoader.invalidateEtags();
             const res = (await resp.json()) as {
               ok: boolean;
               token?: string;
@@ -995,6 +1240,7 @@ function renderHomeInfraDedicatedView(data: StatusResponse): void {
             method: "DELETE",
           });
           if (resp.ok) {
+            statusLoader.invalidateEtags();
             const res = (await resp.json()) as { space?: TenantSpaceView };
             if (currentData?.homeInfra && res.space) {
               currentData.homeInfra.tenantSpace = res.space;
@@ -1011,6 +1257,7 @@ function renderHomeInfraDedicatedView(data: StatusResponse): void {
         onLoadDemoSnapshot: async () => {
           const resp = await fetch("/api/tenant/demo-snapshot", { method: "POST" });
           if (resp.ok) {
+            statusLoader.invalidateEtags();
             const res = (await resp.json()) as { homeInfra?: HomeInfraView };
             if (currentData && res.homeInfra) {
               currentData.homeInfra = res.homeInfra;
@@ -1035,6 +1282,7 @@ function renderHomeInfraDedicatedView(data: StatusResponse): void {
             body: JSON.stringify({ siteName, targets }),
           });
           if (resp.ok) {
+            statusLoader.invalidateEtags();
             const res = (await resp.json()) as { homeInfra?: HomeInfraView };
             if (currentData && res.homeInfra) {
               currentData.homeInfra = res.homeInfra;
@@ -1060,6 +1308,7 @@ function renderHomeInfraDedicatedView(data: StatusResponse): void {
           try {
             const resp = await fetch("/api/tenant/home-infra/test-alert", { method: "POST" });
             if (resp.ok) {
+              statusLoader.invalidateEtags();
               const res = (await resp.json()) as {
                 result?: { status?: string; detail?: string };
                 deadman?: HomeInfraView["deadman"];
@@ -1088,7 +1337,7 @@ function renderHomeInfraDedicatedView(data: StatusResponse): void {
     return;
   }
   const seq = viewRenderSeq;
-  renderChunkLoadingPlaceholder(tr("正在加载私人监控空间…", "Loading private space…"));
+  renderChunkLoadingPlaceholder(tr("正在加载私人监控空间…", "Loading private space…"), 4);
   void loadHomeInfraMod()
     .then((mod) => {
       if (seq === viewRenderSeq && currentView === "home-infra" && currentData?.homeInfra) {
@@ -1157,6 +1406,7 @@ function renderAutoCastDedicatedView(data: StatusResponse): void {
           try {
             const resp = await fetch("/api/tenant/autocast/test-alert", { method: "POST" });
             if (resp.ok) {
+              statusLoader.invalidateEtags();
               const res = (await resp.json()) as {
                 result?: { status?: string; detail?: string };
                 deadman?: AutoCastView["deadman"];
@@ -1185,7 +1435,7 @@ function renderAutoCastDedicatedView(data: StatusResponse): void {
     return;
   }
   const seq = viewRenderSeq;
-  renderChunkLoadingPlaceholder(tr("正在加载内容矩阵产线…", "Loading content matrix…"));
+  renderChunkLoadingPlaceholder(tr("正在加载内容矩阵产线…", "Loading content matrix…"), 4);
   void loadAutoCastMod()
     .then((mod) => {
       if (seq === viewRenderSeq && currentView === "autocast" && currentData?.autoCast) {
@@ -1205,6 +1455,7 @@ function renderDashboard(data: StatusResponse, opts: { preserveWindowScroll?: bo
   currentData = data;
   syncChromeForView();
   renderAuthControls(data);
+  scheduleSignedInChunkPrefetch(data);
   const footerEngine = document.getElementById("footer-engine");
   if (footerEngine) {
     footerEngine.textContent =
@@ -1268,7 +1519,7 @@ function renderDashboard(data: StatusResponse, opts: { preserveWindowScroll?: bo
       return;
     }
     const seq = viewRenderSeq;
-    renderChunkLoadingPlaceholder(tr("正在加载告警与通知控制台…", "Loading Alerts Console…"));
+    renderChunkLoadingPlaceholder(tr("正在加载告警与通知控制台…", "Loading Alerts Console…"), 3);
     void getAlertsController()
       .then((ctrl) => {
         if (seq !== viewRenderSeq || currentView !== "alerts") return;
@@ -1290,10 +1541,21 @@ function renderDashboard(data: StatusResponse, opts: { preserveWindowScroll?: bo
       ? { ...data, authenticated: false }
       : data;
 
+  const seq = viewRenderSeq;
   renderStatusDashboardView(appRoot, dashboardViewData, {
     currentDays,
     expandedPanels,
     cloudTopoState,
+    cloudTopologyMod: cloudTopoModCached,
+    onRequestTopologyLoad: () => {
+      void loadCloudTopologyMod()
+        .then(() => {
+          if (seq === viewRenderSeq && currentView === "status" && currentData) {
+            renderDashboard(currentData, { preserveWindowScroll: true });
+          }
+        })
+        .catch(() => {});
+    },
     dashboardNotice,
     onDaysChange: (nextDays) => {
       userPinnedDays = true;
@@ -1314,7 +1576,8 @@ function renderDashboard(data: StatusResponse, opts: { preserveWindowScroll?: bo
     },
     onReloadStatus: () => {
       statusLoader.cancel();
-      return loadStatus({ preserveWindowScroll: true });
+      statusLoader.invalidateEtags();
+      return loadStatus({ preserveWindowScroll: true, forceFresh: true });
     },
   });
 
@@ -1351,41 +1614,55 @@ function hydrateServiceBars(data: StatusResponse): StatusResponse {
   };
 }
 
-function loadStatus(opts: { preserveWindowScroll?: boolean } = {}): Promise<void> {
-  return statusLoader.load(currentView, currentDays, (data, space) => {
-    if (!data.authenticated) {
-      sharedSpaceViews.clear();
-      sharedSpaceErrors.clear();
-      sharedSpaceStates.clear();
-    }
-    if (space && "view" in space) {
-      sharedSpaceErrors.delete(space.slug);
-      sharedSpaceViews.set(space.slug, space.view);
-    } else if (space) {
-      sharedSpaceViews.delete(space.slug);
-      sharedSpaceErrors.set(space.slug, {
-        status: space.status,
-        message: space.message || (space.status === 404
-          ? tr("未找到该多人共享大屏。", "Shared space not found.")
-          : tr("当前账号无权查看此多人共享大屏。", "Your account does not have access to this shared space.")),
-      });
-    }
-    lastStatusFetchAt = Date.now();
-    let effectiveData = data;
-    if (!userPinnedDays && currentDays === 90 && data.windowDays === 90 && data.services.length > 0) {
-      const maxMonitoredDays = data.services.reduce(
-        (max, svc) => Math.max(max, svc.bars.filter((b) => b.totalChecks > 0).length),
-        0,
-      );
-      if (maxMonitoredDays > 0 && maxMonitoredDays <= 30) {
-        currentDays = 30;
-        effectiveData = { ...data, windowDays: 30 };
+function loadStatus(opts: { preserveWindowScroll?: boolean; forceFresh?: boolean } = {}): Promise<void> {
+  return statusLoader.load(
+    currentView,
+    currentDays,
+    (data, space) => {
+      if (!data.authenticated) {
+        sharedSpaceViews.clear();
+        sharedSpaceErrors.clear();
+        sharedSpaceStates.clear();
       }
-    }
-    renderDashboard(hydrateServiceBars(effectiveData), opts);
-  }, (status) => {
-    appRoot.innerHTML = `<section class="banner banner-outage"><div class="banner-left"><span class="status-dot-wrap status-dot-wrap-outage"><span class="status-dot status-outage"></span></span><div><h1>${esc(tr("服务状态读取失败", "Failed to Load Service Status"))}${status ? ` (HTTP ${status})` : ""}</h1><p class="banner-sub">${esc(tr("网络异常或边缘网关繁忙，请稍后刷新页面重试", "Network error or edge gateway busy; please refresh shortly"))}</p></div></div></section>`;
-  });
+      if (space && "view" in space) {
+        sharedSpaceErrors.delete(space.slug);
+        sharedSpaceViews.set(space.slug, space.view);
+      } else if (space) {
+        sharedSpaceViews.delete(space.slug);
+        sharedSpaceErrors.set(space.slug, {
+          status: space.status,
+          message:
+            space.message ||
+            (space.status === 404
+              ? tr("未找到该多人共享大屏。", "Shared space not found.")
+              : tr("当前账号无权查看此多人共享大屏。", "Your account does not have access to this shared space.")),
+        });
+      }
+      lastStatusFetchAt = Date.now();
+      let effectiveData = data;
+      if (!userPinnedDays && currentDays === 90 && data.windowDays === 90 && data.services.length > 0) {
+        const maxMonitoredDays = data.services.reduce(
+          (max, svc) => Math.max(max, svc.bars.filter((b) => b.totalChecks > 0).length),
+          0,
+        );
+        if (maxMonitoredDays > 0 && maxMonitoredDays <= 30) {
+          currentDays = 30;
+          effectiveData = { ...data, windowDays: 30 };
+        }
+      }
+      renderDashboard(hydrateServiceBars(effectiveData), opts);
+    },
+    (status) => {
+      appRoot.innerHTML = `<section class="banner banner-outage"><div class="banner-left"><span class="status-dot-wrap status-dot-wrap-outage"><span class="status-dot status-outage"></span></span><div><h1>${esc(tr("服务状态读取失败", "Failed to Load Service Status"))}${status ? ` (HTTP ${status})` : ""}</h1><p class="banner-sub">${esc(tr("网络异常或边缘网关繁忙，请稍后刷新页面重试", "Network error or edge gateway busy; please refresh shortly"))}</p></div></div></section>`;
+    },
+    {
+      forceFresh: opts.forceFresh,
+      onNotModified: () => {
+        lastStatusFetchAt = Date.now();
+        updateFooterSyncDisplay();
+      },
+    },
+  );
 }
 
 syncInitialSkeletonCopy();
@@ -1425,16 +1702,24 @@ brandHomeLink?.addEventListener("click", (e) => {
 });
 
 document.addEventListener("click", (e) => {
-  if (!privateMenuOpen) return;
-  const wrap = topbarNav?.querySelector<HTMLElement>("[data-private-nav-dropdown]");
-  if (wrap && e.target instanceof Node && !wrap.contains(e.target)) {
-    setPrivateMenuOpenState(false);
+  if (privateMenuOpen) {
+    const wrap = topbarNav?.querySelector<HTMLElement>("[data-private-nav-dropdown]");
+    if (wrap && e.target instanceof Node && !wrap.contains(e.target)) {
+      setPrivateMenuOpenState(false);
+    }
+  }
+  if (accountMenuOpen) {
+    const wrap = authControls.querySelector<HTMLElement>("[data-account-dropdown]");
+    if (wrap && e.target instanceof Node && !wrap.contains(e.target)) {
+      setAccountMenuOpenState(false);
+    }
   }
 });
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && privateMenuOpen) {
-    setPrivateMenuOpenState(false);
+  if (e.key === "Escape") {
+    if (privateMenuOpen) setPrivateMenuOpenState(false);
+    if (accountMenuOpen) setAccountMenuOpenState(false);
   }
 });
 
@@ -1457,17 +1742,17 @@ window.addEventListener("popstate", () => {
   currentView = next;
   syncChromeForView();
   if (next === "home-infra" && currentData?.authenticated && !currentData.homeInfra) {
-    renderChunkLoadingPlaceholder(tr("正在加载私人监控空间…", "Loading private space…"));
+    renderChunkLoadingPlaceholder(tr("正在加载私人监控空间…", "Loading private space…"), 4);
     void loadStatus();
     return;
   }
   if (next === "autocast" && currentData?.authenticated && !currentData.autoCast) {
-    renderChunkLoadingPlaceholder(tr("正在加载内容矩阵产线…", "Loading content matrix…"));
+    renderChunkLoadingPlaceholder(tr("正在加载内容矩阵产线…", "Loading content matrix…"), 4);
     void loadStatus();
     return;
   }
   if (isSharedSpaceView(next) && currentData?.authenticated && !sharedSpaceViews.has(next.slice(6))) {
-    renderChunkLoadingPlaceholder(tr("正在加载共享状态大屏…", "Loading shared space…"));
+    renderChunkLoadingPlaceholder(tr("正在加载共享状态大屏…", "Loading shared space…"), 4);
     void loadStatus();
     return;
   }
@@ -1480,6 +1765,8 @@ let autoCastCloudPulseTimer: ReturnType<typeof setInterval> | null = null;
 let autoCastClockTickTimer: ReturnType<typeof setInterval> | null = null;
 let localSseRetryAfterMs = 0;
 let cloudPulseInFlight = false;
+let lastLiveFloorEtag: string | null = null;
+let sharedAlertAudioCtx: AudioContext | null = null;
 
 function fmtTickStopwatch(sec: number): string {
   const total = Math.max(0, Math.floor(sec));
@@ -1542,15 +1829,22 @@ function tickAutoCastLiveClocks(): void {
   });
 }
 
-
 const seenAutoCastAlertIds = new Set<string>();
 let seenAlertsSeeded = false;
 
 function playAutoCastAlertChime(isWarn: boolean): void {
   try {
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
-    const ctx = new AudioCtx();
+    if (!sharedAlertAudioCtx || sharedAlertAudioCtx.state === "closed") {
+      sharedAlertAudioCtx = new AudioCtx();
+    }
+    if (sharedAlertAudioCtx.state === "suspended") {
+      void sharedAlertAudioCtx.resume().catch(() => {});
+    }
+    const ctx = sharedAlertAudioCtx;
     const now = ctx.currentTime;
     const freqs = isWarn ? [440, 349.23] : [587.33, 880];
     freqs.forEach((freq, idx) => {
@@ -1602,10 +1896,12 @@ if (typeof window !== "undefined") {
     playAutoCastAlertChime(false);
     try {
       if ("Notification" in window && Notification.permission === "granted") {
-        new Notification(
-          tr("实时制作与发布提醒已就绪", "Live Production & Publish Alerts Ready"),
-          { body: tr("当批次 100% 完工或发布工作站出现异常弹窗时将第一时间通知你。", "You will be notified immediately when a batch finishes or a publish workstation needs attention.") },
-        );
+        new Notification(tr("实时制作与发布提醒已就绪", "Live Production & Publish Alerts Ready"), {
+          body: tr(
+            "当批次 100% 完工或发布工作站出现异常弹窗时将第一时间通知你。",
+            "You will be notified immediately when a batch finishes or a publish workstation needs attention.",
+          ),
+        });
       }
     } catch {
       // Ignore Notification errors
@@ -1648,8 +1944,20 @@ async function pollAutoCastCloudLiveFloor(): Promise<void> {
   if (!currentData?.authenticated || !currentData.autoCast) return;
   cloudPulseInFlight = true;
   try {
-    const resp = await fetch("/api/tenant/autocast/live-floor", { cache: "no-store" });
+    const headers: Record<string, string> = {};
+    if (lastLiveFloorEtag) {
+      headers["If-None-Match"] = lastLiveFloorEtag;
+    }
+    const resp = await fetch("/api/tenant/autocast/live-floor", {
+      cache: "no-store",
+      ...(lastLiveFloorEtag ? { headers } : {}),
+    });
+    if (resp.status === 304) return;
     if (!resp.ok) return;
+    const etag = resp.headers.get("ETag");
+    if (etag) {
+      lastLiveFloorEtag = etag;
+    }
     const doc = (await resp.json().catch(() => null)) as {
       ok?: boolean;
       liveFloor?: AutoCastStoredLiveFloorSnapshot | null;

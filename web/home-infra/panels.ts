@@ -873,7 +873,7 @@ export function renderClusterServicesStrip(
 
 export function renderClusterCoordinationSection(
   snap: HomeInfraStoredSnapshot,
-  opts: { isSharedCompute?: boolean } = {},
+  opts: { isSharedCompute?: boolean; hostFilter?: "all" | "idle_gpu" | "attention" } = {},
 ): string {
   const hosts = Array.isArray(snap.pveHosts) ? snap.pveHosts : [];
   const hasGpuHost = hosts.some((h) => (h.gpus?.length ?? 0) > 0);
@@ -1081,18 +1081,42 @@ export function renderClusterCoordinationSection(
   const totalHoldCards = analyzed.filter((x) => x.host.ok).reduce((s, x) => s + x.idleHoldCards, 0);
   const totalServiceCards = analyzed.filter((x) => x.host.ok).reduce((s, x) => s + x.serviceCards, 0);
 
-  const rowsHtml = analyzed
-    .map((row) => {
-      const showSshBtn = Boolean(row.host.sshCommand && row.host.ip !== MASKED_IP_CN && row.host.ok);
-      const sshBtnHtml = showSshBtn
-        ? `<button type="button" class="btn-copy-ssh mono" data-copy-text="${esc(row.host.sshCommand!)}" title="${esc(tr("一键复制 SSH 登录命令", "Copy SSH login command"))}">${esc(row.host.sshCommand!)}</button>`
-        : "";
-      const isSlurmHost = /slurm/i.test(row.host.roleLabel ?? "");
-      const slurmPillHtml = isSlurmHost
-        ? `<span class="inv-kind-pill inv-kind-lxc mono" title="${esc(tr("已纳管至 Slurm 统一作业队列，推荐通过 sbatch / srun 投递多核任务", "Managed by Slurm unified scheduler; submit multi-core jobs via sbatch / srun"))}">sbatch / srun</span>`
-        : "";
-      const roleCls = row.isInferenceService ? "inv-kind-service" : "inv-kind-host";
-      return `
+  const idleGpuHostsCount = analyzed.filter((x) => x.host.ok && x.freeCards > 0).length;
+  const attentionHostsCount = analyzed.filter(
+    (x) => !x.host.ok || x.host.state !== "operational" || x.idleHoldCards > 0,
+  ).length;
+  const activeHostFilter = opts.hostFilter ?? "all";
+  const visibleRows = analyzed.filter((x) => {
+    if (activeHostFilter === "idle_gpu") return x.host.ok && x.freeCards > 0;
+    if (activeHostFilter === "attention") {
+      return !x.host.ok || x.host.state !== "operational" || x.idleHoldCards > 0;
+    }
+    return true;
+  });
+
+  const hostFilterPillsHtml =
+    analyzed.length > 1
+      ? `<div style="display:inline-flex;gap:5px;flex-wrap:wrap" role="tablist" aria-label="${esc(tr("算力节点快速筛选", "Filter Compute Nodes"))}">
+          <button type="button" class="btn btn-sm ${activeHostFilter === "all" ? "btn-toggle-active" : ""}" data-coord-host-filter="all">${esc(tr(`全部 (${analyzed.length})`, `All (${analyzed.length})`))}</button>
+          <button type="button" class="btn btn-sm ${activeHostFilter === "idle_gpu" ? "btn-toggle-active" : ""}" data-coord-host-filter="idle_gpu">${esc(tr(`有空闲卡 (${idleGpuHostsCount})`, `Idle GPU (${idleGpuHostsCount})`))}</button>
+          <button type="button" class="btn btn-sm ${activeHostFilter === "attention" ? "btn-toggle-active" : ""}" data-coord-host-filter="attention">${esc(tr(`可协调/异常 (${attentionHostsCount})`, `Hold / Alert (${attentionHostsCount})`))}</button>
+        </div>`
+      : "";
+
+  const rowsHtml =
+    visibleRows.length > 0
+      ? visibleRows
+          .map((row) => {
+            const showSshBtn = Boolean(row.host.sshCommand && row.host.ip !== MASKED_IP_CN && row.host.ok);
+            const sshBtnHtml = showSshBtn
+              ? `<button type="button" class="btn-copy-ssh mono" data-copy-text="${esc(row.host.sshCommand!)}" title="${esc(tr("一键复制 SSH 登录命令", "Copy SSH login command"))}">${esc(row.host.sshCommand!)}</button>`
+              : "";
+            const isSlurmHost = /slurm/i.test(row.host.roleLabel ?? "");
+            const slurmPillHtml = isSlurmHost
+              ? `<span class="inv-kind-pill inv-kind-lxc mono" title="${esc(tr("已纳管至 Slurm 统一作业队列，推荐通过 sbatch / srun 投递多核任务", "Managed by Slurm unified scheduler; submit multi-core jobs via sbatch / srun"))}">sbatch / srun</span>`
+              : "";
+            const roleCls = row.isInferenceService ? "inv-kind-service" : "inv-kind-host";
+            return `
       <tr class="inventory-row" data-jump-tab="home" data-jump-node="${esc(row.host.nodeId)}" tabindex="0" title="${esc(tr("点击定位至该节点详情", "Click to locate node details"))}">
         <th scope="row">
           <div class="inv-name-cell">
@@ -1115,8 +1139,9 @@ export function renderClusterCoordinationSection(
         <td data-label="${esc(tr("空闲 CPU / 内存", "Free CPU / RAM"))}" class="mono coord-metric-col">${row.cpuFreeCell}</td>
         <td data-label="${esc(tr("当前占用人与协调线索", "Active Owners & Coordination"))}">${row.occupantsHtml}</td>
       </tr>`;
-    })
-    .join("");
+          })
+          .join("")
+      : `<tr><td colspan="5" style="text-align:center;color:var(--text-muted)">${esc(tr("当前筛选条件下无匹配算力节点", "No compute nodes match the active filter"))}</td></tr>`;
 
   return `
     <section class="section-card" aria-label="${esc(tr("算力空闲速查与成员协调看板", "Compute Availability & Member Coordination Board"))}">
@@ -1125,7 +1150,8 @@ export function renderClusterCoordinationSection(
           <h2>${esc(tr("算力空闲速查与成员协调看板", "Compute Availability & Member Coordination Board"))}</h2>
           <p class="region-subtitle">${esc(tr("按可用空闲资源优先排序，直接展示哪台机器现在能上任务、一键复制 SSH 直连命令，并把公共推理网关与交互训练池清晰解耦", "Ranked by available free capacity with one-click SSH copy, separating dedicated public inference gateways from interactive training nodes"))}</p>
         </div>
-        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          ${hostFilterPillsHtml}
           <span class="badge ${totalFreeCards > 0 ? "badge-ok" : "badge-neutral"}">${esc(tr(`立即可用 ${totalFreeCards} 训练卡`, `${totalFreeCards} Training GPUs Free`))}</span>
           ${totalHoldCards > 0 ? `<span class="badge badge-warn">${esc(tr(`低算力占显存 ${totalHoldCards} 卡（可协调）`, `${totalHoldCards} Idle VRAM Hold (Coordinatable)`))}</span>` : ""}
           ${totalServiceCards > 0 ? `<span class="inv-kind-pill inv-kind-service">${esc(tr(`公共推理常驻 ${totalServiceCards} 卡`, `${totalServiceCards} Dedicated Inference GPUs`))}</span>` : ""}

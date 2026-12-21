@@ -493,7 +493,7 @@ export async function startOidcLogin(request: Request, env: Env): Promise<Respon
 
   if ((!env.OIDC_CLIENT_SECRET || forceTokenMode) && isAdminTokenLoginAvailable(env)) {
     return new Response(
-      renderAdminTokenLoginHtml(returnTo, Boolean(env.OIDC_CLIENT_SECRET)),
+      renderAdminTokenLoginHtml(returnTo, Boolean(env.OIDC_CLIENT_SECRET), undefined, request),
       { status: 200, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store" } },
     );
   }
@@ -503,6 +503,9 @@ export async function startOidcLogin(request: Request, env: Env): Promise<Respon
       renderAuthErrorHtml(
         `${INSTANCE_CONFIG.brand.authProviderName} OIDC 尚未配置`,
         "请配置 OIDC_CLIENT_SECRET 启用单点登录，或配置 ADMIN_ACCESS_TOKEN（至少 16 位）启用免 IdP 运维令牌登录。",
+        request,
+        `${INSTANCE_CONFIG.brand.authProviderName} OIDC Not Configured`,
+        "Configure OIDC_CLIENT_SECRET for SSO, or set ADMIN_ACCESS_TOKEN (16+ chars) to enable direct token sign-in.",
       ),
       { status: 503, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store" } },
     );
@@ -902,7 +905,13 @@ export async function handleLogout(request: Request, env: Env): Promise<Response
 export async function handleAdminTokenLogin(request: Request, env: Env): Promise<Response> {
   if (!isAdminTokenLoginAvailable(env)) {
     return new Response(
-      renderAuthErrorHtml("管理令牌登录未启用", "请先配置 ADMIN_ACCESS_TOKEN 并在 capabilities.config.ts 中启用 allowTokenLogin。"),
+      renderAuthErrorHtml(
+        "管理令牌登录未启用",
+        "请先配置 ADMIN_ACCESS_TOKEN 并在 capabilities.config.ts 中启用 allowTokenLogin。",
+        request,
+        "Admin Token Sign-In Disabled",
+        "Configure ADMIN_ACCESS_TOKEN and enable allowTokenLogin in capabilities.config.ts first.",
+      ),
       { status: 403, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store" } },
     );
   }
@@ -936,13 +945,19 @@ export async function handleAdminTokenLogin(request: Request, env: Env): Promise
         headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "private, no-store" },
       });
     }
+    const isEn = resolveServerUiLang(request) === "en";
     return new Response(
       renderAdminTokenLoginHtml(
         returnTo,
         Boolean(env.OIDC_CLIENT_SECRET),
         expectedToken.length < 16
-          ? "ADMIN_ACCESS_TOKEN 长度须至少 16 位字符 / Token must be at least 16 characters."
-          : "管理令牌校验未通过 / Invalid ADMIN_ACCESS_TOKEN.",
+          ? isEn
+            ? "ADMIN_ACCESS_TOKEN must be at least 16 characters."
+            : "ADMIN_ACCESS_TOKEN 长度须至少 16 位字符。"
+          : isEn
+            ? "Invalid ADMIN_ACCESS_TOKEN. Please verify and try again."
+            : "管理令牌校验未通过，请核对后重试。",
+        request,
       ),
       { status: 401, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "private, no-store" } },
     );
@@ -1024,84 +1039,189 @@ function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
-function renderAdminTokenLoginHtml(returnTo: string, hasOidcFallback: boolean, errorMsg?: string): string {
+function resolveServerUiLang(request?: Request): "zh-CN" | "en" {
+  if (!request) return "zh-CN";
+  const cookies = parseCookies(request.headers.get("Cookie"));
+  const cookieLang = (cookies.opl_lang ?? "").trim().toLowerCase();
+  if (cookieLang.startsWith("en")) return "en";
+  if (cookieLang.startsWith("zh")) return "zh-CN";
+  const acceptLang = (request.headers.get("Accept-Language") ?? "").trim().toLowerCase();
+  if (acceptLang.startsWith("en")) return "en";
+  return "zh-CN";
+}
+
+function resolveServerTheme(request?: Request): "light" | "dark" | "" {
+  if (!request) return "";
+  const cookies = parseCookies(request.headers.get("Cookie"));
+  const t = (cookies.opl_theme ?? "").trim().toLowerCase();
+  if (t === "light" || t === "dark") return t;
+  return "";
+}
+
+function buildAuthPageBaseCss(theme: "light" | "dark" | ""): string {
+  const scheme = theme === "light" ? "light" : theme === "dark" ? "dark" : "light dark";
+  return `
+    :root {
+      color-scheme: ${scheme};
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
+      --bg: light-dark(#f6f7f9, #090d14);
+      --card: light-dark(rgba(255, 255, 255, 0.92), rgba(18, 24, 36, 0.92));
+      --subtle: light-dark(#f1f5f9, #101725);
+      --border: light-dark(#e2e8f0, #233044);
+      --fg: light-dark(#0f172a, #e2e8f0);
+      --muted: light-dark(#475569, #94a3b8);
+      --accent: light-dark(#0369a1, #38bdf8);
+      --cta-bg: light-dark(#0f172a, #e2e8f0);
+      --cta-fg: light-dark(#ffffff, #0b0f17);
+    }
+    body {
+      margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
+      background: radial-gradient(circle at 50% 0%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 58%), var(--bg);
+      color: var(--fg);
+    }
+    main {
+      width: min(448px, 100%); box-sizing: border-box; padding: 28px; border-radius: 18px;
+      background: var(--card); border: 1px solid var(--border);
+      backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+      box-shadow: 0 18px 42px rgba(15, 23, 42, 0.1);
+    }
+    .brand-lockup {
+      display: inline-flex; align-items: center; gap: 9px; margin-bottom: 18px;
+      text-decoration: none; color: var(--fg); font-size: 0.92rem; font-weight: 650;
+    }
+    .brand-lockup img { border-radius: 6px; }
+    .brand-icon-dark { display: none; }
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) .brand-icon-light { display: none; }
+      :root:not([data-theme="light"]) .brand-icon-dark { display: inline-block; }
+    }
+    :root[data-theme="dark"] .brand-icon-light { display: none; }
+    :root[data-theme="dark"] .brand-icon-dark { display: inline-block; }
+    .brand-sep { opacity: 0.36; font-weight: 400; }
+    .brand-prod { color: var(--muted); font-weight: 560; }
+    h1 { margin: 0 0 8px; font-size: 1.18rem; letter-spacing: -0.015em; }
+    p { margin: 0 0 18px; line-height: 1.56; color: var(--muted); font-size: 0.89rem; }
+    code { padding: 1px 6px; border-radius: 5px; background: var(--subtle); border: 1px solid var(--border); font-size: 0.82rem; }
+    .err {
+      margin: 0 0 15px; padding: 10px 12px; border-radius: 10px; font-size: 0.85rem;
+      background: light-dark(#fef2f2, #31151b); color: light-dark(#b91c1c, #fca5a5);
+      border: 1px solid light-dark(#fecaca, #5c212b);
+    }
+    label { display: block; font-size: 0.82rem; font-weight: 620; margin-bottom: 6px; }
+    input[type="password"] {
+      width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 10px;
+      border: 1px solid var(--border); background: var(--subtle);
+      color: inherit; font-size: 0.93rem; margin-bottom: 16px;
+    }
+    input[type="password"]:focus { outline: 2px solid var(--accent); outline-offset: -1px; background: var(--card); }
+    .actions { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+    .btn-cta {
+      display: inline-flex; align-items: center; justify-content: center;
+      padding: 9px 18px; border-radius: 10px; border: 0; cursor: pointer; text-decoration: none;
+      background: var(--cta-bg); color: var(--cta-fg); font-weight: 620; font-size: 0.88rem;
+    }
+    .link-muted { color: var(--muted); font-size: 0.84rem; text-decoration: none; }
+    .link-muted:hover { color: var(--fg); text-decoration: underline; }
+  `;
+}
+
+function renderBrandHeaderHtml(): string {
+  return `<a class="brand-lockup" href="/">
+    <img class="brand-icon-light" src="/opl-app-icon.webp" width="26" height="26" alt="" />
+    <img class="brand-icon-dark" src="/opl-app-icon-dark.webp" width="26" height="26" alt="" />
+    <span>${escapeHtml(INSTANCE_CONFIG.brand.parentName)}</span>
+    <span class="brand-sep" aria-hidden="true">/</span>
+    <span class="brand-prod">${escapeHtml(INSTANCE_CONFIG.brand.productName)}</span>
+  </a>`;
+}
+
+function renderAdminTokenLoginHtml(
+  returnTo: string,
+  hasOidcFallback: boolean,
+  errorMsg?: string,
+  request?: Request,
+): string {
+  const lang = resolveServerUiLang(request);
+  const isEn = lang === "en";
+  const theme = resolveServerTheme(request);
+  const themeAttr = theme ? ` data-theme="${theme}"` : "";
+  const siteTitle = isEn
+    ? INSTANCE_CONFIG.brand.siteTitleEn || INSTANCE_CONFIG.brand.siteTitle
+    : INSTANCE_CONFIG.brand.siteTitle;
   const oidcHref = `/auth/login?return_to=${encodeURIComponent(returnTo)}`;
   return `<!doctype html>
-<html lang="zh-CN">
+<html lang="${lang}"${themeAttr}>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="color-scheme" content="light dark" />
-  <title>Admin Sign-In — ${escapeHtml(INSTANCE_CONFIG.brand.siteTitle)}</title>
-  <style>
-    :root { color-scheme: light dark; font-family: system-ui, -apple-system, sans-serif; }
-    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
-      background: light-dark(#f8fafc, #0b0f17); color: light-dark(#0f172a, #e2e8f0); }
-    main { width: min(440px, 100%); box-sizing: border-box; padding: 28px; border-radius: 16px;
-      background: light-dark(#ffffff, #131a26); border: 1px solid light-dark(#e2e8f0, #233044);
-      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08); }
-    h1 { margin: 0 0 8px; font-size: 1.18rem; }
-    p { margin: 0 0 18px; line-height: 1.55; color: light-dark(#475569, #94a3b8); font-size: 0.9rem; }
-    .err { margin: 0 0 14px; padding: 10px 12px; border-radius: 8px; font-size: 0.86rem;
-      background: light-dark(#fef2f2, #31151b); color: light-dark(#b91c1c, #fca5a5);
-      border: 1px solid light-dark(#fecaca, #5c212b); }
-    label { display: block; font-size: 0.84rem; font-weight: 600; margin-bottom: 6px; }
-    input[type="password"] { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 9px;
-      border: 1px solid light-dark(#cbd5e1, #334155); background: light-dark(#f8fafc, #0f172a);
-      color: inherit; font-size: 0.95rem; margin-bottom: 16px; }
-    .actions { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
-    button { padding: 9px 18px; border-radius: 9px; border: 0; cursor: pointer;
-      background: light-dark(#0f172a, #e2e8f0); color: light-dark(#ffffff, #0b0f17);
-      font-weight: 600; font-size: 0.9rem; }
-    a { color: light-dark(#475569, #94a3b8); font-size: 0.85rem; text-decoration: none; }
-    a:hover { text-decoration: underline; }
-  </style>
+  <title>${escapeHtml(isEn ? "Admin Console Sign-In" : "运维控制台登录")} — ${escapeHtml(siteTitle)}</title>
+  <link rel="icon" type="image/webp" href="/opl-app-icon.webp" />
+  <style>${buildAuthPageBaseCss(theme)}</style>
 </head>
 <body>
   <main>
-    <h1>运维控制台令牌登录 · Admin Token</h1>
-    <p>输入部署时配置的 <code>ADMIN_ACCESS_TOKEN</code> 即可免外部 IdP 进入管理与告警视图。</p>
+    ${renderBrandHeaderHtml()}
+    <h1>${escapeHtml(isEn ? "Admin Console Token Sign-In" : "运维控制台令牌登录")}</h1>
+    <p>${
+      isEn
+        ? "Enter your deployment <code>ADMIN_ACCESS_TOKEN</code> to access operator diagnostics and alerting without an external IdP."
+        : "输入部署时配置的 <code>ADMIN_ACCESS_TOKEN</code> 即可免外部身份源进入管理与告警控制台。"
+    }</p>
     ${errorMsg ? `<div class="err" role="alert">${escapeHtml(errorMsg)}</div>` : ""}
     <form method="POST" action="/auth/token-login">
       <input type="hidden" name="return_to" value="${escapeHtml(returnTo)}" />
       <label for="admin-token">ADMIN_ACCESS_TOKEN</label>
-      <input id="admin-token" name="token" type="password" autocomplete="current-password" required autofocus placeholder="输入至少 16 位管理令牌 / Enter admin token" />
+      <input id="admin-token" name="token" type="password" autocomplete="current-password" required autofocus placeholder="${escapeHtml(isEn ? "Enter 16+ character admin token" : "输入至少 16 位管理令牌")}" />
       <div class="actions">
-        <button type="submit">登录控制台 · Sign In</button>
-        <a href="/">返回公开看板 · Back</a>
+        <button type="submit" class="btn-cta">${escapeHtml(isEn ? "Sign In" : "登录控制台")}</button>
+        <a class="link-muted" href="/">${escapeHtml(isEn ? "← Back to Public Status" : "← 返回公开状态页")}</a>
       </div>
     </form>
-    ${hasOidcFallback ? `<p style="margin:16px 0 0;font-size:0.82rem"><a href="${escapeHtml(oidcHref)}">切换为 ${escapeHtml(INSTANCE_CONFIG.brand.authProviderName)} OIDC 登录 →</a></p>` : ""}
+    ${
+      hasOidcFallback
+        ? `<p style="margin:16px 0 0;font-size:0.82rem"><a class="link-muted" href="${escapeHtml(oidcHref)}">${escapeHtml(
+            isEn
+              ? `Switch to ${INSTANCE_CONFIG.brand.authProviderName} OIDC Sign-In →`
+              : `切换为 ${INSTANCE_CONFIG.brand.authProviderName} OIDC 单点登录 →`,
+          )}</a></p>`
+        : ""
+    }
   </main>
 </body>
 </html>`;
 }
 
-function renderAuthErrorHtml(title: string, message: string): string {
+function renderAuthErrorHtml(
+  title: string,
+  message: string,
+  request?: Request,
+  titleEn?: string,
+  messageEn?: string,
+): string {
+  const lang = resolveServerUiLang(request);
+  const isEn = lang === "en";
+  const theme = resolveServerTheme(request);
+  const themeAttr = theme ? ` data-theme="${theme}"` : "";
+  const resolvedTitle = isEn && titleEn ? titleEn : title;
+  const resolvedMessage = isEn && messageEn ? messageEn : message;
+  const siteTitle = isEn
+    ? INSTANCE_CONFIG.brand.siteTitleEn || INSTANCE_CONFIG.brand.siteTitle
+    : INSTANCE_CONFIG.brand.siteTitle;
   return `<!doctype html>
-<html lang="zh-CN">
+<html lang="${lang}"${themeAttr}>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="color-scheme" content="light dark" />
-  <title>${escapeHtml(title)} — ${escapeHtml(INSTANCE_CONFIG.brand.siteTitle)}</title>
-  <style>
-    :root { color-scheme: light dark; font-family: system-ui, -apple-system, sans-serif; }
-    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
-      background: light-dark(#f8fafc, #0b0f17); color: light-dark(#0f172a, #e2e8f0); }
-    main { max-width: 460px; padding: 28px; border-radius: 14px;
-      background: light-dark(#ffffff, #131a26); border: 1px solid light-dark(#e2e8f0, #233044); }
-    h1 { margin: 0 0 10px; font-size: 1.15rem; }
-    p { margin: 0 0 20px; line-height: 1.6; color: light-dark(#475569, #94a3b8); font-size: 0.94rem; }
-    a { display: inline-block; padding: 8px 16px; border-radius: 8px; text-decoration: none;
-      background: light-dark(#0f172a, #e2e8f0); color: light-dark(#ffffff, #0b0f17); font-weight: 500; font-size: 0.9rem; }
-  </style>
+  <title>${escapeHtml(resolvedTitle)} — ${escapeHtml(siteTitle)}</title>
+  <link rel="icon" type="image/webp" href="/opl-app-icon.webp" />
+  <style>${buildAuthPageBaseCss(theme)}</style>
 </head>
 <body>
   <main>
-    <h1>${escapeHtml(title)}</h1>
-    <p>${escapeHtml(message)}</p>
-    <a href="/">返回状态总览</a>
+    ${renderBrandHeaderHtml()}
+    <h1>${escapeHtml(resolvedTitle)}</h1>
+    <p>${escapeHtml(resolvedMessage)}</p>
+    <a class="btn-cta" href="/">${escapeHtml(isEn ? "Back to Status Overview" : "返回状态总览")}</a>
   </main>
 </body>
 </html>`;
