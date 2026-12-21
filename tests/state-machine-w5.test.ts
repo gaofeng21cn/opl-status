@@ -92,9 +92,13 @@ describe("Wave 5 Explicit State-Machine & Concurrent Persistence Regressions (SM
     expect(storeA.hasScheduledRetry()).toBe(true);
 
     // Wait for automatic backoff retry to converge dirty -> false and capture generation 101
-    await new Promise((r) => setTimeout(r, 120));
-    expect(storeA.isDirty()).toBe(false);
-    expect(storeA.getRemoteGeneration()).toBe("101");
+    await vi.waitFor(
+      () => {
+        expect(storeA.isDirty()).toBe(false);
+        expect(storeA.getRemoteGeneration()).toBe("101");
+      },
+      { timeout: 2000, interval: 25 },
+    );
     expect(uploadUrls[0]).toContain("ifGenerationMatch=0");
 
     // Second instance B boots from generation 101 and advances remote generation to 202
