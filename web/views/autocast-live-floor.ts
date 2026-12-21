@@ -16,6 +16,7 @@ import { getUiLocale, tr } from "../shared/i18n.ts";
 import type { AutoCastPageState, AutoCastRenderCallbacks } from "./autocast.ts";
 
 const CJK_RE = /[\u4e00-\u9fff]/;
+const DEFAULT_FINISHED_LIMIT = 6;
 
 const INFO_ICON_SVG = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6.35"/><path d="M8 7.2v4.1"/><circle cx="8" cy="4.75" r="0.6" fill="currentColor" stroke="none"/></svg>`;
 
@@ -196,7 +197,6 @@ function poolStateBadge(state: string): { label: string; cls: string } {
 function compactEtaText(raw: string): string {
   const s = (raw || "").trim();
   if (!s) return "";
-  // Extract parenthetical ETA when prefixed by redundant workload summary
   const parenMatch = /\uff08([^\uff09]*?(?:12-|11-|01-|\d{1,2}:\d{2})[^\uff09]*)\uff09/.exec(s);
   if (parenMatch?.[1]) {
     return parenMatch[1].trim();
@@ -220,14 +220,16 @@ function stripRedundantAlertPrefix(title: string): string {
   if (getUiLocale() === "en") {
     return title.replace(/^Milestone Reached:\s*/i, "").trim();
   }
-  return title.replace(/^(?:完工播报|紧急异常|需留意|巡检正常)[\uff1a:]\s*/, "").trim();
+  return title
+    .replace(/^(?:\u5b8c\u5de5\u64ad\u62a5|\u7d27\u6025\u5f02\u5e38|\u9700\u7559\u610f|\u5de1\u68c0\u6b63\u5e38)[\uff1a:]\s*/, "")
+    .trim();
 }
 
 function compactDisplayTitle(raw: string): string {
   if (getUiLocale() === "en") return raw.trim();
   return raw
-    .replace(/\uff08立体剪纸版\uff09/g, "")
-    .replace(/\(立体剪纸版\)/g, "")
+    .replace(/\uff08\u7acb\u4f53\u526a\u7eb8\u7248\uff09/g, "")
+    .replace(/\(\u7acb\u4f53\u526a\u7eb8\u7248\)/g, "")
     .trim();
 }
 
@@ -397,7 +399,7 @@ function synthesizeFallbackLiveFloor(ac: AutoCastView): AutoCastStoredLiveFloorS
     },
     stages: [
       { id: "S1", index: 1, name: tr("① 准备剧本分镜", "1 · Prep Storyboard"), nameEn: "1 · Prep Storyboard", activeCount: 0, completedToday: 0, capacitySlots: 6, detail: tr("解包五幕剧本与剪纸角色", "Prepare 5-act script & cutouts"), detailEn: "Prepare 5-act script & cutouts" },
-      { id: "S2", index: 2, name: tr("② AI 配音生成", "2 · AI Voiceover"), nameEn: "2 · AI Voiceover", activeCount: 0, completedToday: 0, capacitySlots: 3, detail: tr("双显卡生成自然人声配音", "Generate natural AI voiceover"), detailEn: "Generate natural AI voiceover" },
+      { id: "S2", index: 2, name: tr("② AI 配音生成", "2 · AI Voiceover"), nameEn: "2 · AI Voiceover", activeCount: 0, completedToday: 0, capacitySlots: 4, detail: tr("双显卡生成自然人声配音", "Generate natural AI voiceover"), detailEn: "Generate natural AI voiceover" },
       { id: "S3", index: 3, name: tr("③ 配乐与加字幕", "3 · Music & Subtitles"), nameEn: "3 · Music & Subtitles", activeCount: 0, completedToday: 0, capacitySlots: 6, detail: tr("混音配乐与词级双语字幕", "Mix music & bilingual subtitles"), detailEn: "Mix music & bilingual subtitles" },
       { id: "S4", index: 4, name: tr("④ 渲染动画画面", "4 · Render Animation"), nameEn: "4 · Render Animation", activeCount: 0, completedToday: 0, capacitySlots: 13, detail: tr("多工作站并行渲染 24fps 画面", "Multi-workstation 24fps render"), detailEn: "Multi-workstation 24fps render" },
       { id: "S5", index: 5, name: tr("⑤ 画面动作审片", "5 · Quality Check"), nameEn: "5 · Quality Check", activeCount: 0, completedToday: 0, capacitySlots: 4, detail: tr("检查画面动作与字幕边界", "Verify motion & subtitle bounds"), detailEn: "Verify motion & subtitle bounds" },
@@ -408,6 +410,12 @@ function synthesizeFallbackLiveFloor(ac: AutoCastView): AutoCastStoredLiveFloorS
     workerPools: [],
     activeEpisodes: [],
   };
+}
+
+function isVoiceSlotItem(si: AutoCastLiveFloorSlotItem): boolean {
+  const zh = (si.slotLabel || "").trim();
+  const en = (si.slotLabelEn || "").trim().toLowerCase();
+  return zh.startsWith("\u914d\u97f3") || en.startsWith("voice");
 }
 
 export function buildAutoCastLiveFloorHtml(
@@ -447,7 +455,7 @@ export function buildAutoCastLiveFloorHtml(
   ];
 
   const guardianStripHtml = `
-    <section class="ac-lf-telemetry-strip" aria-label="${esc(tr("实时刷新状态与自动首发倒计时", "Live Refresh Status & Auto-Publish Countdown"))}">
+    <section id="ac-lf-zone-overview" class="ac-lf-telemetry-strip" aria-label="${esc(tr("实时刷新状态与三屏快速定位", "Live Refresh Status & Three-Zone Quick Jump"))}">
       <div class="ac-lf-strip-left">
         ${transportBadge}
         <span class="ac-arch-chip ${g.vaultMounted ? "is-healthy" : "is-warn"} tabular">
@@ -464,13 +472,18 @@ export function buildAutoCastLiveFloorHtml(
         ${
           nextWinIso
             ? `<span class="ac-arch-chip is-healthy tabular">
-                ${esc(tr("00:06 自动首发 ", "Next 00:06 Premiere "))}
+                ${esc(tr("下一 00:06 窗口 ", "Next 00:06 Window "))}
                 <strong class="mono" data-live-countdown-to="${esc(nextWinIso)}">${esc(countdownText)}</strong>
               </span>`
             : ""
         }
       </div>
       <div class="ac-lf-strip-right tabular">
+        <nav class="ac-lf-jump-pills" aria-label="${esc(tr("三屏分区跳转", "Three-Zone Jump"))}">
+          <button type="button" class="ac-lf-jump-btn" data-lf-jump="ac-lf-zone-overview">${esc(tr("① 今日总账", "1 · Ledgers"))}</button>
+          <button type="button" class="ac-lf-jump-btn" data-lf-jump="ac-lf-zone-workshop">${esc(tr("② 实时车间", "2 · Live Floor"))}</button>
+          <button type="button" class="ac-lf-jump-btn" data-lf-jump="ac-lf-zone-handoff">${esc(tr("③ 交接排期", "3 · Schedules"))}</button>
+        </nav>
         <span class="ac-lf-clock">${esc(tr("更新：", "Updated: "))}${fmtLocalTime(lf.collectedAt)}</span>
         ${
           syncSec !== null && transport !== "local_sse"
@@ -481,7 +494,53 @@ export function buildAutoCastLiveFloorHtml(
     </section>
   `;
 
-  // Section 1: 4 Master Workload Cards — 5-Row Subgrid Pixel-Aligned, Zero Redundant Prose on Card Face
+  // Proactive Milestone & Anomaly Alert Center (Zone 1)
+  const alertsList: AutoCastLiveFloorAlert[] = lf.alerts ?? [];
+  const alertsOn = Boolean(state.liveAlertsEnabled);
+  const alertSectionHtml = `
+    <section class="ac-lf-alert-bar" aria-label="${esc(tr("完工播报与发布异常主动提醒", "Completion Milestones & Publish Health Alerts"))}">
+      <div class="ac-lf-alert-items">
+        ${
+          alertsList.length > 0
+            ? alertsList
+                .map((a) => {
+                  const lvl = a.level || "ok";
+                  const aTitle = stripRedundantAlertPrefix(enSafe(a.title, a.titleEn, "Status Update"));
+                  const aDetail = enSafe(a.detail, a.detailEn, "");
+                  const tagText =
+                    lvl === "critical"
+                      ? tr("紧急异常", "CRITICAL")
+                      : lvl === "warn"
+                        ? tr("需留意", "ATTENTION")
+                        : lvl === "milestone"
+                          ? tr("完工播报", "MILESTONE")
+                          : tr("巡检正常", "HEALTHY");
+                  return `
+                    <div class="ac-lf-alert-item is-${esc(lvl)}">
+                      <span class="ac-lf-alert-badge is-${esc(lvl)}">${esc(tagText)}</span>
+                      <div class="ac-lf-alert-copy">
+                        <strong>${esc(aTitle)}</strong>
+                        ${aDetail ? `<span>${esc(aDetail)}</span>` : ""}
+                      </div>
+                    </div>
+                  `;
+                })
+                .join("")
+            : `<div class="ac-lf-alert-item is-ok"><span class="ac-lf-alert-badge is-ok">${esc(tr("巡检正常", "HEALTHY"))}</span><div class="ac-lf-alert-copy"><strong>${esc(tr("全工作站流水线与独立发布工作站运行平稳", "All workstations and publish queues operating normally"))}</strong></div></div>`
+        }
+      </div>
+      <div class="ac-lf-alert-actions">
+        <button type="button" id="ac-lf-toggle-alerts-btn" class="btn btn-sm ${alertsOn ? "is-active-alert-btn" : ""}" aria-pressed="${alertsOn ? "true" : "false"}">
+          ${esc(alertsOn ? tr("桌面提醒：已开启", "Alerts: ON") : tr("开启桌面提醒", "Enable Alerts"))}
+        </button>
+        <button type="button" id="ac-lf-test-alert-btn" class="btn btn-sm">
+          ${esc(tr("测试提醒", "Test Alert"))}
+        </button>
+      </div>
+    </section>
+  `;
+
+  // Zone 1: 4 Master Workload Cards — 5-Row Subgrid Pixel-Aligned
   const activeCat = state.liveCategoryFilter || null;
   const remakePct = wl.remake.total > 0 ? Math.min(100, (wl.remake.completed / wl.remake.total) * 100) : 0;
   const newProdPct = wl.newProd.total > 0 ? Math.min(100, (wl.newProd.completed / wl.newProd.total) * 100) : 0;
@@ -493,6 +552,18 @@ export function buildAutoCastLiveFloorHtml(
       : 0;
   const dailyCombinedCap = Math.max(50, wl.newPublish.dailyQuotaPerAccount * Math.max(1, wl.newPublish.activeAccounts));
   const runwayDays = Math.max(1, Math.ceil(wl.newPublish.totalQueued / dailyCombinedCap));
+
+  const hasTodayPubBreakdown =
+    typeof wl.newPublish.combinedTodayPublished === "number" &&
+    typeof wl.newPublish.combinedDailyQuota === "number" &&
+    wl.newPublish.combinedDailyQuota > 0;
+  const combTodayPub = wl.newPublish.combinedTodayPublished ?? 0;
+  const combTodayCap = wl.newPublish.combinedDailyQuota ?? dailyCombinedCap;
+  const combTodayRem = wl.newPublish.combinedTodayRemaining ?? Math.max(0, combTodayCap - combTodayPub);
+  const allQuotasFull = wl.newPublish.allQuotasFull === true || (hasTodayPubBreakdown && combTodayPub >= combTodayCap);
+  const todayPubPct = hasTodayPubBreakdown
+    ? Math.min(100, Math.max(6, (combTodayPub / Math.max(1, combTodayCap)) * 100))
+    : 100;
 
   const remakeEtaFull = enSafe(wl.remake.etaLabel, wl.remake.etaLabelEn, "In progress");
   const remakeReason = enSafe(wl.remake.reason, wl.remake.reasonEn, "Upgrading static scenes, subtitles & voiceover");
@@ -510,6 +581,23 @@ export function buildAutoCastLiveFloorHtml(
     "00:06 daily auto-publish",
   );
   const headOfLine = enSafe(wl.newPublish.headOfLineTitle, wl.newPublish.headOfLineTitleEn, "");
+
+  const newPubBadgeText = hasTodayPubBreakdown
+    ? allQuotasFull
+      ? tr(`今日 ${combTodayCap}/${combTodayCap} 已满`, `Today ${combTodayCap}/${combTodayCap} ✓`)
+      : tr(`今日已发 ${combTodayPub}/${combTodayCap}`, `Today ${combTodayPub}/${combTodayCap}`)
+    : tr(`每日 ${dailyCombinedCap} 条`, `${dailyCombinedCap}/day`);
+
+  const newPubEtaInnerHtml =
+    hasTodayPubBreakdown && !allQuotasFull
+      ? `${esc(tr(`今日余 ${combTodayRem} 条发送中`, `${combTodayRem} sending today`))}${
+          nextWinIso
+            ? `${esc(tr(" · 明晚 ", " · Next "))}<strong class="mono" data-live-countdown-to="${esc(nextWinIso)}">${esc(countdownText)}</strong>`
+            : ""
+        }`
+      : nextWinIso
+        ? `${esc(tr("倒计时 ", "Opens in "))}<strong class="mono" data-live-countdown-to="${esc(nextWinIso)}">${esc(countdownText)}</strong>${esc(tr(" · 00:06 连发", " · 00:06 CST"))}`
+        : esc(compactEtaText(newPubWindowLabel));
 
   const workloadsHtml = `
     <section class="ac-lf-workloads-grid" aria-label="${esc(tr("四类任务总进度", "Four Task Ledgers"))}">
@@ -610,26 +698,22 @@ export function buildAutoCastLiveFloorHtml(
             ${infoTipHtml(tr("每日自动首发规则", "Daily Auto-Premiere Rule"), [
               newPubWindowLabel,
               tr(`单账号每日上限 ${wl.newPublish.dailyQuotaPerAccount} 条（共 ${wl.newPublish.activeAccounts} 个活跃账号）`, `${wl.newPublish.dailyQuotaPerAccount}/day cap per account (${wl.newPublish.activeAccounts} active accounts)`),
-              headOfLine ? tr(`下一窗口首条：${headOfLine}`, `Next #1 in line: ${headOfLine}`) : "",
+              headOfLine ? tr(`下一待发首条：${headOfLine}`, `Next #1 in line: ${headOfLine}`) : "",
             ])}
           </span>
-          <span class="badge badge-ok">${esc(tr(`每日 ${dailyCombinedCap} 条`, `${dailyCombinedCap}/day`))}</span>
+          <span class="badge badge-ok tabular">${esc(newPubBadgeText)}</span>
         </div>
         <div class="ac-lf-kpi-row tabular">
           <span class="ac-lf-kpi-main">${esc(tr(`待首发 ${wl.newPublish.totalQueued} 篇`, `${wl.newPublish.totalQueued} queued`))}</span>
           <span class="ac-lf-kpi-sub">${esc(tr(`约可连发 ${runwayDays} 天`, `~${runwayDays} days supply`))}</span>
         </div>
         <div class="ac-lf-eta-row">
-          <span class="ac-lf-eta-pill is-highlight">
-            ${
-              nextWinIso
-                ? `${esc(tr("倒计时 ", "Opens in "))}<strong class="mono" data-live-countdown-to="${esc(nextWinIso)}">${esc(countdownText)}</strong>${esc(tr(" · 00:06 连发", " · 00:06 CST"))}`
-                : esc(compactEtaText(newPubWindowLabel))
-            }
+          <span class="ac-lf-eta-pill is-highlight" data-tip-body="${esc(newPubWindowLabel)}">
+            ${newPubEtaInnerHtml}
           </span>
         </div>
         <div class="ac-progress-track">
-          <div class="ac-progress-seg ac-seg-local" style="width:100%"></div>
+          <div class="ac-progress-seg ac-seg-local" style="width:${todayPubPct.toFixed(1)}%"></div>
         </div>
         ${renderSubItemsList(
           wl.newPublish.subItems,
@@ -641,8 +725,11 @@ export function buildAutoCastLiveFloorHtml(
     </section>
   `;
 
-  // Section 2: 7 Production Steps — 5-Row Subgrid Aligned, Crisp Single-Line Sample/Status
+  // Zone 2: Live Interactive Floor — 7 Steps -> Filter Banner -> Active Episodes (Zero Interruption!) -> Workstations
   const activeStage = state.liveStageFilter || null;
+  const activeNode = state.liveNodeFilter || null;
+  const hasFilter = Boolean(activeCat || activeStage || activeNode);
+
   const conveyorNodesHtml = lf.stages
     .map((st: AutoCastLiveFloorStage) => {
       const isSel = activeStage === st.id;
@@ -691,152 +778,17 @@ export function buildAutoCastLiveFloorHtml(
           <span>${esc(tr("7 个制作环节实时分布", "7 Production Steps Live Status"))}</span>
           ${infoTipHtml(tr("7 步流水线说明", "7-Step Pipeline Guide"), [
             tr("一集动画依次经过剧本分镜、AI 配音、配乐字幕、24fps 画面渲染、50 分动作审片、NAS 入库与小红书发布。", "Each episode flows through Storyboard, AI Voiceover, Mix & Subtitles, 24fps Render, 50pt QA, NAS Vault, and RedNote Publish."),
-            tr("悬停任意环节卡片可查看工艺说明，点击可筛选下方单集列表。", "Hover any step for technical details, or click to filter episodes below."),
+            tr("点击任意环节或工作站卡片，紧邻下方的在制单集列表会即时筛选联动。", "Click any step or workstation card to filter the active episodes immediately below."),
           ])}
         </h2>
         <span class="badge ${runningEpisodes.length > 0 ? "badge-ok" : "badge-neutral"} tabular">
-          ${esc(runningEpisodes.length > 0 ? tr(`${runningEpisodes.length} 集制作中`, `${runningEpisodes.length} Active`) : tr("批次切换中", "Switching batch"))}
+          ${esc(runningEpisodes.length > 0 ? tr(`${runningEpisodes.length} 集在制/在发`, `${runningEpisodes.length} Active`) : tr("批次切换中", "Switching batch"))}
         </span>
       </div>
       <div class="ac-lf-conveyor-grid">${conveyorNodesHtml}</div>
     </section>
   `;
 
-  // Section 3: Workstations Grid — Clean Single-Line Slot Rows + Bottom-Pinned Hardware Vitals
-  const activeNode = state.liveNodeFilter || null;
-  const nodesSectionHtml =
-    lf.nodes.length > 0
-      ? `
-      <section class="section-card ac-lf-section" aria-label="${esc(tr("协同工作站实时工位", "Workstation Live Slots"))}">
-        <div class="ac-lf-sec-head">
-          <h2>
-            <span>${esc(tr(`协同工作站实时工位（${lf.nodes.length} 台）`, `Workstation Live Slots (${lf.nodes.length})`))}</span>
-            ${infoTipHtml(tr("多机协同架构说明", "Multi-Workstation Architecture"), [
-              tr("Mac mini M5 Pro 主控派发任务并与 RTX 4090 / RTX 3090 / M4 Max 协同执行配音与 24fps 渲染。", "Mac mini M5 Pro coordinates tasks and renders alongside RTX 4090, RTX 3090 & M4 Max workstations."),
-              tr("MacBook Pro Core i9 独立后台执行原位换片与 00:06 自动首发，零主控焦点干扰。", "MacBook Pro Core i9 handles background note swaps & 00:06 premieres with zero focus interference."),
-            ])}
-          </h2>
-        </div>
-        <div class="ac-lf-nodes-grid">
-          ${lf.nodes
-            .map((n: AutoCastLiveFloorNode) => {
-              const isSel = activeNode === n.nodeId;
-              const nTitle = enSafe(n.title, n.titleEn, friendlyMachineName(n.nodeId));
-              const nRole = enSafe(n.role, n.roleEn, n.chipLabel);
-              const nTask = enSafe(n.activeTaskSummary, n.activeTaskSummaryEn, n.online ? "Online" : "Standby");
-              const vramText =
-                typeof n.vramUsedMib === "number" && typeof n.vramTotalMib === "number" && n.vramTotalMib > 0
-                  ? tr(
-                      `显存 ${(n.vramUsedMib / 1024).toFixed(1)}/${(n.vramTotalMib / 1024).toFixed(0)}G`,
-                      `VRAM ${(n.vramUsedMib / 1024).toFixed(1)}/${(n.vramTotalMib / 1024).toFixed(0)}G`,
-                    )
-                  : null;
-              const gpuPct =
-                typeof n.gpuUtilPct === "number"
-                  ? `GPU ${n.gpuUtilPct.toFixed(0)}%`
-                  : null;
-              const thermText = [
-                typeof n.tempC === "number" ? `${n.tempC}°C` : null,
-                typeof n.powerW === "number" ? `${n.powerW.toFixed(0)}W` : null,
-              ]
-                .filter(Boolean)
-                .join(" · ");
-              const cpuText =
-                typeof n.cpuLoad1 === "number" ? `CPU ${n.cpuLoad1.toFixed(1)}` : null;
-              const ramText =
-                typeof n.memUsedGib === "number" && typeof n.memTotalGib === "number"
-                  ? tr(`内存 ${n.memUsedGib.toFixed(0)}/${n.memTotalGib.toFixed(0)}G`, `RAM ${n.memUsedGib.toFixed(0)}/${n.memTotalGib.toFixed(0)}G`)
-                  : null;
-
-              const hwMetrics = [gpuPct, vramText, thermText, cpuText, ramText].filter(Boolean);
-
-              const slotItems: AutoCastLiveFloorSlotItem[] = n.slotItems ?? [];
-              const idleRemaining = Math.max(0, n.totalSlots - Math.max(n.busySlots, slotItems.length));
-
-              const slotRowsHtml =
-                slotItems.length > 0
-                  ? `
-                    <div class="ac-lf-slot-list">
-                      ${slotItems
-                        .map((si) => {
-                          const rawSLabel = enSafe(si.slotLabel, si.slotLabelEn, "Slot");
-                          const sLabel =
-                            (si.accountLabel || si.accountLabelEn) && rawSLabel.includes(" · ")
-                              ? (rawSLabel.split(" · ")[0] ?? rawSLabel).trim()
-                              : rawSLabel;
-                          const epTitleFull = enSafe(si.episodeTitle, si.episodeTitleEn, "Episode");
-                          const epTitleShort = compactDisplayTitle(epTitleFull).replace(/\s*\uff08\u540e\u7eed\u542f\u7528[^)\uff09]*\uff09/g, "");
-                          const actText = enSafe(si.actionLabel, si.actionLabelEn, "Processing");
-                          const acctTag =
-                            si.accountLabel || si.accountLabelEn
-                              ? `<span class="ac-mini-tag">${esc(enSafe(si.accountLabel, si.accountLabelEn, "Account"))}</span>`
-                              : "";
-                          const timerHtml =
-                            si.startedAt || typeof si.elapsedSec === "number"
-                              ? `<span class="ac-lf-stopwatch mono tabular" ${si.startedAt ? `data-live-elapsed-since="${esc(si.startedAt)}"` : ""}>${esc(formatStopwatchSec(si.elapsedSec))}</span>`
-                              : "";
-                          return `
-                            <div class="ac-lf-slot-row ${si.busy ? "is-busy" : "is-standby"}">
-                              <div class="ac-lf-slot-row-main">
-                                <span class="ac-lf-slot-pill ${si.busy ? "is-busy" : "is-idle"}">${esc(sLabel)}</span>
-                                ${acctTag}
-                                <strong class="ac-lf-slot-ep" data-tip-body="${esc(epTitleFull)}">${esc(epTitleShort)}</strong>
-                              </div>
-                              <div class="ac-lf-slot-row-right">
-                                <span class="ac-lf-slot-action">${esc(actText)}</span>
-                                ${timerHtml}
-                              </div>
-                            </div>
-                          `;
-                        })
-                        .join("")}
-                      ${
-                        idleRemaining > 0 && n.nodeId !== "PUB-03"
-                          ? `<div class="ac-lf-slot-idle-note">${esc(tr(`其余 ${idleRemaining} 个工位在线待命`, `${idleRemaining} slot(s) on standby`))}</div>`
-                          : ""
-                      }
-                    </div>
-                  `
-                  : `<div class="ac-lf-slot-idle-note">${esc(n.online ? tr(`全部 ${n.totalSlots} 个工位在线待命`, `All ${n.totalSlots} slots online & ready`) : tr("节能休眠待命（有批次自动唤醒）", "Power-saving standby (auto-wakes on batch)"))}</div>`;
-
-              return `
-                <article role="button" tabindex="0" class="ac-lf-node-card ${n.online ? "is-online" : "is-offline"} ${isSel ? "is-selected" : ""}" data-lf-node="${esc(n.nodeId)}" aria-pressed="${isSel ? "true" : "false"}">
-                  <div class="ac-lf-node-head">
-                    <div class="ac-lf-node-title-row">
-                      <span class="status-dot status-${n.online ? "operational" : "degraded"}"></span>
-                      <strong>${esc(nTitle)}</strong>
-                      ${infoTipHtml(nTitle, [n.chipLabel, nRole, nTask])}
-                    </div>
-                    <span class="badge ${n.busySlots > 0 ? "badge-ok" : "badge-neutral"} tabular">
-                      ${esc(
-                        n.nodeId === "PUB-03"
-                          ? tr("独立挂机在线", "Dedicated Online")
-                          : n.online
-                            ? tr(`${n.busySlots} / ${n.totalSlots} 工位`, `${n.busySlots} / ${n.totalSlots} slots`)
-                            : tr("休眠待命", "Standby"),
-                      )}
-                    </span>
-                  </div>
-                  ${slotRowsHtml}
-                  <div class="ac-lf-node-vitals tabular">
-                    ${
-                      hwMetrics.length > 0
-                        ? `<div class="ac-lf-node-vitals-metrics">${hwMetrics.map((m) => `<span>${esc(m!)}</span>`).join("")}</div>`
-                        : `<span>${esc(nTask)}</span>`
-                    }
-                    ${hwMetrics.length > 0 ? `<span class="ac-lf-clamp-1" style="max-width:240px" data-tip-body="${esc(nTask)}">${esc(n.chipLabel || "")}</span>` : ""}
-                  </div>
-                </article>
-              `;
-            })
-            .join("")}
-        </div>
-      </section>
-    `
-      : "";
-
-  // Filter Bar
-  const hasFilter = Boolean(activeCat || activeStage || activeNode);
   const filterStripHtml = hasFilter
     ? `
       <div class="ac-scope-banner" style="margin-bottom:14px" role="region" aria-label="${esc(tr("当前筛选条件", "Active Filters"))}">
@@ -945,18 +897,18 @@ export function buildAutoCastLiveFloorHtml(
     `;
   };
 
-  // Section 4A: Active Running Episodes
+  // Active Running Episodes — placed IMMEDIATELY below the 7 steps for zero-interruption linkage
   const runningSectionHtml = `
     <section class="section-card ac-lf-section" aria-label="${esc(tr("正在制作的单集", "Active Episodes"))}">
       <div class="ac-lf-sec-head">
         <h2>
           <span>${esc(tr(`正在制作的单集（${filteredRunning.length} 集）`, `Active Episodes (${filteredRunning.length})`))}</span>
           ${infoTipHtml(tr("实时单集列表说明", "Active Episodes Guide"), [
-            tr("实时显示每集所在工作站、当前所处环节与每秒跳动耗时；点击任意行可查看 SHA-256 指纹与分镜详情。", "Displays live workstation ownership, current step out of 7, and 1s elapsed timer; click any row to inspect SHA-256 & shot details."),
+            tr("紧贴上方 7 个环节排布：点击上方任意环节或下方任意工作站即可即时筛选；点击单集行可查看校验码与分镜详情。", "Linked directly to the 7 steps above and workstations below; click any episode row to inspect SHA-256 hash and shot details."),
           ])}
         </h2>
       </div>
-      ${epInspectorHtml}
+      ${epInspectorHtml && (!selectedEp || selectedEp.status === "running") ? epInspectorHtml : ""}
       <div class="ac-lf-swimlane-list">
         ${
           filteredRunning.length > 0
@@ -967,145 +919,202 @@ export function buildAutoCastLiveFloorHtml(
     </section>
   `;
 
-  // Section 4B: Recently Finished Episodes
+  // Workstations Grid — Explicitly separating Render Slots vs GPU Voice Shards
+  const nodesSectionHtml =
+    lf.nodes.length > 0
+      ? `
+      <section class="section-card ac-lf-section" aria-label="${esc(tr("协同工作站实时工位", "Workstation Live Slots"))}">
+        <div class="ac-lf-sec-head">
+          <h2>
+            <span>${esc(tr(`协同工作站实时工位（${lf.nodes.length} 台）`, `Workstation Live Slots (${lf.nodes.length})`))}</span>
+            ${infoTipHtml(tr("多机协同与渲染/配音双引擎说明", "Render Slots vs GPU Voice Shards"), [
+              tr("显卡工作站（RTX 4090 / RTX 3090）同时具备「24fps 渲染工位」与「双分片 AI 配音槽」，两类槽位独立计数、互不混淆。", "GPU workstations (RTX 4090 & RTX 3090) run independent 24fps Render Slots and 2-shard AI Voiceover engines."),
+              tr("MacBook Pro Core i9 独立后台执行双号首发与原位换新，零主控焦点干扰。", "MacBook Pro Core i9 runs dual-account premieres & live note swaps in background with zero focus interference."),
+            ])}
+          </h2>
+        </div>
+        <div class="ac-lf-nodes-grid">
+          ${lf.nodes
+            .map((n: AutoCastLiveFloorNode) => {
+              const isSel = activeNode === n.nodeId;
+              const nTitle = enSafe(n.title, n.titleEn, friendlyMachineName(n.nodeId));
+              const nRole = enSafe(n.role, n.roleEn, n.chipLabel);
+              const nTask = enSafe(n.activeTaskSummary, n.activeTaskSummaryEn, n.online ? "Online" : "Standby");
+              const hasDualVoiceEngine = typeof n.voiceTotal === "number" && n.voiceTotal > 0;
+              const voiceBusyCnt = Math.max(0, Number(n.voiceBusy ?? 0));
+              const voiceTotCnt = Math.max(0, Number(n.voiceTotal ?? 0));
+
+              const vramText =
+                typeof n.vramUsedMib === "number" && typeof n.vramTotalMib === "number" && n.vramTotalMib > 0
+                  ? tr(
+                      `显存 ${(n.vramUsedMib / 1024).toFixed(1)}/${(n.vramTotalMib / 1024).toFixed(0)}G`,
+                      `VRAM ${(n.vramUsedMib / 1024).toFixed(1)}/${(n.vramTotalMib / 1024).toFixed(0)}G`,
+                    )
+                  : null;
+              const gpuPct =
+                typeof n.gpuUtilPct === "number"
+                  ? `GPU ${n.gpuUtilPct.toFixed(0)}%`
+                  : null;
+              const thermText = [
+                typeof n.tempC === "number" ? `${n.tempC}°C` : null,
+                typeof n.powerW === "number" ? `${n.powerW.toFixed(0)}W` : null,
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              const cpuText =
+                typeof n.cpuLoad1 === "number" ? `CPU ${n.cpuLoad1.toFixed(1)}` : null;
+              const ramText =
+                typeof n.memUsedGib === "number" && typeof n.memTotalGib === "number"
+                  ? tr(`内存 ${n.memUsedGib.toFixed(0)}/${n.memTotalGib.toFixed(0)}G`, `RAM ${n.memUsedGib.toFixed(0)}/${n.memTotalGib.toFixed(0)}G`)
+                  : null;
+
+              const hwMetrics = [gpuPct, vramText, thermText, cpuText, ramText].filter(Boolean);
+
+              const slotItems: AutoCastLiveFloorSlotItem[] = n.slotItems ?? [];
+              const busyRenderItemsCnt = slotItems.filter((si) => si.busy && !isVoiceSlotItem(si)).length;
+              const idleRemaining = Math.max(0, n.totalSlots - Math.max(n.busySlots, busyRenderItemsCnt));
+
+              const slotRowsHtml =
+                slotItems.length > 0
+                  ? `
+                    <div class="ac-lf-slot-list">
+                      ${slotItems
+                        .map((si) => {
+                          const isVoice = isVoiceSlotItem(si);
+                          const rawSLabel = enSafe(si.slotLabel, si.slotLabelEn, "Slot");
+                          const sLabel =
+                            (si.accountLabel || si.accountLabelEn) && rawSLabel.includes(" · ")
+                              ? (rawSLabel.split(" · ")[0] ?? rawSLabel).trim()
+                              : rawSLabel;
+                          const epTitleFull = enSafe(si.episodeTitle, si.episodeTitleEn, "Episode");
+                          const epTitleShort = compactDisplayTitle(epTitleFull).replace(/\s*\uff08\u540e\u7eed\u542f\u7528[^)\uff09]*\uff09/g, "");
+                          const actText = enSafe(si.actionLabel, si.actionLabelEn, "Processing");
+                          const acctTag =
+                            si.accountLabel || si.accountLabelEn
+                              ? `<span class="ac-mini-tag">${esc(enSafe(si.accountLabel, si.accountLabelEn, "Account"))}</span>`
+                              : "";
+                          const timerHtml =
+                            si.startedAt || typeof si.elapsedSec === "number"
+                              ? `<span class="ac-lf-stopwatch mono tabular" ${si.startedAt ? `data-live-elapsed-since="${esc(si.startedAt)}"` : ""}>${esc(formatStopwatchSec(si.elapsedSec))}</span>`
+                              : "";
+                          const pillCls = !si.busy ? "is-idle" : isVoice ? "is-voice" : "is-busy";
+                          return `
+                            <div class="ac-lf-slot-row ${si.busy ? "is-busy" : "is-standby"} ${isVoice ? "is-voice-row" : ""}">
+                              <div class="ac-lf-slot-row-main">
+                                <span class="ac-lf-slot-pill ${pillCls}">${esc(sLabel)}</span>
+                                ${acctTag}
+                                <strong class="ac-lf-slot-ep" data-tip-body="${esc(epTitleFull)}">${esc(epTitleShort)}</strong>
+                              </div>
+                              <div class="ac-lf-slot-row-right">
+                                <span class="ac-lf-slot-action">${esc(actText)}</span>
+                                ${timerHtml}
+                              </div>
+                            </div>
+                          `;
+                        })
+                        .join("")}
+                      ${
+                        idleRemaining > 0 && n.nodeId !== "PUB-03"
+                          ? `<div class="ac-lf-slot-idle-note">${esc(
+                              hasDualVoiceEngine
+                                ? tr(`其余 ${idleRemaining} 个渲染工位在线待命`, `${idleRemaining} render slot(s) on standby`)
+                                : tr(`其余 ${idleRemaining} 个工位在线待命`, `${idleRemaining} slot(s) on standby`),
+                            )}</div>`
+                          : ""
+                      }
+                    </div>
+                  `
+                  : `<div class="ac-lf-slot-idle-note">${esc(n.online ? tr(`全部 ${n.totalSlots} 个工位在线待命`, `All ${n.totalSlots} slots online & ready`) : tr("节能休眠待命（有批次自动唤醒）", "Power-saving standby (auto-wakes on batch)"))}</div>`;
+
+              const nodeBadgesHtml =
+                n.nodeId === "PUB-03"
+                  ? `<span class="badge ${n.busySlots > 0 ? "badge-ok" : "badge-neutral"} tabular">${esc(tr("独立挂机在线", "Dedicated Online"))}</span>`
+                  : !n.online
+                    ? `<span class="badge badge-neutral tabular">${esc(tr("休眠待命", "Standby"))}</span>`
+                    : hasDualVoiceEngine
+                      ? `<div class="ac-lf-node-badges tabular">
+                          <span class="badge ${n.busySlots > 0 ? "badge-ok" : "badge-neutral"}">${esc(tr(`渲染 ${n.busySlots}/${n.totalSlots}`, `Render ${n.busySlots}/${n.totalSlots}`))}</span>
+                          <span class="badge ${voiceBusyCnt > 0 ? "is-voice-badge" : "badge-neutral"}">${esc(tr(`配音 ${voiceBusyCnt}/${voiceTotCnt}`, `Voice ${voiceBusyCnt}/${voiceTotCnt}`))}</span>
+                        </div>`
+                      : `<span class="badge ${n.busySlots > 0 ? "badge-ok" : "badge-neutral"} tabular">${esc(tr(`${n.busySlots} / ${n.totalSlots} 工位`, `${n.busySlots} / ${n.totalSlots} slots`))}</span>`;
+
+              return `
+                <article role="button" tabindex="0" class="ac-lf-node-card ${n.online ? "is-online" : "is-offline"} ${isSel ? "is-selected" : ""}" data-lf-node="${esc(n.nodeId)}" aria-pressed="${isSel ? "true" : "false"}">
+                  <div class="ac-lf-node-head">
+                    <div class="ac-lf-node-title-row">
+                      <span class="status-dot status-${n.online ? "operational" : "degraded"}"></span>
+                      <strong>${esc(nTitle)}</strong>
+                      ${infoTipHtml(nTitle, [n.chipLabel, nRole, nTask])}
+                    </div>
+                    ${nodeBadgesHtml}
+                  </div>
+                  ${slotRowsHtml}
+                  <div class="ac-lf-node-vitals tabular">
+                    ${
+                      hwMetrics.length > 0
+                        ? `<div class="ac-lf-node-vitals-metrics">${hwMetrics.map((m) => `<span>${esc(m!)}</span>`).join("")}</div>`
+                        : `<span>${esc(nTask)}</span>`
+                    }
+                    ${hwMetrics.length > 0 ? `<span class="ac-lf-clamp-1" style="max-width:240px" data-tip-body="${esc(nTask)}">${esc(n.chipLabel || "")}</span>` : ""}
+                  </div>
+                </article>
+              `;
+            })
+            .join("")}
+        </div>
+      </section>
+    `
+      : "";
+
+  const zoneWorkshopHtml = `
+    <div id="ac-lf-zone-workshop" class="ac-lf-zone">
+      <div class="ac-lf-zone-head">
+        <span class="ac-lf-zone-kicker">${esc(tr("第二屏 · 实时联动车间", "Zone 2 · Live Production Floor"))}</span>
+        <span class="ac-lf-zone-hint">${esc(tr("点击环节或工作站卡片，在制单集即时联动筛选", "Click any step or workstation to filter active episodes"))}</span>
+      </div>
+      ${conveyorSectionHtml}
+      ${filterStripHtml}
+      ${runningSectionHtml}
+      ${nodesSectionHtml}
+    </div>
+  `;
+
+  // Zone 3: Finished Handoff, Schedules (Including Today!) & Collapsible Background Worker Pools
+  const showAllFinished = Boolean(state.showAllFinishedLiveEpisodes) || hasFilter;
+  const visibleFinished = showAllFinished ? filteredFinished : filteredFinished.slice(0, DEFAULT_FINISHED_LIMIT);
+  const canToggleFinished = !hasFilter && filteredFinished.length > DEFAULT_FINISHED_LIMIT;
+
   const finishedSectionHtml = `
     <section class="section-card ac-lf-section" aria-label="${esc(tr("最新完工入库成片", "Recently Finished Episodes Saved to NAS"))}">
       <div class="ac-lf-sec-head">
         <h2>
           <span>${esc(tr(`最新完工入库（最近 ${filteredFinished.length} 集）`, `Recently Finished & Saved (${filteredFinished.length})`))}</span>
           ${infoTipHtml(tr("成片入库与交接规则", "NAS Handoff & Dispatch Rule"), [
-            tr("成片通过 50 分审片后自动写入 NAS 片库：已发旧帖移交独立发布工作站排队原位换新，未发新片排入 00:06 首发日程。", "Episodes passing 50pt QA are sealed to NAS: live notes go to MacBook Pro Core i9 for in-place replacement; new episodes enter the 00:06 premiere queue."),
+            tr("成片通过 50 分审片后自动写入 NAS 片库：已发旧帖移交独立发布工作站排队原位换新，未发新片排入每日首发日程。", "Episodes passing 50pt QA are sealed to NAS: live notes go to MacBook Pro Core i9 for in-place replacement; new episodes enter the daily premiere queue."),
           ])}
         </h2>
+        ${
+          canToggleFinished
+            ? `<button type="button" id="ac-lf-toggle-finished-btn" class="btn btn-sm">${esc(
+                showAllFinished
+                  ? tr(`收起至最近 ${DEFAULT_FINISHED_LIMIT} 集`, `Show Latest ${DEFAULT_FINISHED_LIMIT}`)
+                  : tr(`展开全部 ${filteredFinished.length} 集`, `Show All ${filteredFinished.length}`),
+              )}</button>`
+            : ""
+        }
       </div>
+      ${epInspectorHtml && selectedEp && selectedEp.status !== "running" ? epInspectorHtml : ""}
       <div class="ac-lf-swimlane-list">
         ${
-          filteredFinished.length > 0
-            ? filteredFinished.map((ep) => renderEpisodeRow(ep, false)).join("")
+          visibleFinished.length > 0
+            ? visibleFinished.map((ep) => renderEpisodeRow(ep, false)).join("")
             : `<div class="ac-kpi-sub" style="padding:10px 0">${esc(tr("暂无匹配的最近完工记录", "No recently finished episodes match this filter"))}</div>`
         }
       </div>
     </section>
   `;
 
-  // Section 5: Batch Task Progress Summary Table
-  const filteredPools = lf.workerPools.filter((p: AutoCastLiveFloorWorkerPool) => {
-    if (activeCat && p.category !== activeCat) return false;
-    if (activeStage && p.currentStageId !== activeStage) return false;
-    if (activeNode && p.nodeId !== activeNode) return false;
-    return true;
-  });
-
-  const poolsRowsHtml =
-    filteredPools.length > 0
-      ? filteredPools
-          .map((p) => {
-            const st = poolStateBadge(p.state);
-            const cat = categoryMeta(p.category);
-            const pct = p.totalCount > 0 ? Math.min(100, Math.round((p.completedCount / p.totalCount) * 100)) : 0;
-            const pLabel = enSafe(p.label, p.labelEn, p.poolId);
-            const pDetail = enSafe(p.detail, p.detailEn, p.state);
-            const mName = friendlyMachineName(p.nodeId, p.machineLabel, p.machineLabelEn);
-            const stLabel = friendlyStageName(p.currentStageId);
-            return `
-              <tr>
-                <td>
-                  <strong>${esc(pLabel)}</strong>
-                  <div class="ac-kpi-sub ac-lf-clamp-1" style="max-width:420px" data-tip-body="${esc(pDetail)}">${esc(pDetail)}</div>
-                </td>
-                <td><span class="ac-lf-cat-tag ${cat.cls}">${esc(cat.label)}</span></td>
-                <td style="white-space:nowrap">${esc(mName)} · ${esc(tr(`${p.workers} 工位`, `${p.workers} slots`))}</td>
-                <td style="white-space:nowrap">${esc(stLabel)}</td>
-                <td style="min-width:140px">
-                  <div class="tabular" style="font-size:12px;font-weight:600">${p.completedCount} / ${p.totalCount} (${pct}%)</div>
-                  <div class="ac-progress-track" style="margin-top:4px">
-                    <div class="ac-progress-seg ac-seg-verified" style="width:${pct}%"></div>
-                  </div>
-                </td>
-                <td><span class="badge ${st.cls}">${esc(st.label)}</span></td>
-                <td class="num tabular">${esc(formatAgoSec(p.heartbeatAgeSec))}</td>
-              </tr>
-            `;
-          })
-          .join("")
-      : `<tr><td colspan="7" class="ac-kpi-sub">${esc(tr("当前筛选条件下无匹配的任务批次", "No task batches match the active filter"))}</td></tr>`;
-
-  const poolsSectionHtml = `
-    <section class="section-card ac-lf-section" aria-label="${esc(tr("各批次任务总进度表", "Task Batches Progress Summary"))}">
-      <div class="ac-lf-sec-head" style="margin-bottom:10px">
-        <h2>
-          <span>${esc(tr("各批次任务总进度表", "Task Batches Progress Summary"))}</span>
-          ${infoTipHtml(tr("后台批次自动守护机制", "Auto-Guarded Worker Pools"), [
-            tr("汇总重做、新制与发布全部后台工作池的完工进度；机器休眠唤醒、网络波动或进程退出后均由守护服务从断点自动续跑。", "Tracks completion across all remake, new series, and publish pools with automatic crash, sleep, and network recovery."),
-          ])}
-        </h2>
-      </div>
-      <div class="ac-table-wrap">
-        <table class="ac-table">
-          <thead>
-            <tr>
-              <th>${esc(tr("任务批次", "Task Batch"))}</th>
-              <th>${esc(tr("类型", "Type"))}</th>
-              <th>${esc(tr("工作站 / 工位", "Workstation / Slots"))}</th>
-              <th>${esc(tr("当前环节", "Step"))}</th>
-              <th>${esc(tr("已完成 / 总集数", "Completed / Total"))}</th>
-              <th>${esc(tr("状态", "Status"))}</th>
-              <th class="num">${esc(tr("更新", "Updated"))}</th>
-            </tr>
-          </thead>
-          <tbody>${poolsRowsHtml}</tbody>
-        </table>
-      </div>
-    </section>
-  `;
-
-  // Proactive Milestone & Anomaly Alert Center (Zero Duplicate Badge Prefix)
-  const alertsList: AutoCastLiveFloorAlert[] = lf.alerts ?? [];
-  const alertsOn = Boolean(state.liveAlertsEnabled);
-  const alertSectionHtml = `
-    <section class="ac-lf-alert-bar" aria-label="${esc(tr("完工播报与发布异常主动提醒", "Completion Milestones & Publish Health Alerts"))}">
-      <div class="ac-lf-alert-items">
-        ${
-          alertsList.length > 0
-            ? alertsList
-                .map((a) => {
-                  const lvl = a.level || "ok";
-                  const aTitle = stripRedundantAlertPrefix(enSafe(a.title, a.titleEn, "Status Update"));
-                  const aDetail = enSafe(a.detail, a.detailEn, "");
-                  const tagText =
-                    lvl === "critical"
-                      ? tr("紧急异常", "CRITICAL")
-                      : lvl === "warn"
-                        ? tr("需留意", "ATTENTION")
-                        : lvl === "milestone"
-                          ? tr("完工播报", "MILESTONE")
-                          : tr("巡检正常", "HEALTHY");
-                  return `
-                    <div class="ac-lf-alert-item is-${esc(lvl)}">
-                      <span class="ac-lf-alert-badge is-${esc(lvl)}">${esc(tagText)}</span>
-                      <div class="ac-lf-alert-copy">
-                        <strong>${esc(aTitle)}</strong>
-                        ${aDetail ? `<span>${esc(aDetail)}</span>` : ""}
-                      </div>
-                    </div>
-                  `;
-                })
-                .join("")
-            : `<div class="ac-lf-alert-item is-ok"><span class="ac-lf-alert-badge is-ok">${esc(tr("巡检正常", "HEALTHY"))}</span><div class="ac-lf-alert-copy"><strong>${esc(tr("全工作站流水线与独立发布工作站运行平稳", "All workstations and publish queues operating normally"))}</strong></div></div>`
-        }
-      </div>
-      <div class="ac-lf-alert-actions">
-        <button type="button" id="ac-lf-toggle-alerts-btn" class="btn btn-sm ${alertsOn ? "is-active-alert-btn" : ""}" aria-pressed="${alertsOn ? "true" : "false"}">
-          ${esc(alertsOn ? tr("桌面提醒：已开启", "Alerts: ON") : tr("开启桌面提醒", "Enable Alerts"))}
-        </button>
-        <button type="button" id="ac-lf-test-alert-btn" class="btn btn-sm">
-          ${esc(tr("测试提醒", "Test Alert"))}
-        </button>
-      </div>
-    </section>
-  `;
-
-  // Dual Schedule Section: Premiere Daily-50 Schedule + In-Place Replacement Waves Schedule
+  // Dual Schedule Section: Premiere Daily-50 Schedule (Including Today's Active Batch!) + In-Place Waves
   const premRows: AutoCastLiveFloorPremiereDay[] = lf.premiereSchedule ?? [];
   const inplaceWaves: AutoCastLiveFloorInPlaceWave[] = lf.inPlaceSchedule ?? [];
   const schedAcctFilter = state.liveScheduleAccountFilter || "";
@@ -1115,6 +1124,7 @@ export function buildAutoCastLiveFloorHtml(
   const taPremCount = premRows.filter((r) => r.accountId === "traveling-anthropologist").reduce((acc, r) => acc + r.episodeCount, 0);
   const dmPremCount = premRows.filter((r) => r.accountId === "dr-mie").reduce((acc, r) => acc + r.episodeCount, 0);
   const totalPremCount = taPremCount + dmPremCount;
+  const todayIsoKey = wl.newPublish.todayDate || "";
 
   const premiereScheduleHtml =
     premRows.length > 0
@@ -1124,7 +1134,7 @@ export function buildAutoCastLiveFloorHtml(
           <h2 style="margin:0;display:inline-flex;align-items:center;gap:6px">
             <span>${esc(tr(`新片首发每日排期表（共 ${totalPremCount} 集）`, `New Episode Premiere Daily Schedule (${totalPremCount} Queued)`))}</span>
             ${infoTipHtml(tr("自动首发排期说明", "Daily-50 Premiere Schedule"), [
-              tr("由 MacBook Pro Core i9 独立发布工作站每天 00:06:30 按每账号每天 50 条上限自动开闸连发。", "Dispatched automatically at 00:06:30 CST daily by MacBook Pro Core i9 Publish Workstation (50/day cap per account)."),
+              tr("若当日 50 条配额尚未发满，首行实时列出今日剩余待续发剧集；其余储备按每账号每日 50 条上限排入明晚起 00:06 自动连发日程。", "When today's 50-episode cap is still active, row 1 lists today's remaining batch; subsequent batches roll out automatically at 00:06:30 CST daily."),
               tr("点击任意一行可展开当天完整系列清单。", "Click any row to expand the full series breakdown for that day."),
             ])}
           </h2>
@@ -1161,19 +1171,30 @@ export function buildAutoCastLiveFloorHtml(
                   const fEp = compactDisplayTitle(enSafe(row.firstEpisodeTitle, row.firstEpisodeTitleEn, ""));
                   const lEp = compactDisplayTitle(enSafe(row.lastEpisodeTitle, row.lastEpisodeTitleEn, ""));
                   const pct = row.accountTotalQueued > 0 ? Math.min(100, Math.round((row.cumulativeAfter / row.accountTotalQueued) * 100)) : 100;
+                  const isTodayActive =
+                    (todayIsoKey && row.isoDate === todayIsoKey) ||
+                    dLabel.includes("今日批次") ||
+                    dLabel.includes("Today's Batch");
                   const pillsRaw = getUiLocale() === "en" ? (row.seriesBreakdownEn ?? row.seriesBreakdown ?? []) : (row.seriesBreakdown ?? []);
                   const pills = pillsRaw.filter((x) => (getUiLocale() === "en" ? !CJK_RE.test(x) : Boolean(x)));
                   const expRow = isExp && pills.length > 0
                     ? `<tr class="ac-lf-sched-expand-row"><td colspan="5"><div class="ac-lf-sched-pills"><strong>${esc(tr("当日完整系列：", "Full Breakdown:"))}</strong>${pills.map((p) => `<span class="ac-mini-tag">${esc(compactDisplayTitle(p))}</span>`).join("")}</div></td></tr>`
                     : "";
                   return `
-                    <tr class="ac-lf-sched-row ${row.dayOffset === 0 ? "is-tonight" : ""} ${isExp ? "is-expanded" : ""}" data-lf-sched-day="${esc(row.dayKey)}" tabindex="0" role="button" aria-expanded="${isExp ? "true" : "false"}">
+                    <tr class="ac-lf-sched-row ${isTodayActive ? "is-today-active" : row.dayOffset === 0 ? "is-tonight" : ""} ${isExp ? "is-expanded" : ""}" data-lf-sched-day="${esc(row.dayKey)}" tabindex="0" role="button" aria-expanded="${isExp ? "true" : "false"}">
                       <td style="white-space:nowrap">
-                        <strong>${esc(dLabel)}</strong>
+                        <div class="ac-lf-sched-date-cell">
+                          ${isTodayActive ? `<span class="ac-lf-today-tag"><i class="ac-lf-pulse-dot"></i>${esc(tr("今日待续发", "TODAY"))}</span>` : ""}
+                          <strong>${esc(dLabel)}</strong>
+                        </div>
                       </td>
                       <td style="white-space:nowrap"><span class="ac-mini-tag">${esc(aLabel)}</span></td>
                       <td style="min-width:140px">
-                        <div class="tabular" style="font-size:12px;font-weight:700">${esc(tr(`当日 ${row.episodeCount} 集`, `${row.episodeCount} eps`))} <span style="font-weight:400;opacity:0.78">(${row.cumulativeAfter}/${row.accountTotalQueued})</span></div>
+                        <div class="tabular" style="font-size:12px;font-weight:700">${esc(
+                          isTodayActive
+                            ? tr(`余 ${row.episodeCount} 集待发`, `${row.episodeCount} left today`)
+                            : tr(`当日 ${row.episodeCount} 集`, `${row.episodeCount} eps`),
+                        )} <span style="font-weight:400;opacity:0.78">(${row.cumulativeAfter}/${row.accountTotalQueued})</span></div>
                         <div class="ac-progress-track" style="margin-top:4px">
                           <div class="ac-progress-seg ac-seg-verified" style="width:${pct}%"></div>
                         </div>
@@ -1297,18 +1318,106 @@ export function buildAutoCastLiveFloorHtml(
       `
       : "";
 
+  // Collapsible Background Worker Pools Table (Zone 3 bottom)
+  const filteredPools = lf.workerPools.filter((p: AutoCastLiveFloorWorkerPool) => {
+    if (activeCat && p.category !== activeCat) return false;
+    if (activeStage && p.currentStageId !== activeStage) return false;
+    if (activeNode && p.nodeId !== activeNode) return false;
+    return true;
+  });
+  const runningPoolsCount = filteredPools.filter((p) => p.state === "running").length;
+  const completedPoolsCount = filteredPools.filter((p) => p.state === "completed").length;
+  const isPoolsOpen = Boolean(state.livePoolsExpanded) || hasFilter;
+
+  const poolsRowsHtml =
+    filteredPools.length > 0
+      ? filteredPools
+          .map((p) => {
+            const st = poolStateBadge(p.state);
+            const cat = categoryMeta(p.category);
+            const pct = p.totalCount > 0 ? Math.min(100, Math.round((p.completedCount / p.totalCount) * 100)) : 0;
+            const pLabel = enSafe(p.label, p.labelEn, p.poolId);
+            const pDetail = enSafe(p.detail, p.detailEn, p.state);
+            const mName = friendlyMachineName(p.nodeId, p.machineLabel, p.machineLabelEn);
+            const stLabel = friendlyStageName(p.currentStageId);
+            return `
+              <tr>
+                <td>
+                  <strong>${esc(pLabel)}</strong>
+                  <div class="ac-kpi-sub ac-lf-clamp-1" style="max-width:420px" data-tip-body="${esc(pDetail)}">${esc(pDetail)}</div>
+                </td>
+                <td><span class="ac-lf-cat-tag ${cat.cls}">${esc(cat.label)}</span></td>
+                <td style="white-space:nowrap">${esc(mName)} · ${esc(tr(`${p.workers} 工位`, `${p.workers} slots`))}</td>
+                <td style="white-space:nowrap">${esc(stLabel)}</td>
+                <td style="min-width:140px">
+                  <div class="tabular" style="font-size:12px;font-weight:600">${p.completedCount} / ${p.totalCount} (${pct}%)</div>
+                  <div class="ac-progress-track" style="margin-top:4px">
+                    <div class="ac-progress-seg ac-seg-verified" style="width:${pct}%"></div>
+                  </div>
+                </td>
+                <td><span class="badge ${st.cls}">${esc(st.label)}</span></td>
+                <td class="num tabular">${esc(formatAgoSec(p.heartbeatAgeSec))}</td>
+              </tr>
+            `;
+          })
+          .join("")
+      : `<tr><td colspan="7" class="ac-kpi-sub">${esc(tr("当前筛选条件下无匹配的任务批次", "No task batches match the active filter"))}</td></tr>`;
+
+  const poolsSectionHtml = `
+    <details id="ac-lf-pools-details" class="section-card ac-lf-section ac-lf-pools-disclosure" aria-label="${esc(tr("各批次任务总进度表", "Task Batches Progress Summary"))}" ${isPoolsOpen ? "open" : ""}>
+      <summary class="ac-lf-pools-summary">
+        <div class="ac-lf-pools-summary-left">
+          <h2>
+            <span>${esc(tr("各批次任务总进度表", "Task Batches Progress Summary"))}</span>
+            ${infoTipHtml(tr("后台批次自动守护机制", "Auto-Guarded Worker Pools"), [
+              tr("汇总重做、新制与发布全部后台工作池的完工进度；机器休眠唤醒、网络波动或进程退出后均由守护服务从断点自动续跑。", "Tracks completion across all remake, new series, and publish pools with automatic crash, sleep, and network recovery."),
+            ])}
+          </h2>
+        </div>
+        <div class="ac-lf-pools-summary-right tabular">
+          <span class="badge ${runningPoolsCount > 0 ? "badge-ok" : "badge-neutral"}">${esc(tr(`${runningPoolsCount} 运行中`, `${runningPoolsCount} Running`))}</span>
+          <span class="badge badge-neutral">${esc(tr(`${completedPoolsCount} 已完工 ✓`, `${completedPoolsCount} Finished ✓`))}</span>
+          <span class="ac-lf-pools-chevron">${esc(isPoolsOpen ? tr("收起明细 ▴", "Collapse ▴") : tr("展开明细 ▾", "Expand ▾"))}</span>
+        </div>
+      </summary>
+      <div class="ac-table-wrap" style="margin-top:12px">
+        <table class="ac-table">
+          <thead>
+            <tr>
+              <th>${esc(tr("任务批次", "Task Batch"))}</th>
+              <th>${esc(tr("类型", "Type"))}</th>
+              <th>${esc(tr("工作站 / 工位", "Workstation / Slots"))}</th>
+              <th>${esc(tr("当前环节", "Step"))}</th>
+              <th>${esc(tr("已完成 / 总集数", "Completed / Total"))}</th>
+              <th>${esc(tr("状态", "Status"))}</th>
+              <th class="num">${esc(tr("更新", "Updated"))}</th>
+            </tr>
+          </thead>
+          <tbody>${poolsRowsHtml}</tbody>
+        </table>
+      </div>
+    </details>
+  `;
+
+  const zoneHandoffHtml = `
+    <div id="ac-lf-zone-handoff" class="ac-lf-zone">
+      <div class="ac-lf-zone-head">
+        <span class="ac-lf-zone-kicker">${esc(tr("第三屏 · 成片交接、排期日历与守护批次", "Zone 3 · Finished Handoff, Schedules & Guarded Pools"))}</span>
+        <span class="ac-lf-zone-hint">${esc(tr("含今日剩余首发批次、按日 00:06 连发计划与原位换新波次", "Includes today's active premiere batch, 00:06 daily rollout & live note swaps"))}</span>
+      </div>
+      ${finishedSectionHtml}
+      ${premiereScheduleHtml}
+      ${inPlaceScheduleHtml}
+      ${poolsSectionHtml}
+    </div>
+  `;
+
   return [
     guardianStripHtml,
     alertSectionHtml,
     workloadsHtml,
-    conveyorSectionHtml,
-    nodesSectionHtml,
-    premiereScheduleHtml,
-    inPlaceScheduleHtml,
-    filterStripHtml,
-    runningSectionHtml,
-    finishedSectionHtml,
-    poolsSectionHtml,
+    zoneWorkshopHtml,
+    zoneHandoffHtml,
   ].join("");
 }
 
@@ -1321,6 +1430,16 @@ export function bindAutoCastLiveFloorEvents(
     const t = ev.target;
     return t instanceof Element && Boolean(t.closest(".ac-info-btn"));
   };
+
+  root.querySelectorAll<HTMLButtonElement>("[data-lf-jump]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      const targetId = btn.dataset.lfJump || "";
+      if (!targetId || typeof document === "undefined") return;
+      const targetEl = document.getElementById(targetId);
+      targetEl?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  });
 
   const toggleCat = (cat: string) => {
     state.liveCategoryFilter = state.liveCategoryFilter === cat ? null : cat;
@@ -1391,6 +1510,17 @@ export function bindAutoCastLiveFloorEvents(
   root.querySelector<HTMLButtonElement>("#ac-lf-close-ep-btn")?.addEventListener("click", () => {
     state.selectedLiveEpisodeKey = null;
     callbacks.onStateChange();
+  });
+
+  root.querySelector<HTMLButtonElement>("#ac-lf-toggle-finished-btn")?.addEventListener("click", () => {
+    state.showAllFinishedLiveEpisodes = !state.showAllFinishedLiveEpisodes;
+    callbacks.onStateChange();
+  });
+
+  const poolsDetails = root.querySelector<HTMLDetailsElement>("#ac-lf-pools-details");
+  poolsDetails?.addEventListener("toggle", () => {
+    if (Boolean(state.liveCategoryFilter || state.liveStageFilter || state.liveNodeFilter)) return;
+    state.livePoolsExpanded = poolsDetails.open;
   });
 
   root.querySelectorAll<HTMLButtonElement>("[data-lf-sched-acct]").forEach((btn) => {

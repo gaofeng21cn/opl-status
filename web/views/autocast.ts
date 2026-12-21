@@ -38,6 +38,8 @@ export interface AutoCastPageState {
   liveScheduleAccountFilter?: string | null;
   expandedScheduleDayKey?: string | null;
   liveAlertsEnabled?: boolean;
+  showAllFinishedLiveEpisodes?: boolean;
+  livePoolsExpanded?: boolean;
 }
 
 export interface AutoCastRenderCallbacks {

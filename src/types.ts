@@ -1518,6 +1518,23 @@ export interface AutoCastLiveFloorWorkloads {
     totalQueued: number;
     dailyQuotaPerAccount: number;
     activeAccounts: number;
+    todayDate?: string | null;
+    todayPublished?: number | null;
+    todayRemaining?: number | null;
+    quotaFull?: boolean;
+    allQuotasFull?: boolean;
+    combinedTodayPublished?: number | null;
+    combinedDailyQuota?: number | null;
+    combinedTodayRemaining?: number | null;
+    accountsToday?: Record<
+      string,
+      {
+        todayPublished: number;
+        dailyQuota: number;
+        remainingToday: number;
+        quotaFull: boolean;
+      }
+    >;
     nextWindowIso?: string | null;
     headOfLineTitle?: string | null;
     headOfLineTitleEn?: string | null;
@@ -1554,6 +1571,8 @@ export interface AutoCastLiveFloorNode {
   state: HealthState;
   busySlots: number;
   totalSlots: number;
+  voiceBusy?: number | null;
+  voiceTotal?: number | null;
   cpuLoad1?: number | null;
   cpuCores?: number | null;
   memUsedGib?: number | null;

@@ -2137,6 +2137,154 @@
   background: #f59e0b;
 }
 
+/* 3-Zone Cognitive Hierarchy, Dual Render/Voice Badges & Collapsible Pools */
+.ac-lf-jump-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.ac-lf-jump-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+  white-space: nowrap;
+}
+
+.ac-lf-jump-btn:hover {
+  background: var(--bg-card);
+  color: var(--text);
+}
+
+.ac-lf-zone {
+  margin-top: 18px;
+  scroll-margin-top: 18px;
+}
+
+.ac-lf-zone-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin: 0 2px 10px;
+  padding-top: 6px;
+}
+
+.ac-lf-zone-kicker {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--text);
+}
+
+.ac-lf-zone-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.ac-lf-node-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.badge.is-voice-badge {
+  background: color-mix(in srgb, #6366f1 14%, var(--bg-card));
+  border: 1px solid color-mix(in srgb, #6366f1 38%, var(--border));
+  color: color-mix(in srgb, #4f46e5 85%, var(--text));
+}
+
+.ac-lf-slot-pill.is-voice {
+  background: color-mix(in srgb, #6366f1 15%, var(--bg-card));
+  border-color: color-mix(in srgb, #6366f1 44%, var(--border));
+  color: color-mix(in srgb, #4f46e5 88%, var(--text));
+}
+
+.ac-lf-slot-row.is-voice-row {
+  background: color-mix(in srgb, #6366f1 5%, var(--bg-subtle));
+  border-color: color-mix(in srgb, #6366f1 24%, var(--border));
+}
+
+.ac-lf-sched-date-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ac-lf-today-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: color-mix(in srgb, var(--ok) 15%, var(--bg-card));
+  border: 1px solid color-mix(in srgb, var(--ok) 45%, var(--border));
+  color: var(--ok-ink);
+}
+
+.ac-lf-sched-row.is-today-active {
+  background: color-mix(in srgb, var(--ok) 7%, transparent);
+}
+
+.ac-lf-sched-row.is-today-active td:first-child strong {
+  color: var(--ok-ink);
+}
+
+.ac-lf-pools-disclosure > summary {
+  list-style: none;
+}
+
+.ac-lf-pools-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ac-lf-pools-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.ac-lf-pools-summary-left h2 {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+}
+
+.ac-lf-pools-summary-right {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ac-lf-pools-chevron {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding-left: 4px;
+}
+
 @media (max-width: 1180px) {
   .ac-lf-workloads-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2170,5 +2318,8 @@
   }
   .ac-lf-slot-row {
     flex-wrap: wrap;
+  }
+  .ac-lf-jump-pills {
+    display: none;
   }
 }

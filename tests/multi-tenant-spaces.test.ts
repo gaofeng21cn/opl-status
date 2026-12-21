@@ -2058,9 +2058,23 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
         newPublish: {
           totalQueued: 545,
           dailyQuotaPerAccount: 50,
-          activeAccounts: 3,
-          nextWindowLabel: "每日 00:06 自动开闸",
-          nextWindowLabelEn: "00:06 daily premiere window",
+          activeAccounts: 2,
+          todayDate: "2026-12-21",
+          allQuotasFull: false,
+          combinedTodayPublished: 73,
+          combinedDailyQuota: 100,
+          combinedTodayRemaining: 27,
+          nextWindowIso: "2026-12-22T00:06:30+08:00",
+          nextWindowLabel: "今日首发进行中：已发 73/100（余 27 条连发中）",
+          nextWindowLabelEn: "Today's batch active: 73/100 sent (27 sending)",
+          subItems: [
+            "人类学家 今日首发：28 / 50 集（余 22 · 储备 125）",
+            "Dr.咩 今日首发：45 / 50 集（余 5 · 储备 420）",
+          ],
+          subItemsEn: [
+            "Anthropologist today: 28 / 50 eps (22 left · 125 queued)",
+            "Dr. Mie today: 45 / 50 eps (5 left · 420 queued)",
+          ],
         },
       },
       stages: [
@@ -2084,6 +2098,8 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
           state: "operational" as const,
           busySlots: 5,
           totalSlots: 6,
+          voiceBusy: 2,
+          voiceTotal: 2,
           cpuLoad1: 6.4,
           memUsedGib: 22.5,
           memTotalGib: 64.0,
@@ -2092,9 +2108,35 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
           vramTotalMib: 24564,
           tempC: 63,
           powerW: 295,
-          activeTaskSummary: "局域网渲染 5 路",
-          activeTaskSummaryEn: "LAN render 5 jobs",
-          slotLabels: ["4090-S1: BUSY", "4090-S2: BUSY"],
+          activeTaskSummary: "常驻 opl-renderd 在线 · 渲染工位 5/6 · AI 配音分片 2/2",
+          activeTaskSummaryEn: "Persistent opl-renderd · render 5/6 · voice 2/2 shards",
+          slotLabels: ["渲染 1", "配音槽 1"],
+          slotItems: [
+            {
+              slotLabel: "渲染 1",
+              slotLabelEn: "Render 1",
+              busy: true,
+              accountLabel: "旅行中的人类学家",
+              accountLabelEn: "Traveling Anthropologist",
+              episodeTitle: "《医学人类学第一季》第03集",
+              episodeTitleEn: "Medical Anthropology S01 · Ep 03",
+              actionLabel: "④ 渲染动画画面",
+              actionLabelEn: "4 · Render Animation",
+              elapsedSec: 12,
+            },
+            {
+              slotLabel: "配音槽 1",
+              slotLabelEn: "Voice 1",
+              busy: true,
+              accountLabel: "Dr.咩",
+              accountLabelEn: "Dr. Mie",
+              episodeTitle: "《脂肪肝》第03集",
+              episodeTitleEn: "Fatty Liver S01 · Ep 03",
+              actionLabel: "② AI 配音生成",
+              actionLabelEn: "2 · AI Voiceover",
+              elapsedSec: 9,
+            },
+          ],
         },
       ],
       workerPools: [
@@ -2280,6 +2322,11 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
       expect(mockRoot.innerHTML).toContain("本机实时直连 · 每秒自动刷新");
       expect(mockRoot.innerHTML).toContain("3 · 已发笔记换新");
       expect(mockRoot.innerHTML).not.toContain("3 · 已发笔记换新（保留原点赞收藏）");
+      expect(mockRoot.innerHTML).toContain("今日已发 73/100");
+      expect(mockRoot.innerHTML).toContain("28 / 50 集");
+      expect(mockRoot.innerHTML).toContain("渲染 5/6");
+      expect(mockRoot.innerHTML).toContain("配音 2/2");
+      expect(mockRoot.innerHTML).toContain("今日待续发");
       expect(mockRoot.innerHTML).toContain("data-tip-body=");
       expect(mockRoot.innerHTML).toContain("7 个制作环节实时分布");
       expect(mockRoot.innerHTML).toContain("医学人类学第一季");
@@ -2287,6 +2334,16 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
       expect(mockRoot.innerHTML).toContain("新片首发每日排期表");
       expect(mockRoot.innerHTML).toContain("已发旧帖原位换新排期表");
       expect(mockRoot.innerHTML).toContain("MacBook Pro Core i9 · 独立发布工作站");
+      expect(mockRoot.innerHTML).toContain("id=\"ac-lf-pools-details\"");
+      // Verify 3-Zone zero-interruption cognitive order: 7 Steps -> Active Episodes -> Workstations -> Schedules
+      const idx7Steps = mockRoot.innerHTML.indexOf("7 个制作环节实时分布");
+      const idxActiveEps = mockRoot.innerHTML.indexOf("正在制作的单集");
+      const idxNodes = mockRoot.innerHTML.indexOf("协同工作站实时工位");
+      const idxPremSched = mockRoot.innerHTML.indexOf("新片首发每日排期表");
+      expect(idx7Steps).toBeGreaterThan(0);
+      expect(idxActiveEps).toBeGreaterThan(idx7Steps);
+      expect(idxNodes).toBeGreaterThan(idxActiveEps);
+      expect(idxPremSched).toBeGreaterThan(idxNodes);
 
       setUiLocale("en");
       renderAutoCastPage(
@@ -2306,6 +2363,9 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
       );
       expect(mockRoot.innerHTML).toContain("Live Cloud Sync · 5s Auto-Refresh");
       expect(mockRoot.innerHTML).toContain("3 · Live Note Swaps");
+      expect(mockRoot.innerHTML).toContain("Today 73/100");
+      expect(mockRoot.innerHTML).toContain("Render 5/6");
+      expect(mockRoot.innerHTML).toContain("Voice 2/2");
       expect(mockRoot.innerHTML).toContain("7 Production Steps Live Status");
       expect(mockRoot.innerHTML).toContain("New Episode Premiere Daily Schedule");
       expect(mockRoot.innerHTML).toContain("In-Place Note Replacement Schedule");
