@@ -522,8 +522,8 @@ export function renderAutoCastPage(
       <div class="ac-mode-hint">
         ${esc(
           viewMode === "factory"
-            ? tr("一眼看清：总共多少集要做 · 此刻哪几集正在做 · 走到了第几步 · 4 台机器各自在忙什么", "At a glance: how many episodes left · which episodes are running right now · current step · what each machine is doing")
-            : tr("当前为账号总览与流量分析 · 点击「实时制作与发布进度」查看每一集此刻做到哪一步、在哪台机器上跑", "Account inventory & traffic overview · switch to Live Production & Publish to watch active episodes in real time"),
+            ? tr("点击任一任务卡、制作环节或工作站可联动筛选", "Click any task card, step, or workstation to filter")
+            : tr("点击任一账号卡或主题域行可联动筛选", "Click any account card or topic domain row to filter"),
         )}
       </div>
     </div>

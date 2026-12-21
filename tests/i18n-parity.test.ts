@@ -635,7 +635,8 @@ describe("i18n Anti-Drift Gate: OS-Language Detection, Chinese-First Fallback, 1
       },
       { onStateChange: () => {}, onTestAlert: async () => {} },
     );
-    expect(acRoot.innerHTML).toContain("7 Production Steps: Where Are Active Episodes Right Now?");
+    expect(acRoot.innerHTML).toContain("7 Production Steps Live Status");
+    expect(acRoot.innerHTML).toContain("3 · Live Note Swaps");
     expect(acRoot.innerHTML).not.toMatch(CJK_RE);
 
     const populatedFactoryAc: AutoCastView = {

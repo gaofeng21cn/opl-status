@@ -2278,7 +2278,10 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
         { onStateChange: () => {}, onTestAlert: async () => {} },
       );
       expect(mockRoot.innerHTML).toContain("本机实时直连 · 每秒自动刷新");
-      expect(mockRoot.innerHTML).toContain("一集动画的 7 个环节：此刻各环节有几集在做？");
+      expect(mockRoot.innerHTML).toContain("3 · 已发笔记换新");
+      expect(mockRoot.innerHTML).not.toContain("3 · 已发笔记换新（保留原点赞收藏）");
+      expect(mockRoot.innerHTML).toContain("data-tip-body=");
+      expect(mockRoot.innerHTML).toContain("7 个制作环节实时分布");
       expect(mockRoot.innerHTML).toContain("医学人类学第一季");
       expect(mockRoot.innerHTML).toContain("49.8/50");
       expect(mockRoot.innerHTML).toContain("新片首发每日排期表");
@@ -2302,7 +2305,8 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
         { onStateChange: () => {}, onTestAlert: async () => {} },
       );
       expect(mockRoot.innerHTML).toContain("Live Cloud Sync · 5s Auto-Refresh");
-      expect(mockRoot.innerHTML).toContain("7 Production Steps: Where Are Active Episodes Right Now?");
+      expect(mockRoot.innerHTML).toContain("3 · Live Note Swaps");
+      expect(mockRoot.innerHTML).toContain("7 Production Steps Live Status");
       expect(mockRoot.innerHTML).toContain("New Episode Premiere Daily Schedule");
       expect(mockRoot.innerHTML).toContain("In-Place Note Replacement Schedule");
       expect(mockRoot.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
