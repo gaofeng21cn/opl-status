@@ -10,6 +10,7 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=8080
 COPY --from=builder /app/dist/node-server.mjs ./dist/node-server.mjs
+COPY --from=builder /app/dist/public-assets ./dist/public-assets
 COPY --from=builder /app/migrations ./migrations
 RUN chown -R node:node /app
 USER node

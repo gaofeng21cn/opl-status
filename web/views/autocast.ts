@@ -553,6 +553,10 @@ export function renderAutoCastPage(
           <span>${esc(tr("实时制作与发布进度", "Live Production & Publish"))}</span>
           <span class="ac-mode-badge is-live tabular">${esc(activeStreamsCount > 0 ? tr(`此刻 ${activeStreamsCount} 项运行中`, `${activeStreamsCount} Active Now`) : tr("实时看板", "Live View"))}</span>
         </button>
+        <a class="ac-mode-tab ac-mode-tab-3d" href="/autocast/3d/">
+          <span>${esc(tr("3D 实景工坊", "3D Live Workshop"))}</span>
+          <span class="ac-mode-badge">${esc(tr("实景 ↗", "3D ↗"))}</span>
+        </a>
       </div>
       <div class="ac-mode-hint">
         ${esc(

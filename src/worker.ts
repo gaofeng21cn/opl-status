@@ -711,6 +711,38 @@ export async function handleWorkerFetch(
       });
     }
 
+    if ((method === "GET" || method === "HEAD") && path === "/autocast/3d") {
+      return new Response(null, {
+        status: 302,
+        headers: { Location: `/autocast/3d/${url.search}` },
+      });
+    }
+
+    if ((method === "GET" || method === "HEAD") && path.startsWith("/autocast/3d/") && env.ASSETS) {
+      const assetReq =
+        path === "/autocast/3d/"
+          ? new Request(`${url.origin}/autocast/3d/index.html`, { method, headers: request.headers })
+          : request;
+      const assetResp = await env.ASSETS.fetch(assetReq).catch(() => null);
+      if (assetResp && (assetResp.status === 200 || assetResp.status === 304)) {
+        const isImmutable = path.includes("/assets/") || path.includes("/models/");
+        const headers = cloneHeadersWithBackend(assetResp.headers, "edge-assets");
+        headers.set(
+          "Cache-Control",
+          isImmutable ? "public, max-age=31536000, immutable" : "no-cache, must-revalidate",
+        );
+        headers.set("X-Content-Type-Options", "nosniff");
+        headers.set(
+          "Content-Security-Policy",
+          "default-src 'self'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' blob: https://cloudflareinsights.com; frame-ancestors 'none'; base-uri 'self'",
+        );
+        return new Response(method === "HEAD" ? null : assetResp.body, {
+          status: assetResp.status,
+          headers,
+        });
+      }
+    }
+
     const isAnonymousPublicStatusGet =
       (method === "GET" || method === "HEAD") && path === "/api/status" && !hasSessionCookie(request);
     const edgeCache = isAnonymousPublicStatusGet ? getLocalEdgeCache() : null;

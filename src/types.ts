@@ -60,6 +60,8 @@ export interface MonitoredHostSpec {
     retransStreakRequired?: number;
     sendqWarnBytes?: number;
     sendqStreakRequired?: number;
+    sendqMinCongestedSockets?: number;
+    resolveStreakRequired?: number;
   };
   showSwapAndCertDetails?: boolean;
   showDlCacheDetails?: boolean;
@@ -103,6 +105,7 @@ export type BillingStatusTag = "active" | "refunded_recycling" | "grant_covered"
 
 export interface Env {
   DB: D1Database;
+  ASSETS?: Fetcher;
   APP_ORIGIN: string;
   OIDC_ISSUER: string;
   OIDC_CLIENT_ID: string;
