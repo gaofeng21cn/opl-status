@@ -6,6 +6,7 @@ import {
 } from "../shared/blueprint-topology.ts";
 import { badgeClassForState, esc, fmtLocalTime, infraStateLabel } from "../shared/format.ts";
 import { localizeDynamicText, tr } from "../shared/i18n.ts";
+import { resolveSnapshotHosts } from "./compute-coordination.ts";
 import {
   buildHomeTopologyGraph,
   buildMultiSiteTopologyGraph,
@@ -14,21 +15,26 @@ import {
 } from "./graph-builder.ts";
 import { combineWorstState } from "./layout.ts";
 import {
+  computeFleetAggregatedStats,
+  fmtNetThroughput,
   fmtStorageGib,
   renderBackupsSection,
   renderClusterCoordinationSection,
   renderClusterServicesStrip,
+  renderFleetHostMonitorSection,
   renderInspectorPanel,
   renderInventorySection,
   renderOpsSplitSection,
   renderStoragePoolsSection,
   renderTenantAccessPanel,
   renderUserResourcesSection,
+  shouldRenderFleetHostMonitor,
   visibilityModeLabelZh,
 } from "./panels.ts";
 import { renderTopologySvg } from "./svg-renderer.ts";
 import { resolveEffectiveTopology } from "./topology-config.ts";
 import type {
+  FleetHostFilter,
   HomeInfraPageState,
   HomeInfraRenderCallbacks,
   InventoryDomainFilter,
@@ -62,6 +68,15 @@ function bindCommonTenantActions(
   state: HomeInfraPageState,
   callbacks: HomeInfraRenderCallbacks,
 ): void {
+  root.querySelectorAll<HTMLButtonElement>("[data-switch-private-view]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.switchPrivateView;
+      if ((target === "fleet" || target === "home-infra") && callbacks.onNavigatePrivateView) {
+        callbacks.onNavigatePrivateView(target);
+      }
+    });
+  });
+
   const testBtn = root.querySelector<HTMLButtonElement>("#test-home-infra-alert-btn");
   testBtn?.addEventListener("click", async () => {
     await callbacks.onTestAlert(testBtn);
@@ -291,6 +306,191 @@ function resolveEffectiveOrientation(state: HomeInfraPageState): TopoOrientation
   return state.activeTab === "multi-site" ? "horizontal" : "vertical";
 }
 
+export function renderFleetMonitorPage(
+  root: HTMLElement,
+  data: { generatedAt: string; homeInfra: HomeInfraView },
+  state: HomeInfraPageState,
+  callbacks: HomeInfraRenderCallbacks,
+): void {
+  const hi = data.homeInfra;
+  const snap = hi.snapshot;
+  const stats = snap ? computeFleetAggregatedStats(snap) : null;
+  const fleetOverallState: HealthState = !snap
+    ? "unknown"
+    : hi.isStale
+      ? "outage"
+      : stats!.overallFleetState;
+
+  const overallBadge = `<span class="badge ${badgeClassForState(fleetOverallState)}">${esc(infraStateLabel(fleetOverallState))}</span>`;
+  const heartbeatBadge =
+    hi.staleMinutes === null
+      ? `<span class="badge badge-neutral">${esc(tr("待采集器首次上报", "Awaiting First Push"))}</span>`
+      : hi.isStale
+        ? `<span class="badge badge-bad">${esc(tr(`心跳失联 ${hi.staleMinutes.toFixed(0)} 分钟（阈值 ${hi.staleThresholdMinutes}m）`, `Heartbeat stale ${hi.staleMinutes.toFixed(0)}m (threshold ${hi.staleThresholdMinutes}m)`))}</span>`
+        : `<span class="badge badge-ok">${esc(tr(`心跳 ${hi.staleMinutes.toFixed(1)} 分钟前`, `Heartbeat ${hi.staleMinutes.toFixed(1)}m ago`))}</span>`;
+
+  const noticeHtml = state.notice
+    ? `<div class="notice-bar home-notice-bar" role="status">${esc(localizeDynamicText(state.notice))}</div>`
+    : "";
+
+  const tokenCount = hi.tenantSpace?.tokens.length ?? 0;
+  const scopeBadgeHtml = `<span class="badge badge-neutral">${esc(tr(`私人自管 · 仅 ${hi.ownerEmail} 可见 · AES-256-GCM`, `Private Vault · Only ${hi.ownerEmail} · AES-256-GCM`))}</span>`;
+  const crossViewBtnHtml = callbacks.onNavigatePrivateView
+    ? `<button type="button" class="btn btn-sm" data-switch-private-view="home-infra">${esc(tr("家庭与多站点网络 →", "Home & Multi-Site Network →"))}</button>`
+    : "";
+
+  const headerHtml = `
+    <section class="home-page-head">
+      <div class="home-page-title-block">
+        <div class="region-title-row">
+          <h1>${esc(tr("全舰队主机实时监控", "Fleet Real-Time Host Monitor"))}</h1>
+          ${scopeBadgeHtml}
+          ${overallBadge}
+        </div>
+        <p class="region-subtitle">${esc(
+          tr(
+            "主力工作站、CUDA 算力节点、Mac 阵列与 NAS 宿主机的单点零重复遥测 · S4 正常休眠免误告警",
+            "Zero-duplication live telemetry across flagship workstations, CUDA nodes, Mac array, and NAS hosts · S4 hibernation exempt from alerts",
+          ),
+        )}</p>
+      </div>
+      <div class="home-page-actions">
+        ${heartbeatBadge}
+        ${crossViewBtnHtml}
+        <button type="button" id="toggle-tenant-access-btn" class="btn btn-sm ${state.showTenantAccess || !snap ? "btn-toggle-active" : ""}">${esc(tr(`接入向导与凭证 (${tokenCount})`, `Setup & Tokens (${tokenCount})`))}</button>
+        <button type="button" id="test-home-infra-alert-btn" class="btn btn-sm">${esc(tr("测试私人告警", "Test Private Alert"))}</button>
+      </div>
+    </section>
+  `;
+
+  if (!snap || !stats || stats.allHosts.length === 0) {
+    root.innerHTML = `
+      ${headerHtml}
+      ${noticeHtml}
+      ${renderTenantAccessPanel(hi, state)}
+      <section class="section-card">
+        <h2>${esc(tr("等待全舰队聚合守护首次上报", "Awaiting Initial Fleet Telemetry Push"))}</h2>
+        <p class="home-empty-hint">${tr(
+          "请确认局域网主控节点上的 <code>opl-fleet-status-telemetry</code> 守护已启动，或签发上方 <code>opls_</code> 令牌完成配置。",
+          "Verify the <code>opl-fleet-status-telemetry</code> aggregator is running on your LAN hub, or issue an <code>opls_</code> token above.",
+        )}</p>
+      </section>
+    `;
+    bindCommonTenantActions(root, state, callbacks);
+    return;
+  }
+
+  const memUsedPct =
+    stats.onlineRamGib > 0 ? Math.round((stats.onlineRamUsedGib / stats.onlineRamGib) * 100) : 0;
+  const diskUsedPct =
+    stats.totalDiskTotalGib > 0
+      ? Math.round(((stats.totalDiskTotalGib - stats.totalDiskFreeGib) / stats.totalDiskTotalGib) * 100)
+      : 0;
+
+  const metricRailHtml = `
+    <section class="home-metric-rail" aria-label="${esc(tr("全舰队算力与运行态势指标", "Fleet Compute & Availability Summary"))}">
+      <div class="rail-cell">
+        <div class="rail-head">
+          <span>${esc(tr("主机在线与休眠态势", "Host Power & Availability"))}</span>
+          <span class="badge ${stats.offlineCount > 0 ? "badge-bad" : "badge-ok"}">${esc(
+            stats.offlineCount > 0
+              ? tr(`失联 ${stats.offlineCount} 台`, `${stats.offlineCount} Offline`)
+              : tr("零异常失联", "0 Faults"),
+          )}</span>
+        </div>
+        <div class="rail-val tabular">${esc(tr(`在线 ${stats.onlineCount} / ${stats.allHosts.length} 台`, `${stats.onlineCount} / ${stats.allHosts.length} Online`))}</div>
+        <div class="rail-sub">${esc(
+          stats.sleepingCount > 0
+            ? tr(`另有 ${stats.sleepingCount} 台正常 S4 / 待机休眠（免误告警）`, `+${stats.sleepingCount} hosts in normal S4 / standby sleep (no alert)`)
+            : tr(`采集节点 ${localizeDynamicText(snap.collectorHost)} · 实时心跳正常`, `Collector ${localizeDynamicText(snap.collectorHost)} · Live heartbeat OK`),
+        )}</div>
+      </div>
+      <div class="rail-cell">
+        <div class="rail-head">
+          <span>${esc(tr("活跃 CPU 与内存总池", "Active CPU & Memory Pool"))}</span>
+          <span class="badge ${memUsedPct >= 88 ? "badge-warn" : "badge-ok"}">${esc(tr(`活跃内存 ${memUsedPct}%`, `Active RAM ${memUsedPct}%`))}</span>
+        </div>
+        <div class="rail-val tabular">${esc(
+          stats.totalCores > 0
+            ? tr(`在线 ${stats.onlineCores} / ${stats.totalCores} 核`, `${stats.onlineCores} / ${stats.totalCores} Cores Up`)
+            : tr(`${stats.onlineCount} 台活跃`, `${stats.onlineCount} Active`),
+        )}</div>
+        <div class="rail-sub">${esc(
+          stats.totalRamGib > 0
+            ? tr(
+                `活跃内存 ${stats.onlineRamUsedGib.toFixed(0)} / ${stats.onlineRamGib.toFixed(0)} GiB（全舰队总池 ${stats.totalRamGib.toFixed(0)} GiB）`,
+                `Active RAM ${stats.onlineRamUsedGib.toFixed(0)} / ${stats.onlineRamGib.toFixed(0)} GiB (Fleet total ${stats.totalRamGib.toFixed(0)} GiB)`,
+              )
+            : tr("汇总在线主机实时多核与物理内存", "Aggregated live CPU cores and physical RAM across online hosts"),
+        )}</div>
+      </div>
+      <div class="rail-cell">
+        <div class="rail-head">
+          <span>${esc(tr("独显与统一 GPU 算力", "Discrete & Unified GPUs"))}</span>
+          <span class="badge ${stats.discreteGpuCount > 0 ? (stats.onlineDiscreteGpuCount > 0 ? "badge-ok" : "badge-sleeping") : "badge-neutral"}">${esc(
+            stats.totalGpuPowerW > 0
+              ? `${stats.totalGpuPowerW.toFixed(0)} W`
+              : stats.discreteGpuCount > 0
+                ? tr("S4 零功耗", "S4 Standby")
+                : "Apple Silicon",
+          )}</span>
+        </div>
+        <div class="rail-val tabular">${esc(
+          stats.discreteGpuCount > 0
+            ? tr(`独显 ${stats.onlineDiscreteGpuCount} / ${stats.discreteGpuCount} 在线`, `${stats.onlineDiscreteGpuCount} / ${stats.discreteGpuCount} dGPUs Up`)
+            : tr(`Apple GPU ${stats.appleGpuCount} 台`, `${stats.appleGpuCount} Apple GPUs`),
+        )}</div>
+        <div class="rail-sub">${esc(
+          tr(
+            `含 ${stats.appleGpuCount} 台 Apple Silicon 统一内存主机${stats.totalGpuPowerW > 0 ? ` · 独显实时功耗 ${stats.totalGpuPowerW.toFixed(0)}W` : " · 空闲 CUDA 工作站自动 S4 省电"}`,
+            `Incl. ${stats.appleGpuCount} Apple unified-memory hosts${stats.totalGpuPowerW > 0 ? ` · Live dGPU draw ${stats.totalGpuPowerW.toFixed(0)}W` : " · Idle CUDA nodes in S4 sleep"}`,
+          ),
+        )}</div>
+      </div>
+      <div class="rail-cell">
+        <div class="rail-head">
+          <span>${esc(tr("可用磁盘与实时吞吐", "Free Disk & Live Throughput"))}</span>
+          <span class="badge ${diskUsedPct >= 88 ? "badge-warn" : "badge-ok"}">${esc(tr(`总盘已用 ${diskUsedPct}%`, `Disk ${diskUsedPct}%`))}</span>
+        </div>
+        <div class="rail-val tabular">${esc(
+          stats.totalDiskTotalGib > 0
+            ? tr(`余 ${fmtStorageGib(stats.totalDiskFreeGib)}`, `${fmtStorageGib(stats.totalDiskFreeGib)} Free`)
+            : `↓ ${fmtNetThroughput(stats.totalRxMbps)}`,
+        )}</div>
+        <div class="rail-sub">${esc(
+          tr(
+            `总盘容量 ${fmtStorageGib(stats.totalDiskTotalGib)} · 网卡总吞吐 ↓ ${fmtNetThroughput(stats.totalRxMbps)} / ↑ ${fmtNetThroughput(stats.totalTxMbps)}`,
+            `Total capacity ${fmtStorageGib(stats.totalDiskTotalGib)} · Live NIC ↓ ${fmtNetThroughput(stats.totalRxMbps)} / ↑ ${fmtNetThroughput(stats.totalTxMbps)}`,
+          ),
+        )}</div>
+      </div>
+    </section>
+  `;
+
+  root.innerHTML = [
+    headerHtml,
+    noticeHtml,
+    state.showTenantAccess ? renderTenantAccessPanel(hi, state) : "",
+    metricRailHtml,
+    renderFleetHostMonitorSection(snap, {
+      filter: state.fleetHostFilter ?? "all",
+      generatedAt: data.generatedAt,
+      standalonePage: true,
+    }),
+  ].join("");
+
+  bindCommonTenantActions(root, state, callbacks);
+  root.querySelectorAll<HTMLButtonElement>("[data-fleet-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = (btn.dataset.fleetFilter as FleetHostFilter) || "all";
+      if (next !== (state.fleetHostFilter ?? "all")) {
+        state.fleetHostFilter = next;
+        callbacks.onStateChange();
+      }
+    });
+  });
+}
+
 export function renderHomeInfraPage(
   root: HTMLElement,
   data: { generatedAt: string; homeInfra: HomeInfraView },
@@ -333,22 +533,50 @@ export function renderHomeInfraPage(
   const tokenCount = hi.tenantSpace?.tokens.length ?? 0;
   const memberCount = shared?.members?.length ?? 0;
 
+  const hasMultiSiteTopology = snap
+    ? snap.sites.length > 1 || snap.sites.some((s) => (s.devices?.length ?? 0) > 0)
+    : false;
+  const hasGpuHost = snap
+    ? ((snap.nodes && snap.nodes.length > 0 ? snap.nodes : snap.pveHosts) ?? []).some(
+        (h) => (h.gpus?.length ?? 0) > 0,
+      )
+    : false;
+  const isComputeClusterMode = snap
+    ? Boolean(shared) ||
+      Boolean(snap.scheduler) ||
+      (snap.userResources?.length ?? 0) > 0 ||
+      (!hasMultiSiteTopology && hasGpuHost)
+    : false;
+  const fleetMonitorAvailable = snap
+    ? shouldRenderFleetHostMonitor(snap, { isComputeClusterMode })
+    : false;
+
   const scopeBadgeHtml = shared
     ? `<span class="badge ${shared.canManage ? "badge-ok" : "badge-neutral"}">${esc(shared.canManage ? tr("多人共享 · 空间管理", "Shared Space · Admin") : tr("多人共享 · 只读查看", "Shared Space · Read-Only"))}</span><span class="badge badge-neutral">${esc(visibilityModeLabelZh(shared.visibilityMode))}</span>`
     : `<span class="badge badge-neutral">${esc(tr(`私人自管 · 仅 ${hi.ownerEmail} 可见 · AES-256-GCM`, `Private Vault · Only ${hi.ownerEmail} · AES-256-GCM`))}</span>`;
 
-  const pageTitle = shared ? localizeDynamicText(shared.name) : tr("我的私人监控空间", "My Private Monitoring Space");
+  const pageTitle = shared
+    ? localizeDynamicText(shared.name)
+    : !isComputeClusterMode && fleetMonitorAvailable
+      ? tr("家庭与多站点网络", "Home & Multi-Site Network")
+      : tr("我的私人监控空间", "My Private Monitoring Space");
   const pageSubtitle = shared
     ? (shared.description ? localizeDynamicText(shared.description) : "") ||
       (ownedSiteNames
         ? tr(`${ownedSiteNames} 共享算力、存储与多节点实时遥测`, `${ownedSiteNames} shared compute, storage, and multi-node live telemetry`)
         : tr("多人共享状态大屏 · 查看权限与管理权限严格分离", "Multi-member shared dashboard · Strict separation of read-only and admin permissions"))
     : ownedSiteNames
-      ? tr(`${ownedSiteNames} 多站点网络拓扑、宿主机与异机存储实时遥测`, `${ownedSiteNames} multi-site network topology, host vitals, and offsite backup telemetry`)
+      ? tr(`${ownedSiteNames} 多站点网络拓扑、网关交换与异机备份实时遥测`, `${ownedSiteNames} multi-site network topology, gateways, switches, and offsite backup telemetry`)
       : tr("个人独立加密空间 · 查看与管理合一，支持网页直配探活或单文件探针上报", "Isolated encrypted personal vault · Configure HTTP probes directly or report LAN nodes via single-file agent");
+
+  const crossViewBtnHtml =
+    !shared && !isComputeClusterMode && fleetMonitorAvailable && callbacks.onNavigatePrivateView
+      ? `<button type="button" class="btn btn-sm" data-switch-private-view="fleet">${esc(tr("全舰队主机负载 →", "Fleet Host Monitor →"))}</button>`
+      : "";
 
   const manageButtonsHtml = canManage
     ? `
+        ${crossViewBtnHtml}
         ${!shared && callbacks.onOpenCreateSharedSpace ? `<button type="button" id="open-create-shared-space-btn" class="btn btn-sm">${esc(tr("+ 上架共享大屏", "+ New Shared Space"))}</button>` : ""}
         <button type="button" id="toggle-tenant-access-btn" class="btn btn-sm ${state.showTenantAccess || !snap ? "btn-toggle-active" : ""}">${esc(shared ? tr(`空间管理与凭证 (${tokenCount} 令牌 · ${memberCount} 成员)`, `Space & Credentials (${tokenCount} tokens · ${memberCount} members)`) : tr(`接入向导与凭证 (${tokenCount})`, `Setup & Tokens (${tokenCount})`))}</button>
         <button type="button" id="test-home-infra-alert-btn" class="btn btn-sm">${esc(shared ? tr("测试空间告警", "Test Space Alert") : tr("测试私人告警", "Test Private Alert"))}</button>
@@ -401,41 +629,71 @@ export function renderHomeInfraPage(
     return;
   }
 
-  const ownedSites = snap.sites.filter((s) => !s.managedFriend);
+  const coreBlueprintIds = new Set<string>([
+    resolved.home.gateway.id,
+    resolved.home.r76s1.id,
+    resolved.home.router.id,
+    resolved.home.r76s2.id,
+    resolved.home.unas.id,
+    resolved.home.rs422.id,
+    resolved.home.haos.id,
+    resolved.home.scrypted.id,
+    resolved.home.ups.id,
+    resolved.home.rps.id,
+  ]);
+  const fleetOnlyNodeIds =
+    !shared && !isComputeClusterMode && fleetMonitorAvailable && hasMultiSiteTopology
+      ? new Set<string>(
+          resolveSnapshotHosts(snap)
+            .filter(
+              (h) =>
+                Boolean(h.powerState || h.remoteUrl || h.chipModel) &&
+                !(h.guests?.length) &&
+                !coreBlueprintIds.has(h.nodeId || h.id) &&
+                !coreBlueprintIds.has(h.id),
+            )
+            .flatMap((h) => [h.id, h.nodeId].filter(Boolean)),
+        )
+      : null;
+  const effectiveSnap =
+    fleetOnlyNodeIds && fleetOnlyNodeIds.size > 0
+      ? {
+          ...snap,
+          localNodes: snap.localNodes.filter((n) => !fleetOnlyNodeIds.has(n.id)),
+        }
+      : snap;
+
+  const ownedSites = effectiveSnap.sites.filter((s) => !s.managedFriend);
   const ownedOnlineSites = ownedSites.filter((s) => s.connected).length;
   const ownedOnlineDevs = ownedSites.reduce((acc, s) => acc + s.deviceOnline, 0);
   const ownedTotalDevs = ownedSites.reduce((acc, s) => acc + s.deviceTotal, 0);
-  const nodesOk = snap.localNodes.filter((n) => n.ok).length;
-  const failingNode = snap.localNodes.find((n) => !n.ok);
-  const backupsOk = snap.backups.filter((b) => b.ok).length;
-  const latestBackup = snap.backups.find((b) => typeof b.ageHours === "number") ?? snap.backups[0];
+  const nodesSleeping = effectiveSnap.localNodes.filter((n) => n.powerState === "sleeping").length;
+  const nodesOk = effectiveSnap.localNodes.filter((n) => n.ok || n.powerState === "sleeping").length;
+  const failingNode = effectiveSnap.localNodes.find((n) => !n.ok && n.powerState !== "sleeping");
+  const backupsOk = effectiveSnap.backups.filter((b) => b.ok).length;
+  const latestBackup = effectiveSnap.backups.find((b) => typeof b.ageHours === "number") ?? effectiveSnap.backups[0];
   const primaryHomeLabel = resolved.resolveSiteDisplayName(
     ownedSites.find((s) => s.name.toLowerCase().includes("home"))?.name ?? ownedSites[0]?.name ?? "home",
   );
 
   const hasWanMbps =
-    typeof snap.wan?.downloadMbps === "number" &&
-    typeof snap.wan?.uploadMbps === "number" &&
-    (snap.wan.downloadMbps > 0 || snap.wan.uploadMbps > 0);
+    typeof effectiveSnap.wan?.downloadMbps === "number" &&
+    typeof effectiveSnap.wan?.uploadMbps === "number" &&
+    (effectiveSnap.wan.downloadMbps > 0 || effectiveSnap.wan.uploadMbps > 0);
   const wanValue = hasWanMbps
-    ? `${snap.wan!.downloadMbps!.toFixed(0)} / ${snap.wan!.uploadMbps!.toFixed(0)} Mbps`
-    : typeof snap.wan?.latencyMs === "number"
-      ? `${snap.wan.latencyMs.toFixed(1)} ms`
+    ? `${effectiveSnap.wan!.downloadMbps!.toFixed(0)} / ${effectiveSnap.wan!.uploadMbps!.toFixed(0)} Mbps`
+    : typeof effectiveSnap.wan?.latencyMs === "number"
+      ? `${effectiveSnap.wan.latencyMs.toFixed(1)} ms`
       : "--";
   const wanSub = hasWanMbps
     ? tr(
-        `延迟 ${typeof snap.wan?.latencyMs === "number" ? `${snap.wan.latencyMs.toFixed(1)}ms` : "--"} · ${snap.wan?.clients ?? "--"} 台活跃终端`,
-        `Latency ${typeof snap.wan?.latencyMs === "number" ? `${snap.wan.latencyMs.toFixed(1)}ms` : "--"} · ${snap.wan?.clients ?? "--"} active clients`,
+        `延迟 ${typeof effectiveSnap.wan?.latencyMs === "number" ? `${effectiveSnap.wan.latencyMs.toFixed(1)}ms` : "--"} · ${effectiveSnap.wan?.clients ?? "--"} 台活跃终端`,
+        `Latency ${typeof effectiveSnap.wan?.latencyMs === "number" ? `${effectiveSnap.wan.latencyMs.toFixed(1)}ms` : "--"} · ${effectiveSnap.wan?.clients ?? "--"} active clients`,
       )
     : tr(
-        `活跃终端 ${snap.wan?.clients ?? "--"} 台 · ${snap.wan?.source ?? "WAN Probe"}`,
-        `${snap.wan?.clients ?? "--"} active clients · ${snap.wan?.source ?? "WAN Probe"}`,
+        `活跃终端 ${effectiveSnap.wan?.clients ?? "--"} 台 · ${effectiveSnap.wan?.source ?? "WAN Probe"}`,
+        `${effectiveSnap.wan?.clients ?? "--"} active clients · ${effectiveSnap.wan?.source ?? "WAN Probe"}`,
       );
-
-  const isComputeClusterMode =
-    Boolean(shared) ||
-    ((snap.nodes && snap.nodes.length > 0 ? snap.nodes : snap.pveHosts) ?? []).some((h) => (h.gpus?.length ?? 0) > 0) ||
-    (snap.userResources?.length ?? 0) > 0;
 
   let metricRailHtml = "";
   if (isComputeClusterMode) {
@@ -710,14 +968,16 @@ export function renderHomeInfraPage(
         <div class="rail-cell">
           <div class="rail-head">
             <span>${esc(tr("核心算力与存储", "Core Compute & Storage"))}</span>
-            <span class="badge ${nodesOk === snap.localNodes.length ? "badge-ok" : "badge-bad"}">${nodesOk}/${snap.localNodes.length} ${esc(tr("健康", "Healthy"))}</span>
+            <span class="badge ${nodesOk === effectiveSnap.localNodes.length ? "badge-ok" : "badge-bad"}">${nodesOk}/${effectiveSnap.localNodes.length} ${esc(tr("健康", "Healthy"))}</span>
           </div>
-          <div class="rail-val tabular">${esc(tr(`${nodesOk} / ${snap.localNodes.length} 节点`, `${nodesOk} / ${snap.localNodes.length} Nodes`))}</div>
+          <div class="rail-val tabular">${esc(tr(`${nodesOk} / ${effectiveSnap.localNodes.length} 节点`, `${nodesOk} / ${effectiveSnap.localNodes.length} Nodes`))}</div>
           <div class="rail-sub">
             ${
               failingNode
-                ? `<button type="button" class="btn-inline-link" data-jump-tab="home" data-jump-node="${esc(failingNode.id)}">${esc(tr(`定位异常：${failingNode.name} →`, `Locate fault: ${failingNode.name} →`))}</button>`
-                : esc(tr(`采集节点 ${snap.collectorHost} · ${fmtLocalTime(snap.collectedAt)}`, `Collector ${snap.collectorHost} · ${fmtLocalTime(snap.collectedAt)}`))
+                ? `<button type="button" class="btn-inline-link" data-jump-tab="home" data-jump-node="${esc(failingNode.id)}">${esc(tr(`定位异常：${localizeDynamicText(failingNode.name)} →`, `Locate fault: ${localizeDynamicText(failingNode.name)} →`))}</button>`
+                : nodesSleeping > 0
+                  ? esc(tr(`含 ${nodesSleeping} 台正常休眠 · ${effectiveSnap.collectorHost}`, `Incl. ${nodesSleeping} sleeping · ${effectiveSnap.collectorHost}`))
+                  : esc(tr(`采集节点 ${effectiveSnap.collectorHost} · ${fmtLocalTime(effectiveSnap.collectedAt)}`, `Collector ${effectiveSnap.collectorHost} · ${fmtLocalTime(effectiveSnap.collectedAt)}`))
             }
           </div>
         </div>
@@ -922,16 +1182,16 @@ export function renderHomeInfraPage(
     </section>
   `;
 
-  const servicesStripHtml = renderClusterServicesStrip(snap, { isSharedCompute: Boolean(shared) });
-  const coordinationHtml = renderClusterCoordinationSection(snap, {
+  const servicesStripHtml = renderClusterServicesStrip(effectiveSnap, { isSharedCompute: Boolean(shared) });
+  const coordinationHtml = renderClusterCoordinationSection(effectiveSnap, {
     isSharedCompute: Boolean(shared),
     hostFilter: state.coordHostFilter ?? "all",
   });
-  const storagePoolsHtml = renderStoragePoolsSection(snap, { isSharedCompute: Boolean(shared) });
-  const userResourcesHtml = renderUserResourcesSection(snap, state, { isSharedCompute: Boolean(shared) });
-  const opsSplitHtml = renderOpsSplitSection(hi, snap, data.generatedAt, buildDateSeriesFn);
+  const storagePoolsHtml = renderStoragePoolsSection(effectiveSnap, { isSharedCompute: Boolean(shared) });
+  const userResourcesHtml = renderUserResourcesSection(effectiveSnap, state, { isSharedCompute: Boolean(shared) });
+  const opsSplitHtml = renderOpsSplitSection(hi, effectiveSnap, data.generatedAt, buildDateSeriesFn);
 
-  const secondaryDeviceCount = snap.localNodes.length;
+  const secondaryDeviceCount = effectiveSnap.localNodes.length;
   const computeSecondaryFoldHtml = `
     <details class="section-card compute-secondary-fold" id="compute-topo-inventory-fold" ${prevSecondaryOpen ? "open" : ""}>
       <summary>
@@ -940,11 +1200,11 @@ export function renderHomeInfraPage(
       </summary>
       <div class="compute-secondary-fold-body">
         ${topologySectionHtml}
-        ${renderInventorySection(snap, state)}
+        ${renderInventorySection(effectiveSnap, state)}
       </div>
     </details>
   `;
-  const computeBackupsHtml = snap.backups.length > 0 ? renderBackupsSection(snap) : "";
+  const computeBackupsHtml = effectiveSnap.backups.length > 0 ? renderBackupsSection(effectiveSnap) : "";
 
   root.innerHTML = isComputeClusterMode
     ? [
@@ -967,8 +1227,8 @@ export function renderHomeInfraPage(
         metricRailHtml,
         topologySectionHtml,
         userResourcesHtml,
-        renderInventorySection(snap, state),
-        renderBackupsSection(snap),
+        renderInventorySection(effectiveSnap, state),
+        renderBackupsSection(effectiveSnap),
         opsSplitHtml,
       ].join("");
 
@@ -1230,6 +1490,16 @@ export function renderHomeInfraPage(
       const next = (btn.dataset.coordHostFilter as "all" | "idle_gpu" | "attention") || "all";
       if (next !== (state.coordHostFilter ?? "all")) {
         state.coordHostFilter = next;
+        callbacks.onStateChange();
+      }
+    });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-fleet-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = (btn.dataset.fleetFilter as FleetHostFilter) || "all";
+      if (next !== (state.fleetHostFilter ?? "all")) {
+        state.fleetHostFilter = next;
         callbacks.onStateChange();
       }
     });

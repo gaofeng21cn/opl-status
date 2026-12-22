@@ -47,33 +47,125 @@ export function collectPrivateSpaceMenuItems(
   const homeSummary = data.privateSpacesSummary?.homeInfra;
 
   if (data.homeInfra || homeSummary) {
-    let badge = "";
-    let dotState: HealthState = "unknown";
-    if (data.homeInfra) {
-      dotState = data.homeInfra.overallState;
-      const snap = data.homeInfra.snapshot;
-      if (snap) {
-        const totalNodes = snap.localNodes.length;
-        const onlineNodes = snap.localNodes.filter((n) => n.ok).length;
-        if (totalNodes > 0) {
-          badge = `${onlineNodes}/${totalNodes}`;
+    const snap = data.homeInfra?.snapshot ?? null;
+    const hosts = snap
+      ? Array.isArray(snap.nodes) && snap.nodes.length > 0
+        ? snap.nodes
+        : (snap.pveHosts ?? [])
+      : [];
+    const hasMultiSite = snap
+      ? snap.sites.length > 1 || snap.sites.some((s) => (s.devices?.length ?? 0) > 0)
+      : false;
+    const isComputeCluster = snap
+      ? Boolean(data.homeInfra?.sharedSpace) ||
+        Boolean(snap.scheduler) ||
+        (snap.userResources?.length ?? 0) > 0 ||
+        (!hasMultiSite && hosts.some((h) => (h.gpus?.length ?? 0) > 0))
+      : false;
+    const snapHasFleet =
+      !isComputeCluster &&
+      hosts.length > 0 &&
+      hosts.some(
+        (h) =>
+          Boolean(h.powerState) ||
+          Boolean(h.remoteUrl) ||
+          Boolean(h.chipModel) ||
+          typeof h.netRxMbps === "number" ||
+          typeof h.diskFreeGib === "number" ||
+          (h.gpus?.length ?? 0) > 0,
+      );
+    const showSplitFleetAndNetwork =
+      snapHasFleet || Boolean(!snap && homeSummary?.hasFleetMonitor) || currentView === "fleet";
+
+    if (showSplitFleetAndNetwork) {
+      let fleetBadge = "";
+      let fleetDot: HealthState = "unknown";
+      let netBadge = "";
+      let netDot: HealthState = data.homeInfra?.overallState ?? homeSummary?.overallState ?? "unknown";
+
+      if (snap && hosts.length > 0) {
+        let onlineH = 0;
+        let sleepH = 0;
+        let offlineH = 0;
+        for (const h of hosts) {
+          if (h.powerState === "sleeping") sleepH += 1;
+          else if (h.powerState === "offline" || !h.ok) offlineH += 1;
+          else onlineH += 1;
+        }
+        fleetBadge = `${onlineH + sleepH}/${hosts.length}`;
+        fleetDot =
+          data.homeInfra?.isStale
+            ? "outage"
+            : offlineH > 0
+              ? "outage"
+              : "operational";
+
+        const ownedSites = snap.sites.filter((s) => !s.managedFriend);
+        const ownedTotalDevs = ownedSites.reduce((acc, s) => acc + (s.deviceTotal || 0), 0);
+        const ownedOnlineDevs = ownedSites.reduce((acc, s) => acc + (s.deviceOnline || 0), 0);
+        if (ownedTotalDevs > 0) {
+          netBadge = `${ownedOnlineDevs}/${ownedTotalDevs}`;
+        } else if (snap.localNodes.length > 0) {
+          const okLocal = snap.localNodes.filter((n) => n.ok || n.powerState === "sleeping").length;
+          netBadge = `${okLocal}/${snap.localNodes.length}`;
+        }
+      } else if (homeSummary) {
+        const fTotal = homeSummary.fleetTotalHosts ?? 0;
+        const fHealthy = (homeSummary.fleetOnlineHosts ?? 0) + (homeSummary.fleetSleepingHosts ?? 0);
+        if (fTotal > 0) fleetBadge = `${fHealthy}/${fTotal}`;
+        fleetDot = homeSummary.fleetState ?? homeSummary.overallState;
+        const nTotal = homeSummary.networkTotalNodes ?? homeSummary.totalNodes;
+        const nOnline = homeSummary.networkOnlineNodes ?? homeSummary.onlineNodes;
+        if (nTotal > 0) netBadge = `${nOnline}/${nTotal}`;
+      }
+
+      items.push({
+        view: "fleet",
+        href: "/fleet",
+        label: tr("全舰队主机负载", "Fleet Host Monitor"),
+        shortLabel: tr("主机负载", "Fleet Hosts"),
+        subtitle: tr("工作站、Mac 与 NAS 实时算力、GPU 功耗与 S4 休眠", "Live CPU, GPU, power, disk & S4 sleep across hosts"),
+        ...(fleetBadge ? { badge: fleetBadge } : {}),
+        dotState: fleetDot,
+      });
+
+      items.push({
+        view: "home-infra",
+        href: "/home-infra",
+        label: tr("家庭与多站点网络", "Home & Multi-Site Network"),
+        shortLabel: tr("家庭网络", "Home Network"),
+        subtitle: tr("多站点 WAN 出口、UniFi 拓扑图、设备台账与异机备份", "Multi-site WAN, UniFi topology, inventory & backups"),
+        ...(netBadge ? { badge: netBadge } : {}),
+        dotState: netDot,
+      });
+    } else {
+      let badge = "";
+      let dotState: HealthState = "unknown";
+      if (data.homeInfra) {
+        dotState = data.homeInfra.overallState;
+        if (snap) {
+          const totalNodes = snap.localNodes.length;
+          const onlineNodes = snap.localNodes.filter((n) => n.ok || n.powerState === "sleeping").length;
+          if (totalNodes > 0) {
+            badge = `${onlineNodes}/${totalNodes}`;
+          }
+        }
+      } else if (homeSummary) {
+        dotState = homeSummary.overallState;
+        if (homeSummary.totalNodes > 0) {
+          badge = `${homeSummary.onlineNodes}/${homeSummary.totalNodes}`;
         }
       }
-    } else if (homeSummary) {
-      dotState = homeSummary.overallState;
-      if (homeSummary.totalNodes > 0) {
-        badge = `${homeSummary.onlineNodes}/${homeSummary.totalNodes}`;
-      }
+      items.push({
+        view: "home-infra",
+        href: "/home-infra",
+        label: tr("家庭与私有设备", "Home & Private Devices"),
+        shortLabel: tr("家庭与设备", "Home & Infra"),
+        subtitle: tr("多站点家庭网络、宿主机与私有监控", "Multi-site LAN, hosts & private endpoints"),
+        ...(badge ? { badge } : {}),
+        dotState,
+      });
     }
-    items.push({
-      view: "home-infra",
-      href: "/home-infra",
-      label: tr("家庭与私有设备", "Home & Private Devices"),
-      shortLabel: tr("家庭与设备", "Home & Infra"),
-      subtitle: tr("多站点家庭网络、宿主机与私有监控", "Multi-site LAN, hosts & private endpoints"),
-      ...(badge ? { badge } : {}),
-      dotState,
-    });
   }
 
   const acSummary = data.privateSpacesSummary?.autoCast;

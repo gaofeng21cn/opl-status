@@ -47,6 +47,7 @@ export {
 };
 
 export type InventoryDomainFilter = "all" | "network" | "compute" | "storage" | "power";
+export type FleetHostFilter = "all" | "online" | "sleeping" | "gpu" | "infra";
 export type TopoLayoutPreference = "auto" | "vertical" | "horizontal";
 export type InventoryEntityKind = "host" | "vm" | "lxc" | "physical";
 export type UserResourceSortBy = "ai" | "cpu" | "storage";
@@ -62,6 +63,7 @@ export interface HomeInfraPageState {
   fullscreen: boolean;
   zoom: TopoZoom;
   domainFilter: InventoryDomainFilter;
+  fleetHostFilter?: FleetHostFilter;
   coordHostFilter?: "all" | "idle_gpu" | "attention";
   computeFoldOpen?: boolean;
   userSortBy?: UserResourceSortBy;
@@ -75,6 +77,7 @@ export interface HomeInfraPageState {
 export interface HomeInfraRenderCallbacks {
   onStateChange: () => void;
   onTestAlert: (btn: HTMLButtonElement) => Promise<void>;
+  onNavigatePrivateView?: (targetView: "fleet" | "home-infra") => void;
   onCreateToken?: (label: string, scopes: string[]) => Promise<void>;
   onRevokeToken?: (tokenId: string) => Promise<void>;
   onLoadDemoSnapshot?: () => Promise<void>;
@@ -108,6 +111,7 @@ export interface InventoryRow {
   siteLabel: string;
   ip: string;
   state: HealthState;
+  powerState?: "online" | "sleeping" | "offline";
   statusText: string;
   summary: string;
   targetTab: string;

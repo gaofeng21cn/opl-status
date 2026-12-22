@@ -731,6 +731,8 @@ export interface HomeInfraHardwareGroup {
   specSummary?: string;
 }
 
+export type HomeInfraHostPowerState = "online" | "sleeping" | "offline";
+
 export type HomeInfraGpuState =
   | "free"
   | "active"
@@ -759,6 +761,9 @@ export interface HomeInfraGpuVital {
   vramTotalMib?: number | null;
   tempC?: number | null;
   powerW?: number | null;
+  powerLimitW?: number | null;
+  fanPct?: number | null;
+  memoryPressure?: "normal" | "warn" | "critical" | (string & {}) | null;
   activeProcs?: number | null;
   ownerDetails?: HomeInfraGpuOwnerDetail[];
   owners?: string[];
@@ -822,12 +827,17 @@ export interface HomeInfraUserResourceUsage {
 export interface HomeInfraLocalNode {
   id: string;
   name: string;
+  nameEn?: string;
   category: "pve" | "router" | "nas" | "gateway" | "power" | "service";
   ip: string;
   ok: boolean;
   state: HealthState;
+  powerState?: HomeInfraHostPowerState;
+  sleepingSince?: string | null;
+  remoteUrl?: string;
   latencyMs?: number;
   summary: string;
+  summaryEn?: string;
   collectorHost?: string;
   metrics?: Record<string, string | number | boolean | null>;
 }
@@ -835,13 +845,17 @@ export interface HomeInfraLocalNode {
 export interface HomeInfraPveHostVitals {
   id: string;
   nodeId: string;
+  sortOrder?: number;
   hostName: string;
   displayName: string;
+  displayNameEn?: string;
   roleLabel: string;
+  roleLabelEn?: string;
   hardwareGroup?: string;
   nodeMode?: "interactive" | "inference_service";
   sshCommand?: string;
   serviceSummary?: string;
+  serviceSummaryEn?: string;
   ip: string;
   collectorHost?: string;
   lastSeenAt?: string;
@@ -849,6 +863,17 @@ export interface HomeInfraPveHostVitals {
   isCollector?: boolean;
   ok: boolean;
   state: HealthState;
+  powerState?: HomeInfraHostPowerState;
+  sleepingSince?: string | null;
+  wakeCapable?: boolean;
+  wakeHint?: string;
+  wakeHintEn?: string;
+  remoteUrl?: string;
+  remoteLabel?: string;
+  remoteLabelEn?: string;
+  osLabel?: string;
+  chipModel?: string;
+  memoryPressure?: "normal" | "warn" | "critical" | (string & {}) | null;
   cpuCoresTotal?: number | null;
   cpuUtilPct1m?: number | null;
   cpuPct?: number | null;
@@ -859,6 +884,13 @@ export interface HomeInfraPveHostVitals {
   memAvailMib: number;
   memTotalMib: number;
   diskUsedPct: number;
+  diskFreeGib?: number | null;
+  diskTotalGib?: number | null;
+  netRxMbps?: number | null;
+  netTxMbps?: number | null;
+  netIface?: string;
+  activeSessions?: number | null;
+  agentTps?: number | null;
   uptimeSec?: number | null;
   scheduler?: HomeInfraSchedulerNode;
   gpus?: HomeInfraGpuVital[];
@@ -2340,6 +2372,13 @@ export interface HomeInfraNavSummary {
   totalNodes: number;
   receivedAt: string | null;
   collectorHost?: string | null;
+  hasFleetMonitor?: boolean;
+  fleetOnlineHosts?: number;
+  fleetSleepingHosts?: number;
+  fleetTotalHosts?: number;
+  fleetState?: HealthState;
+  networkOnlineNodes?: number;
+  networkTotalNodes?: number;
 }
 
 export interface AutoCastNavSummary {

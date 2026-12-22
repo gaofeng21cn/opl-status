@@ -57,7 +57,7 @@ export {
   type CollectionOptions,
 };
 
-const SPA_HTML_ROUTES = new Set(["/", "/index.html", "/home-infra", "/autocast", "/alerts", "/spaces/new"]);
+const SPA_HTML_ROUTES = new Set(["/", "/index.html", "/fleet", "/home-infra", "/autocast", "/alerts", "/spaces/new"]);
 
 function fnv1aHex(input: string): string {
   let h = 0x811c9dc5;

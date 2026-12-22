@@ -30,6 +30,7 @@ import type {
   HomeInfraGpuVital,
   HomeInfraHardwareGroup,
   HomeInfraHistoryDay,
+  HomeInfraHostPowerState,
   HomeInfraLocalNode,
   HomeInfraNavSummary,
   HomeInfraPayload,
@@ -44,6 +45,7 @@ import type {
   HomeInfraUserResourceUsage,
   HomeInfraUserStorageItem,
   HomeInfraView,
+  HomeInfraWanSummary,
   PrivateTopologyOverride,
   TenantSpaceRecord,
   UserSession,
@@ -83,24 +85,102 @@ function getHomeInfraNavCacheMap(
   return map;
 }
 
-function summarizeHomeInfraView(view: HomeInfraView): HomeInfraNavSummary {
-  const nodes = view.snapshot?.localNodes ?? [];
+function buildNavSplitCountsFromSnapshot(
+  snap: HomeInfraStoredSnapshot | null,
+  overallState: HealthState,
+): Pick<
+  HomeInfraNavSummary,
+  | "hasFleetMonitor"
+  | "fleetOnlineHosts"
+  | "fleetSleepingHosts"
+  | "fleetTotalHosts"
+  | "fleetState"
+  | "networkOnlineNodes"
+  | "networkTotalNodes"
+> {
+  if (!snap) return {};
+  const hosts = resolvePayloadHosts(snap);
+  const hasMultiSite =
+    snap.sites.length > 1 || snap.sites.some((s) => (s.devices?.length ?? 0) > 0);
+  const isComputeCluster =
+    Boolean(snap.scheduler) ||
+    (snap.userResources?.length ?? 0) > 0 ||
+    (!hasMultiSite && hosts.some((h) => (h.gpus?.length ?? 0) > 0));
+  const hasFleetMonitor =
+    !isComputeCluster &&
+    hosts.length > 0 &&
+    hosts.some(
+      (h) =>
+        Boolean(h.powerState) ||
+        Boolean(h.remoteUrl) ||
+        Boolean(h.chipModel) ||
+        typeof h.netRxMbps === "number" ||
+        typeof h.diskFreeGib === "number" ||
+        (h.gpus?.length ?? 0) > 0,
+    );
+  if (!hasFleetMonitor) return { hasFleetMonitor: false };
+
+  let fleetOnlineHosts = 0;
+  let fleetSleepingHosts = 0;
+  let fleetOfflineHosts = 0;
+  for (const h of hosts) {
+    if (h.powerState === "sleeping") fleetSleepingHosts += 1;
+    else if (h.powerState === "offline" || !h.ok) fleetOfflineHosts += 1;
+    else fleetOnlineHosts += 1;
+  }
+  const fleetState: HealthState =
+    overallState === "outage" && fleetOnlineHosts === 0 && fleetSleepingHosts === 0
+      ? "outage"
+      : fleetOfflineHosts > 0
+        ? "outage"
+        : "operational";
+
+  const ownedSites = snap.sites.filter((s) => !s.managedFriend);
+  const ownedTotalDevs = ownedSites.reduce((acc, s) => acc + (s.deviceTotal || 0), 0);
+  const ownedOnlineDevs = ownedSites.reduce((acc, s) => acc + (s.deviceOnline || 0), 0);
+  const fleetOnlyHostIds = new Set(
+    hosts
+      .filter((h) => Boolean(h.powerState || h.remoteUrl || h.chipModel) && !(h.guests?.length))
+      .map((h) => h.nodeId || h.id),
+  );
+  const infraNodes = snap.localNodes.filter((n) => !fleetOnlyHostIds.has(n.id));
+  const networkTotalNodes = ownedTotalDevs > 0 ? ownedTotalDevs : infraNodes.length;
+  const networkOnlineNodes =
+    ownedTotalDevs > 0
+      ? ownedOnlineDevs
+      : infraNodes.filter((n) => n.ok || n.powerState === "sleeping").length;
+
   return {
-    overallState: view.overallState,
-    onlineNodes: nodes.filter((n) => n.ok).length,
-    totalNodes: nodes.length,
-    receivedAt: view.snapshot?.receivedAt ?? null,
-    collectorHost: view.snapshot?.collectorHost ?? null,
+    hasFleetMonitor: true,
+    fleetOnlineHosts,
+    fleetSleepingHosts,
+    fleetTotalHosts: hosts.length,
+    fleetState,
+    networkOnlineNodes,
+    networkTotalNodes,
   };
 }
 
-function summarizeHomeInfraSnapshot(snap: HomeInfraStoredSnapshot): HomeInfraNavSummary {
+export function summarizeHomeInfraView(view: HomeInfraView): HomeInfraNavSummary {
+  const nodes = view.snapshot?.localNodes ?? [];
+  return {
+    overallState: view.overallState,
+    onlineNodes: nodes.filter((n) => n.ok || n.powerState === "sleeping").length,
+    totalNodes: nodes.length,
+    receivedAt: view.snapshot?.receivedAt ?? null,
+    collectorHost: view.snapshot?.collectorHost ?? null,
+    ...buildNavSplitCountsFromSnapshot(view.snapshot, view.overallState),
+  };
+}
+
+export function summarizeHomeInfraSnapshot(snap: HomeInfraStoredSnapshot): HomeInfraNavSummary {
   return {
     overallState: snap.derivedState,
-    onlineNodes: snap.localNodes.filter((n) => n.ok).length,
+    onlineNodes: snap.localNodes.filter((n) => n.ok || n.powerState === "sleeping").length,
     totalNodes: snap.localNodes.length,
     receivedAt: snap.receivedAt ?? null,
     collectorHost: snap.collectorHost ?? null,
+    ...buildNavSplitCountsFromSnapshot(snap, snap.derivedState),
   };
 }
 
@@ -114,7 +194,11 @@ function applyDynamicStalenessToHomeNavSummary(
   }
   const diffMs = nowMs - Date.parse(summary.receivedAt);
   if (Number.isFinite(diffMs) && diffMs >= Math.max(1, staleThresholdMinutes) * 60_000) {
-    return { ...summary, overallState: "outage" };
+    return {
+      ...summary,
+      overallState: "outage",
+      ...(summary.hasFleetMonitor ? { fleetState: "outage" as HealthState } : {}),
+    };
   }
   return summary;
 }
@@ -425,14 +509,65 @@ function appendDeadmanEvent(
   return [ev, ...events].slice(0, 20);
 }
 
+export function sanitizeOptionalHttpUrl(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim().slice(0, 256);
+  if (!trimmed) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.toString();
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function normalizeHostPowerState(raw: unknown): HomeInfraHostPowerState | undefined {
+  if (raw === "online" || raw === "sleeping" || raw === "offline") {
+    return raw;
+  }
+  return undefined;
+}
+
 export function normalizeInboundHomeInfraPayload(raw: Partial<HomeInfraPayload>): HomeInfraPayload {
   if (!raw || !isV2Payload(raw as HomeInfraPayload)) {
-    return raw as HomeInfraPayload;
+    if (!raw) return raw as HomeInfraPayload;
+    const legacyNodes = Array.isArray(raw.localNodes)
+      ? raw.localNodes.map((ln) => {
+          const safeUrl = sanitizeOptionalHttpUrl(ln.remoteUrl);
+          const pState = normalizeHostPowerState(ln.powerState);
+          return {
+            ...ln,
+            ...(safeUrl ? { remoteUrl: safeUrl } : "remoteUrl" in ln ? { remoteUrl: undefined } : {}),
+            ...(pState ? { powerState: pState } : {}),
+          };
+        })
+      : raw.localNodes;
+    const legacyPve = Array.isArray(raw.pveHosts)
+      ? raw.pveHosts.map((h) => {
+          const safeUrl = sanitizeOptionalHttpUrl(h.remoteUrl);
+          const pState = normalizeHostPowerState(h.powerState);
+          return {
+            ...h,
+            ...(safeUrl ? { remoteUrl: safeUrl } : "remoteUrl" in h ? { remoteUrl: undefined } : {}),
+            ...(pState ? { powerState: pState } : {}),
+          };
+        })
+      : raw.pveHosts;
+    return {
+      ...(raw as HomeInfraPayload),
+      ...(legacyNodes ? { localNodes: legacyNodes } : {}),
+      ...(legacyPve ? { pveHosts: legacyPve } : {}),
+    };
   }
   const rec = raw as Record<string, unknown>;
   const normalizedNodes: HomeInfraPveHostVitals[] | undefined = Array.isArray(raw.nodes)
     ? raw.nodes.map((h) => {
         const hRec = h as unknown as Record<string, unknown>;
+        const powerState = normalizeHostPowerState(h.powerState);
+        const remoteUrl = sanitizeOptionalHttpUrl(h.remoteUrl);
         const cpuCoresTotal =
           typeof h.cpuCoresTotal === "number"
             ? h.cpuCoresTotal
@@ -473,14 +608,20 @@ export function normalizeInboundHomeInfraPayload(raw: Partial<HomeInfraPayload>)
               };
             })
           : undefined;
+        const isSleeping = powerState === "sleeping";
         return {
           ...h,
           id: h.id || h.nodeId || h.hostName,
           nodeId: h.nodeId || h.id || h.hostName,
+          ...(typeof h.sortOrder === "number" && Number.isFinite(h.sortOrder) ? { sortOrder: h.sortOrder } : {}),
           hostName: h.hostName || h.nodeId || h.id,
           displayName: h.displayName || h.hostName || h.nodeId || h.id,
           roleLabel: h.roleLabel || "",
           ip: h.ip || "--",
+          ok: isSleeping ? true : Boolean(h.ok),
+          state: (isSleeping ? "operational" : h.state || (h.ok ? "operational" : "outage")) as HealthState,
+          ...(powerState ? { powerState } : {}),
+          ...(remoteUrl ? { remoteUrl } : "remoteUrl" in h ? { remoteUrl: undefined } : {}),
           cpuCoresTotal,
           load1: typeof h.load1 === "number" ? h.load1 : 0,
           load5: typeof h.load5 === "number" ? h.load5 : 0,
@@ -526,48 +667,74 @@ export function normalizeInboundHomeInfraPayload(raw: Partial<HomeInfraPayload>)
     : undefined;
 
   const foundationServices = Array.isArray(raw.foundationServices)
-    ? raw.foundationServices.map((svc) => ({
-        ...svc,
-        category: "service" as const,
-        ip: svc.ip || "--",
-        ok: Boolean(svc.ok),
-        state: (svc.state || (svc.ok ? "operational" : "outage")) as HealthState,
-        summary: svc.summary || svc.name,
-      }))
+    ? raw.foundationServices.map((svc) => {
+        const safeUrl = sanitizeOptionalHttpUrl(svc.remoteUrl);
+        return {
+          ...svc,
+          category: "service" as const,
+          ip: svc.ip || "--",
+          ok: Boolean(svc.ok),
+          state: (svc.state || (svc.ok ? "operational" : "outage")) as HealthState,
+          ...(safeUrl ? { remoteUrl: safeUrl } : "remoteUrl" in svc ? { remoteUrl: undefined } : {}),
+          summary: svc.summary || svc.name,
+        };
+      })
     : undefined;
 
-  const localNodes: HomeInfraLocalNode[] = Array.isArray(raw.localNodes)
-    ? raw.localNodes
+  const hasExplicitLocalNodes =
+    Array.isArray(raw.localNodes) &&
+    (raw.localNodes.length > 0 || !(normalizedNodes && normalizedNodes.length > 0));
+
+  const localNodes: HomeInfraLocalNode[] = hasExplicitLocalNodes
+    ? raw.localNodes!.map((ln) => {
+        const pState = normalizeHostPowerState(ln.powerState);
+        const isSleeping = pState === "sleeping";
+        const safeUrl = sanitizeOptionalHttpUrl(ln.remoteUrl);
+        return {
+          ...ln,
+          ok: isSleeping ? true : Boolean(ln.ok),
+          state: (isSleeping ? "operational" : ln.state || (ln.ok ? "operational" : "outage")) as HealthState,
+          ...(pState ? { powerState: pState } : {}),
+          ...(safeUrl ? { remoteUrl: safeUrl } : "remoteUrl" in ln ? { remoteUrl: undefined } : {}),
+        };
+      })
     : [
         ...(foundationServices ?? []),
         ...(normalizedNodes ?? []).map((n) => ({
           id: n.nodeId || n.id,
           name: n.displayName || n.hostName || n.id,
+          ...(n.displayNameEn ? { nameEn: n.displayNameEn } : {}),
           category: "pve" as const,
           ip: n.ip || "--",
-          ok: Boolean(n.ok),
-          state: (n.state || (n.ok ? "operational" : "outage")) as HealthState,
+          ok: n.powerState === "sleeping" ? true : Boolean(n.ok),
+          state: (n.powerState === "sleeping" ? "operational" : n.state || (n.ok ? "operational" : "outage")) as HealthState,
+          ...(n.powerState ? { powerState: n.powerState } : {}),
+          ...(n.sleepingSince ? { sleepingSince: n.sleepingSince } : {}),
+          ...(n.remoteUrl ? { remoteUrl: n.remoteUrl } : {}),
           summary: n.roleLabel || n.hostName || n.id,
+          ...(n.roleLabelEn ? { summaryEn: n.roleLabelEn } : {}),
         })),
       ];
 
-  const onlineCount = localNodes.filter((n) => n.ok).length;
-  const sites: HomeInfraSiteSummary[] = Array.isArray(raw.sites)
-    ? raw.sites
+  const healthyCount = localNodes.filter((n) => n.ok || n.powerState === "sleeping").length;
+  const hasExplicitSites =
+    Array.isArray(raw.sites) && (raw.sites.length > 0 || localNodes.length === 0);
+  const sites: HomeInfraSiteSummary[] = hasExplicitSites
+    ? raw.sites!
     : [
         {
           id: "primary-home",
           name: String(rec.clusterName || "共享算力集群"),
           model: "Shared Compute Cluster",
-          connected: localNodes.length === 0 || onlineCount > 0,
+          connected: localNodes.length === 0 || healthyCount > 0,
           state:
-            localNodes.length === 0 || onlineCount === localNodes.length
+            localNodes.length === 0 || healthyCount === localNodes.length
               ? "operational"
-              : onlineCount > 0
+              : healthyCount > 0
                 ? "degraded"
                 : "outage",
           deviceTotal: localNodes.length,
-          deviceOnline: onlineCount,
+          deviceOnline: healthyCount,
           coreDevices: [],
           devices: [],
         },
@@ -593,6 +760,7 @@ function deriveHomeInfraState(payload: HomeInfraPayload): HealthState {
   );
   const sites = Array.isArray(payload.sites) ? payload.sites : [];
   const localNodes = Array.isArray(payload.localNodes) ? payload.localNodes : [];
+  const hosts = resolvePayloadHosts(payload);
   const backups = Array.isArray(payload.backups) ? payload.backups : [];
   const nonFriendSites = sites.filter((s) => !s.managedFriend);
   const homeSite = nonFriendSites.find((s) => /home/i.test(s.id) || /home/i.test(s.name));
@@ -600,14 +768,26 @@ function deriveHomeInfraState(payload: HomeInfraPayload): HealthState {
     return "outage";
   }
   for (const node of localNodes) {
+    if (node.powerState === "sleeping") continue;
     if (criticalIds.has(node.id) && !node.ok) {
       return "outage";
     }
   }
-  const hasDegradedNode = localNodes.some((n) => !n.ok || n.state !== "operational");
+  for (const host of hosts) {
+    if (host.powerState === "sleeping") continue;
+    if ((criticalIds.has(host.id) || criticalIds.has(host.nodeId)) && !host.ok) {
+      return "outage";
+    }
+  }
+  const hasDegradedNode = localNodes.some(
+    (n) => n.powerState !== "sleeping" && (!n.ok || n.state !== "operational"),
+  );
+  const hasDegradedHost = hosts.some(
+    (h) => h.powerState !== "sleeping" && (!h.ok || h.state !== "operational"),
+  );
   const hasDegradedSite = nonFriendSites.some((s) => !s.connected || s.state !== "operational");
   const hasDegradedBackup = backups.some((b) => !b.ok);
-  if (hasDegradedNode || hasDegradedSite || hasDegradedBackup) {
+  if (hasDegradedNode || hasDegradedHost || hasDegradedSite || hasDegradedBackup) {
     return "degraded";
   }
   return "operational";
@@ -649,6 +829,7 @@ export function mergeCollectorSnapshots(
             ...n,
             ok: false,
             state: "outage" as HealthState,
+            ...(n.powerState ? { powerState: "offline" as HomeInfraHostPowerState } : {}),
             summary: `心跳超时 (${Math.round(staleMin)}m 未上报) · ${n.summary}`,
           }
         : n,
@@ -661,7 +842,13 @@ export function mergeCollectorSnapshots(
             collectorHost: h.collectorHost || only.collectorHost,
             lastSeenAt: only.receivedAt,
             staleMinutes: staleMin,
-            ...(isStale ? { ok: false, state: "outage" as HealthState } : {}),
+            ...(isStale
+              ? {
+                  ok: false,
+                  state: "outage" as HealthState,
+                  ...(h.powerState ? { powerState: "offline" as HomeInfraHostPowerState } : {}),
+                }
+              : {}),
           }))
         : undefined;
     const singleV2 = isV2Payload(only.payload);
@@ -711,6 +898,12 @@ export function mergeCollectorSnapshots(
   const domainInputs: Array<{ entry: StoredCollectorEntry; isStale: boolean }> = [];
   const hardwareGroupsById = new Map<string, HomeInfraHardwareGroup>();
   let freshestScheduler: { receivedMs: number; scheduler: HomeInfraSchedulerSummary } | null = null;
+  let freshestWan: { fresh: boolean; receivedMs: number; wan: HomeInfraWanSummary } | null = null;
+  let freshestCollectorVitals: {
+    fresh: boolean;
+    receivedMs: number;
+    collector: NonNullable<HomeInfraPayload["collector"]>;
+  } | null = null;
   const userAggByAccount = new Map<
     string,
     {
@@ -748,12 +941,32 @@ export function mergeCollectorSnapshots(
         freshestScheduler = { receivedMs, scheduler: entry.payload.scheduler };
       }
     }
+    if (entry.payload.wan) {
+      const isBetterWan =
+        !freshestWan ||
+        (!isStale && (!freshestWan.fresh || receivedMs >= freshestWan.receivedMs)) ||
+        (isStale && !freshestWan.fresh && receivedMs >= freshestWan.receivedMs);
+      if (isBetterWan) {
+        freshestWan = { fresh: !isStale, receivedMs, wan: entry.payload.wan };
+      }
+    }
+    if (entry.payload.collector) {
+      const isBetterCol =
+        !freshestCollectorVitals ||
+        (!isStale && (!freshestCollectorVitals.fresh || receivedMs >= freshestCollectorVitals.receivedMs)) ||
+        (isStale && !freshestCollectorVitals.fresh && receivedMs >= freshestCollectorVitals.receivedMs);
+      if (isBetterCol) {
+        freshestCollectorVitals = { fresh: !isStale, receivedMs, collector: entry.payload.collector };
+      }
+    }
     const hostSlug = slugifyCollectorId(entry.collectorHost);
     const hostNodeIdMap = new Map<string, string>();
 
     for (const rawNode of entry.payload.localNodes) {
       const nodeOk = isStale ? false : rawNode.ok;
       const nodeState: HealthState = isStale ? "outage" : rawNode.state;
+      const nodePowerState: HomeInfraHostPowerState | undefined =
+        isStale && rawNode.powerState ? "offline" : rawNode.powerState;
       const nodeSummary = isStale
         ? `心跳超时 (${Math.round(staleMin)}m 未上报) · ${rawNode.summary}`
         : rawNode.summary;
@@ -843,6 +1056,7 @@ export function mergeCollectorSnapshots(
             collectorHost: entry.collectorHost,
             ok: nodeOk,
             state: nodeState,
+            ...(nodePowerState ? { powerState: nodePowerState } : {}),
             summary: nodeSummary,
           };
           concreteNodeIndexByKey.set(concreteKey, { fresh: !isStale, receivedMs, index: prev.index });
@@ -864,6 +1078,7 @@ export function mergeCollectorSnapshots(
         collectorHost: entry.collectorHost,
         ok: nodeOk,
         state: nodeState,
+        ...(nodePowerState ? { powerState: nodePowerState } : {}),
         summary: nodeSummary,
       });
       if (concreteKey) {
@@ -897,6 +1112,7 @@ export function mergeCollectorSnapshots(
             isCollector: entry.collectorHost === latestEntry.collectorHost,
             ok: isStale ? false : rawHost.ok,
             state: isStale ? "outage" : rawHost.state,
+            ...(isStale && rawHost.powerState ? { powerState: "offline" } : {}),
           };
           concretePveIndexByKey.set(concreteHostKey, { fresh: !isStale, receivedMs, index: prev.index });
         } else if (bothFresh && Array.isArray(rawHost.gpus)) {
@@ -923,6 +1139,7 @@ export function mergeCollectorSnapshots(
         isCollector: entry.collectorHost === latestEntry.collectorHost,
         ok: isStale ? false : rawHost.ok,
         state: isStale ? "outage" : rawHost.state,
+        ...(isStale && rawHost.powerState ? { powerState: "offline" } : {}),
       });
       if (concreteHostKey) {
         concretePveIndexByKey.set(concreteHostKey, { fresh: !isStale, receivedMs, index: nextHostIdx });
@@ -1251,7 +1468,7 @@ export function mergeCollectorSnapshots(
     ...[...customByKey.values()].map((c) => c.node),
   ];
 
-  const nodesOnline = mergedLocalNodes.filter((n) => n.ok).length;
+  const nodesHealthy = mergedLocalNodes.filter((n) => n.ok || n.powerState === "sleeping").length;
   let mergedSites: HomeInfraSiteSummary[];
   if (realSitesById.size > 0) {
     mergedSites = [...realSitesById.values()].map((v) => v.site);
@@ -1259,7 +1476,7 @@ export function mergeCollectorSnapshots(
     const clusterState: HealthState =
       freshCollectors === 0
         ? "outage"
-        : nodesOnline === mergedLocalNodes.length && freshCollectors === sorted.length
+        : nodesHealthy === mergedLocalNodes.length && freshCollectors === sorted.length
           ? "operational"
           : "degraded";
     mergedSites = [
@@ -1270,7 +1487,7 @@ export function mergeCollectorSnapshots(
         connected: freshCollectors > 0,
         state: clusterState,
         deviceTotal: mergedLocalNodes.length,
-        deviceOnline: nodesOnline,
+        deviceOnline: nodesHealthy,
         wanSummary: `在线采集节点 ${freshCollectors}/${sorted.length} 台`,
         coreDevices: [],
         devices: [],
@@ -1285,6 +1502,7 @@ export function mergeCollectorSnapshots(
 
   const mergedDomains = mergeCollectorDomains(domainInputs, nowMs);
   const mergedHardwareGroups = [...hardwareGroupsById.values()];
+  const effectiveWan = freshestWan?.wan ?? latestEntry.payload.wan;
   const mergedPayload: HomeInfraPayload = {
     ...(anyV2 ? { schemaVersion: 2 as const } : {}),
     collectorHost: `${latestEntry.collectorHost} (+${sorted.length - 1})`.slice(0, 80),
@@ -1292,10 +1510,13 @@ export function mergeCollectorSnapshots(
     ...(mergedDomains ? { domains: mergedDomains } : {}),
     ...(freshestScheduler ? { scheduler: freshestScheduler.scheduler } : {}),
     ...(mergedHardwareGroups.length > 0 ? { hardwareGroups: mergedHardwareGroups } : {}),
-    wan: latestEntry.payload.wan
+    wan: effectiveWan
       ? {
-          ...latestEntry.payload.wan,
-          clients: mergedLocalNodes.length,
+          ...effectiveWan,
+          clients:
+            realSitesById.size > 0 && typeof effectiveWan.clients === "number" && effectiveWan.clients > 0
+              ? effectiveWan.clients
+              : mergedLocalNodes.length,
         }
       : undefined,
     localNodes: mergedLocalNodes,
@@ -1307,7 +1528,7 @@ export function mergeCollectorSnapshots(
     ...(mergedUserResources.length > 0 ? { userResources: mergedUserResources } : {}),
     ...(criticalUnion.size > 0 ? { criticalNodeIds: [...criticalUnion] } : {}),
     ...(effectiveTopology ? { topologyConfig: effectiveTopology } : {}),
-    collector: latestEntry.payload.collector,
+    collector: latestEntry.payload.collector ?? freshestCollectorVitals?.collector,
   };
 
   const baseState = deriveHomeInfraState(mergedPayload);

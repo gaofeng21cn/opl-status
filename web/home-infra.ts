@@ -3,6 +3,7 @@ export {
   buildMultiSiteTopologyGraph,
   buildSingleSiteTopologyGraph,
   countExpandableHomeAps,
+  renderFleetMonitorPage,
   renderHomeInfraPage,
   type HomeInfraPageState,
   type HomeInfraRenderCallbacks,

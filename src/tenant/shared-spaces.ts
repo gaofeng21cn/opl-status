@@ -18,7 +18,7 @@ import { ensureTenantSpace, getTenantVaultEntry, invalidateTenantVaultCache } fr
 
 export const SHARED_SPACE_VAULT_PREFIX = "space:";
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,36}[a-z0-9]$/;
-const RESERVED_SLUGS = new Set(["new", "admin", "tenant", "status", "alerts", "autocast", "home-infra"]);
+const RESERVED_SLUGS = new Set(["new", "admin", "tenant", "status", "alerts", "autocast", "home-infra", "fleet"]);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
 
@@ -561,25 +561,35 @@ export function sanitizeHomeInfraViewForSharedSpace(
 
   let snapshot = view.snapshot;
   if (snapshot && meta.hideIpForViewers) {
-    const redactHostVitals = <T extends { ip: string; sshCommand?: string; serviceSummary?: string }>(
+    const redactHostVitals = <
+      T extends { ip: string; sshCommand?: string; remoteUrl?: string; serviceSummary?: string },
+    >(
       hosts: T[],
     ): T[] =>
       hosts.map((h) => ({
         ...h,
         ip: "已隐藏",
         sshCommand: undefined,
+        remoteUrl: undefined,
         ...(h.serviceSummary
           ? {
               serviceSummary: h.serviceSummary.replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, "已隐藏"),
             }
           : {}),
       }));
-    const redactLocalNodes = <T extends { ip: string; metrics?: Record<string, string | number | boolean | null> }>(
+    const redactLocalNodes = <
+      T extends {
+        ip: string;
+        remoteUrl?: string;
+        metrics?: Record<string, string | number | boolean | null>;
+      },
+    >(
       nodes: T[],
     ): T[] =>
       nodes.map((n) => ({
         ...n,
         ip: "已隐藏",
+        remoteUrl: undefined,
         metrics: sanitizeMetricsForViewer(n.metrics),
       }));
 

@@ -56,7 +56,7 @@ export type {
   TencentTrafficPackageItem,
 };
 
-export type ActiveView = "status" | "home-infra" | "autocast" | "alerts" | "new-space" | `space:${string}`;
+export type ActiveView = "status" | "fleet" | "home-infra" | "autocast" | "alerts" | "new-space" | `space:${string}`;
 
 export interface ServiceView {
   id: string;

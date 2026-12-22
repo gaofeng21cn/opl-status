@@ -1128,3 +1128,420 @@ html[data-theme="dark"] .inv-kind-service {
   margin-inline-start: auto;
   text-align: right;
 }
+
+/* ==========================================================================
+   Fleet Real-Time Host Monitor (Swiss-Grid 4-Row Subgrid + S4 Sleeping Semantics)
+   ========================================================================== */
+.status-sleeping {
+  background: #6366f1;
+  box-shadow: 0 0 0 3px color-mix(in srgb, #6366f1 20%, transparent);
+}
+
+.badge-sleeping {
+  background: color-mix(in srgb, #6366f1 13%, var(--bg-card));
+  color: #4338ca;
+  border: 1px solid color-mix(in srgb, #6366f1 34%, var(--border));
+  white-space: nowrap;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .status-sleeping {
+    background: #818cf8;
+    box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.22);
+  }
+  :root:not([data-theme="light"]) .badge-sleeping {
+    background: rgba(99, 102, 241, 0.18);
+    color: #c7d2fe;
+    border-color: rgba(129, 140, 248, 0.38);
+  }
+}
+
+html[data-theme="dark"] .status-sleeping {
+  background: #818cf8;
+  box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.22);
+}
+
+html[data-theme="dark"] .badge-sleeping {
+  background: rgba(99, 102, 241, 0.18);
+  color: #c7d2fe;
+  border-color: rgba(129, 140, 248, 0.38);
+}
+
+.fleet-monitor-head {
+  align-items: flex-start;
+  margin-bottom: 14px;
+}
+
+.fleet-monitor-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-bottom: 4px;
+}
+
+.fleet-monitor-title-row h2 {
+  margin: 0;
+}
+
+.fleet-summary-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.fleet-monitor-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: 14px;
+  row-gap: 14px;
+  align-items: stretch;
+}
+
+@media (max-width: 1119px) {
+  .fleet-monitor-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 719px) {
+  .fleet-monitor-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.fleet-host-card {
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--bg-page);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+@media (min-width: 720px) {
+  .fleet-host-card {
+    display: grid;
+    grid-row: span 4;
+    grid-template-rows: subgrid;
+    row-gap: 10px;
+    align-items: stretch;
+  }
+}
+
+.fleet-host-card:hover {
+  border-color: var(--bp-accent);
+}
+
+.fleet-host-card.is-sleeping {
+  border: 1px dashed color-mix(in srgb, #6366f1 40%, var(--border));
+  background: color-mix(in srgb, #6366f1 4%, var(--bg-page));
+}
+
+.fleet-host-card.is-offline {
+  border-color: color-mix(in srgb, var(--bad) 55%, var(--border));
+  background: color-mix(in srgb, var(--bad) 4%, var(--bg-page));
+}
+
+/* Slot 1: Header (Fixed 3-Line Structure) */
+.fleet-slot-head {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 3px;
+  min-width: 0;
+}
+
+.fleet-head-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  min-height: 24px;
+  min-width: 0;
+}
+
+.fleet-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.fleet-title-wrap .status-dot {
+  width: 8px;
+  height: 8px;
+  flex-shrink: 0;
+}
+
+.fleet-host-title {
+  font-size: 0.88rem;
+  font-weight: 680;
+  color: var(--text-primary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fleet-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+
+.fleet-card-actions .badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.fleet-role-line {
+  font-size: 0.74rem;
+  line-height: 1.35;
+  min-height: 17px;
+  color: var(--text-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fleet-meta-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: nowrap;
+  min-height: 21px;
+  min-width: 0;
+}
+
+.fleet-meta-spec {
+  font-size: 0.71rem;
+  line-height: 1.35;
+  color: var(--text-muted);
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.btn-remote-desk {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--bp-accent-border);
+  background: var(--bp-accent-soft);
+  color: var(--bp-accent);
+  font-size: 0.7rem;
+  font-weight: 620;
+  line-height: 1.38;
+  text-decoration: none;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.btn-remote-desk:hover,
+.btn-remote-desk:focus-visible {
+  background: color-mix(in srgb, var(--bp-accent) 16%, var(--bp-accent-soft));
+  border-color: var(--bp-accent);
+  outline: none;
+}
+
+/* Slot 2: Uniform Accelerator / Compute Engine Box */
+.fleet-slot-accel {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.fleet-gpu-item {
+  flex: 1;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 7px;
+  min-width: 0;
+}
+
+.fleet-gpu-item.is-dormant {
+  background: var(--bg-subtle);
+  border: 1px dashed var(--border);
+}
+
+.fleet-gpu-head {
+  display: flex;
+  flex-wrap: nowrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  min-height: 21px;
+  min-width: 0;
+}
+
+.fleet-gpu-name {
+  font-size: 0.74rem;
+  font-weight: 650;
+  color: var(--text-primary);
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fleet-gpu-pills {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.fleet-gpu-pills .badge {
+  white-space: nowrap;
+  font-size: 0.68rem;
+  padding: 1px 6px;
+}
+
+.fleet-hw-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.fleet-hw-pill.is-warn {
+  color: var(--warn-ink);
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+  background: var(--warn-soft);
+}
+
+.fleet-hw-pill.is-bad {
+  color: var(--bad-ink);
+  border-color: color-mix(in srgb, var(--bad) 45%, var(--border));
+  background: var(--bad-soft);
+}
+
+.fleet-gpu-meters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+
+@media (max-width: 440px) {
+  .fleet-gpu-meters {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Slot 3: 3 Uniform System Meters (CPU, RAM, Disk) */
+.fleet-slot-vitals {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 7px;
+  min-width: 0;
+}
+
+.fleet-host-card .collector-meter-label {
+  display: flex;
+  flex-wrap: nowrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  margin-bottom: 3px;
+  min-width: 0;
+}
+
+.fleet-host-card .collector-meter-label > span:first-child {
+  min-width: 0;
+  flex-shrink: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fleet-host-card .collector-meter-label > span:last-child {
+  margin-inline-start: auto;
+  min-width: 0;
+  max-width: 68%;
+  flex-shrink: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.budget-meter.is-muted {
+  opacity: 0.5;
+}
+
+/* Slot 4: Bottom-Pinned Telemetry / S4 Wake Footer */
+.fleet-slot-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  padding-top: 7px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+  font-size: 0.71rem;
+  line-height: 1.35;
+  color: var(--text-muted);
+  min-width: 0;
+}
+
+.fleet-foot-left {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fleet-foot-right {
+  flex-shrink: 0;
+  white-space: nowrap;
+  color: var(--text-primary);
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+}
+
+.fleet-slot-foot.is-offline {
+  color: var(--bad-ink);
+  border-top-color: color-mix(in srgb, var(--bad) 38%, var(--border));
+}
+
+.fleet-slot-foot.is-offline .fleet-foot-right {
+  color: var(--bad-ink);
+  font-weight: 660;
+}

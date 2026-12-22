@@ -7,7 +7,7 @@ type SpaceResult =
 
 function queryViewParam(view: ActiveView): string {
   if (view === "autocast") return "autocast";
-  if (view === "home-infra") return "home-infra";
+  if (view === "home-infra" || view === "fleet") return "home-infra";
   if (view === "alerts") return "alerts";
   if (view === "new-space") return "new-space";
   if (view.startsWith("space:")) return "space";

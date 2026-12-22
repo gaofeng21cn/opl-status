@@ -441,4 +441,463 @@ print(json.dumps({"payload": payload, "cg": cg_stats}))
     expect(opsHtml).toContain("gpu-slot-tile is-hold");
     expect(opsHtml).toContain("Bob · 可协调");
   });
+
+  it("exempts S4 sleeping hosts from degraded/outage state, cleanly separates /fleet Host Monitor from /home-infra Multi-Site Network, preserves deterministic sortOrder across sleep/wake, and renders 4-slot subgrid cards with zero CJK leaks in English", async () => {
+    const { renderFleetMonitorPage, renderHomeInfraPage } = await import("../web/home-infra/index.ts");
+    const { sortFleetHosts } = await import("../web/home-infra/fleet-monitor.ts");
+    const { collectPrivateSpaceMenuItems } = await import("../web/shared/topbar-nav.ts");
+    const { buildDateSeries } = await import("../web/shared/format.ts");
+
+    const nowMs = Date.parse("2026-12-22T07:10:00Z");
+    const netCollector: HomeInfraPayload = {
+      collectorHost: "hv-collector-01",
+      collectedAt: "2026-12-22T07:08:00Z",
+      wan: {
+        status: "online",
+        downloadMbps: 860,
+        uploadMbps: 95,
+        latencyMs: 3.4,
+        clients: 78,
+        source: "UniFi",
+      },
+      localNodes: [
+        {
+          id: "home-gateway",
+          name: "Core Gateway",
+          category: "gateway",
+          ip: "192.0.2.1",
+          ok: true,
+          state: "operational",
+          summary: "UDM SE Online",
+        },
+        {
+          id: "r76s-2",
+          name: "PVE Host #2",
+          category: "pve",
+          ip: "192.0.2.201",
+          ok: true,
+          state: "operational",
+          summary: "PVE Online",
+        },
+      ],
+      sites: [
+        {
+          id: "site-home",
+          name: "home",
+          model: "UDM SE",
+          connected: true,
+          state: "operational",
+          deviceTotal: 12,
+          deviceOnline: 12,
+          coreDevices: [],
+          devices: [
+            { name: "Core-GW", model: "UDM-SE", shortname: "UDMSE", ip: "192.0.2.1", status: "online" },
+          ],
+        },
+        {
+          id: "site-lab",
+          name: "lab",
+          model: "UCG Ultra",
+          connected: true,
+          state: "operational",
+          deviceTotal: 4,
+          deviceOnline: 4,
+          coreDevices: [],
+          devices: [
+            { name: "Lab-GW", model: "UCG-Ultra", shortname: "UCGU", ip: "198.51.100.1", status: "online" },
+          ],
+        },
+      ],
+      backups: [
+        { name: "Daily Snapshot", ok: true, ageHours: 2.0, detail: "Verified" },
+      ],
+      pveHosts: [
+        {
+          id: "home-hv-02",
+          nodeId: "r76s-2",
+          hostName: "pve-02",
+          displayName: "PVE Host #2",
+          displayNameEn: "PVE Host #2",
+          roleLabel: "虚拟化宿主机",
+          roleLabelEn: "Hypervisor Host",
+          ip: "192.0.2.201",
+          ok: true,
+          state: "operational",
+          cpuCoresTotal: 8,
+          cpuUtilPct1m: 14,
+          load1: 0.9,
+          load5: 0.8,
+          load15: 0.7,
+          memAvailMib: 18432,
+          memTotalMib: 32768,
+          diskUsedPct: 38,
+          guests: [{ vmid: "101", name: "haos", status: "running" }],
+        },
+      ],
+    };
+
+    const fleetCollector: HomeInfraPayload = {
+      schemaVersion: 2,
+      collectorHost: "fleet-hub-01",
+      collectedAt: "2026-12-22T07:09:45Z",
+      criticalNodeIds: ["ws-4090", "mini-m5"],
+      localNodes: [],
+      sites: [],
+      backups: [],
+      nodes: [
+        {
+          id: "mini-m5",
+          nodeId: "mini-m5",
+          sortOrder: 10,
+          hostName: "mini-m5",
+          displayName: "M5 Pro Workstation",
+          displayNameEn: "M5 Pro Workstation",
+          roleLabel: "主力开发与聚合中枢",
+          roleLabelEn: "Flagship Dev & Telemetry Hub",
+          chipModel: "Apple M5 Pro",
+          osLabel: "macOS 26",
+          ip: "192.0.2.10",
+          ok: true,
+          state: "operational",
+          powerState: "online",
+          remoteUrl: "https://desk.example.test/",
+          remoteLabel: "远控桌面",
+          remoteLabelEn: "Remote Desk",
+          memoryPressure: "normal",
+          cpuCoresTotal: 14,
+          cpuUtilPct1m: 18.5,
+          load1: 2.4,
+          load5: 2.1,
+          load15: 1.9,
+          memAvailMib: 28672,
+          memTotalMib: 65536,
+          diskUsedPct: 54,
+          diskFreeGib: 880,
+          diskTotalGib: 1907,
+          netRxMbps: 42.6,
+          netTxMbps: 11.8,
+          netIface: "en0",
+          activeSessions: 2,
+          agentTps: 68.4,
+          uptimeSec: 432000,
+          gpus: [
+            {
+              index: 0,
+              name: "Apple M5 Pro (20-Core GPU)",
+              vendor: "apple",
+              utilPct: 22,
+              vramUsedMib: 12288,
+              vramTotalMib: 65536,
+              memoryPressure: "normal",
+            },
+          ],
+        },
+        {
+          id: "ws-3090",
+          nodeId: "ws-3090",
+          sortOrder: 30,
+          hostName: "ws-3090",
+          displayName: "RTX 3090 Node",
+          displayNameEn: "RTX 3090 Node",
+          roleLabel: "按需 GPU 渲染与游戏主机",
+          roleLabelEn: "On-Demand GPU & Gaming Node",
+          chipModel: "Intel Core i9-12900",
+          osLabel: "Win11 + WSL2",
+          ip: "192.0.2.65",
+          sshCommand: "ssh ws-3090",
+          ok: true,
+          state: "operational",
+          powerState: "online",
+          remoteUrl: "https://desk.example.test/",
+          cpuCoresTotal: 24,
+          cpuUtilPct1m: 15,
+          load1: 1.8,
+          load5: 1.4,
+          load15: 1.1,
+          memAvailMib: 45056,
+          memTotalMib: 65536,
+          diskUsedPct: 71,
+          diskFreeGib: 1068,
+          diskTotalGib: 3725,
+          netRxMbps: 18.2,
+          netTxMbps: 6.4,
+          netIface: "eth0",
+          uptimeSec: 86400,
+          gpus: [
+            {
+              index: 0,
+              name: "NVIDIA GeForce RTX 3090",
+              vendor: "nvidia",
+              utilPct: 34,
+              vramUsedMib: 6144,
+              vramTotalMib: 24576,
+              tempC: 48,
+              powerW: 118,
+              powerLimitW: 275,
+              fanPct: 46,
+            },
+          ],
+        },
+        {
+          id: "ws-4090",
+          nodeId: "ws-4090",
+          sortOrder: 20,
+          hostName: "ws-4090",
+          displayName: "RTX 4090 Workstation",
+          displayNameEn: "RTX 4090 Workstation",
+          roleLabel: "主力 GPU 算力工作站",
+          roleLabelEn: "Primary GPU Workstation",
+          chipModel: "Intel Core i9-13900K",
+          osLabel: "Win11 + WSL2",
+          ip: "192.0.2.191",
+          ok: false,
+          state: "outage",
+          powerState: "sleeping",
+          sleepingSince: "2026-12-22T05:10:00Z",
+          wakeCapable: true,
+          wakeHint: "空闲 45 分钟自动 S4 休眠；发送 WOL 魔术包约 35–45 秒恢复在线。",
+          wakeHintEn: "Auto S4 hibernation after 45m idle; send WOL magic packet (~35-45s recovery).",
+          remoteUrl: "javascript:alert(1)",
+          cpuCoresTotal: 24,
+          load1: 0,
+          load5: 0,
+          load15: 0,
+          memAvailMib: 65536,
+          memTotalMib: 65536,
+          diskUsedPct: 42,
+          diskFreeGib: 1311,
+          diskTotalGib: 2260,
+          gpus: [
+            {
+              index: 0,
+              name: "NVIDIA GeForce RTX 4090",
+              vendor: "nvidia",
+              vramTotalMib: 24576,
+              powerLimitW: 360,
+            },
+          ],
+        },
+      ],
+    };
+
+    const merged = mergeCollectorSnapshots(
+      {
+        "hv-collector-01": {
+          collectorHost: "hv-collector-01",
+          receivedAt: "2026-12-22T07:08:02Z",
+          payload: netCollector,
+        },
+        "fleet-hub-01": {
+          collectorHost: "fleet-hub-01",
+          receivedAt: "2026-12-22T07:09:46Z",
+          payload: fleetCollector,
+        },
+      },
+      15,
+      nowMs,
+    )!;
+
+    // 1. S4 sleeping host does NOT trigger degraded or outage even when listed in criticalNodeIds
+    expect(merged.derivedState).toBe("operational");
+    // 2. WAN uplink metrics & real UniFi client count from hv-collector-01 are preserved across 45s fleet pushes
+    expect(merged.wan?.downloadMbps).toBe(860);
+    expect(merged.wan?.clients).toBe(78);
+    expect(merged.sites.length).toBe(2);
+    // 3. Unsafe javascript: remoteUrl is stripped while valid https:// remoteUrl is preserved
+    const ws4090 = merged.nodes?.find((n) => n.id === "ws-4090");
+    const miniM5 = merged.nodes?.find((n) => n.id === "mini-m5");
+    expect(ws4090?.powerState).toBe("sleeping");
+    expect(ws4090?.remoteUrl).toBeUndefined();
+    expect(miniM5?.remoteUrl).toBe("https://desk.example.test/");
+
+    // 4. Deterministic spatial ordering: sleeping ws-4090 (sortOrder 20) stays BEFORE online ws-3090 (sortOrder 30) and federated PVE (110)
+    const sortedIds = sortFleetHosts(merged.nodes!).map((n) => n.id);
+    expect(sortedIds).toEqual(["mini-m5", "ws-4090", "ws-3090", "home-hv-02"]);
+
+    // 5. Shared space viewer IP redaction also strips remoteUrl
+    const redacted = sanitizeHomeInfraViewForSharedSpace(
+      {
+        ownerEmail: "owner@example.test",
+        overallState: "operational",
+        staleThresholdMinutes: 15,
+        staleMinutes: 0.2,
+        isStale: false,
+        snapshot: merged,
+        history: [],
+        deadman: { status: "ok", staleSince: null, lastAlertAt: null, lastRecoveryAt: null, recentEvents: [] },
+      },
+      {
+        slug: "demo-fleet",
+        name: "Demo Fleet",
+        description: "",
+        visibilityMode: "all_authenticated",
+        viewerDomains: [],
+        hideIpForViewers: true,
+        myRole: "viewer",
+        canManage: false,
+        canDelete: false,
+        createdByEmail: "owner@example.test",
+      },
+    );
+    expect(redacted.snapshot?.nodes?.find((n) => n.id === "mini-m5")?.remoteUrl).toBeUndefined();
+
+    // 6. Verify split Private Space menu items (/fleet + /home-infra) and isolated page renders in zh-CN & en
+    const { vi } = await import("vitest");
+    vi.stubGlobal("document", {
+      title: "",
+      cookie: "",
+      documentElement: { lang: "zh-CN", dataset: {} },
+      getElementById: () => null,
+    });
+    vi.stubGlobal("CSS", { escape: (s: string) => s });
+
+    try {
+      const personalView: HomeInfraView = {
+        ownerEmail: "owner@example.test",
+        overallState: merged.derivedState,
+        staleThresholdMinutes: 15,
+        staleMinutes: 0.2,
+        isStale: false,
+        snapshot: merged,
+        history: [],
+        deadman: { status: "ok", staleSince: null, lastAlertAt: null, lastRecoveryAt: null, recentEvents: [] },
+      };
+
+      setUiLocale("zh-CN");
+      const navItems = collectPrivateSpaceMenuItems(
+        {
+          authenticated: true,
+          overallState: "operational",
+          generatedAt: "2026-12-22T07:10:00Z",
+          windowDays: 30,
+          services: [],
+          regions: [],
+          incidents: [],
+          auth: { loginUrl: "/auth/login", providerName: "OIDC" },
+          homeInfra: personalView,
+        },
+        "fleet",
+      );
+      expect(navItems.map((it) => it.href)).toEqual(["/fleet", "/home-infra"]);
+      expect(navItems[0]?.badge).toBe("4/4");
+      expect(navItems[1]?.badge).toBe("16/16");
+
+      const fleetRoot = {
+        innerHTML: "",
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      } as unknown as HTMLElement;
+      const netRoot = {
+        innerHTML: "",
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      } as unknown as HTMLElement;
+
+      const pageState = {
+        activeTab: "multi-site",
+        tabOrder: [],
+        tabReorderMode: false,
+        selectedNodeId: null,
+        expandedGroups: new Set<string>(),
+        layoutMode: "auto" as const,
+        inspectorOpen: false,
+        fullscreen: false,
+        zoom: "fit" as const,
+        domainFilter: "all" as const,
+        fleetHostFilter: "all" as const,
+        showFriendDevices: false,
+        showTenantAccess: false,
+        newTokenPlaintext: null,
+        notice: "",
+      };
+
+      // /fleet page: dedicated Fleet Host Monitor with 4-slot subgrid structure, zero network topology SVG
+      renderFleetMonitorPage(
+        fleetRoot,
+        { generatedAt: "2026-12-22T07:10:00Z", homeInfra: personalView },
+        pageState,
+        { onStateChange: () => {}, onTestAlert: async () => {}, onNavigatePrivateView: () => {} },
+      );
+      expect(fleetRoot.innerHTML).toContain("全舰队主机实时监控");
+      expect(fleetRoot.innerHTML).toContain("S4 休眠 · 免告警");
+      expect(fleetRoot.innerHTML).toContain("118 / 275W");
+      expect(fleetRoot.innerHTML).toContain("风扇 46%");
+      expect(fleetRoot.innerHTML).toContain("https://desk.example.test/");
+      expect(fleetRoot.innerHTML).toContain("家庭与多站点网络 →");
+      expect(fleetRoot.innerHTML).not.toContain("topo-canvas-scroll");
+      // Every single card has all 4 uniform subgrid slots
+      expect((fleetRoot.innerHTML.match(/class="fleet-slot-head"/g) ?? []).length).toBe(4);
+      expect((fleetRoot.innerHTML.match(/class="fleet-slot-accel"/g) ?? []).length).toBe(4);
+      expect((fleetRoot.innerHTML.match(/class="fleet-slot-vitals"/g) ?? []).length).toBe(4);
+      expect((fleetRoot.innerHTML.match(/class="fleet-slot-foot/g) ?? []).length).toBe(4);
+
+      // /home-infra page: dedicated Home & Multi-Site Network, zero fleet-monitor-section or personal workstation rows
+      renderHomeInfraPage(
+        netRoot,
+        { generatedAt: "2026-12-22T07:10:00Z", homeInfra: personalView },
+        pageState,
+        buildDateSeries,
+        { onStateChange: () => {}, onTestAlert: async () => {}, onNavigatePrivateView: () => {} },
+      );
+      expect(netRoot.innerHTML).toContain("家庭与多站点网络");
+      expect(netRoot.innerHTML).toContain("全舰队主机负载 →");
+      expect(netRoot.innerHTML).toContain("topo-canvas-scroll");
+      expect(netRoot.innerHTML).not.toContain("fleet-monitor-section");
+      expect(netRoot.innerHTML).not.toContain("RTX 3090 Node");
+
+      // English mode: 0 CJK leaks across BOTH /fleet and /home-infra
+      vi.stubGlobal("document", {
+        title: "",
+        cookie: "opl_lang=en",
+        documentElement: { lang: "en", dataset: { lang: "en" } },
+        getElementById: () => null,
+      });
+      setUiLocale("en");
+      renderFleetMonitorPage(
+        fleetRoot,
+        { generatedAt: "2026-12-22T07:10:00Z", homeInfra: personalView },
+        pageState,
+        { onStateChange: () => {}, onTestAlert: async () => {}, onNavigatePrivateView: () => {} },
+      );
+      expect(fleetRoot.innerHTML).toContain("Fleet Real-Time Host Monitor");
+      expect(fleetRoot.innerHTML).toContain("S4 Sleeping · No Alert");
+      expect(fleetRoot.innerHTML).toContain("Fan 46%");
+      expect(fleetRoot.innerHTML).toContain("Remote Desk");
+      expect(fleetRoot.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
+
+      renderHomeInfraPage(
+        netRoot,
+        { generatedAt: "2026-12-22T07:10:00Z", homeInfra: personalView },
+        pageState,
+        buildDateSeries,
+        { onStateChange: () => {}, onTestAlert: async () => {}, onNavigatePrivateView: () => {} },
+      );
+      expect(netRoot.innerHTML).toContain("Home &amp; Multi-Site Network");
+      expect(netRoot.innerHTML).toContain("Fleet Host Monitor →");
+      expect(netRoot.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
+    } finally {
+      setUiLocale("zh-CN");
+      vi.unstubAllGlobals();
+    }
+
+    // 7. Verify unexpected always-on offline fault triggers degraded/outage properly
+    const offlinePayload: HomeInfraPayload = {
+      ...fleetCollector,
+      nodes: fleetCollector.nodes!.map((n) =>
+        n.id === "mini-m5" ? { ...n, ok: false, state: "outage", powerState: "offline" } : n,
+      ),
+    };
+    const faultMerged = mergeCollectorSnapshots(
+      {
+        "fleet-hub-01": {
+          collectorHost: "fleet-hub-01",
+          receivedAt: "2026-12-22T07:09:50Z",
+          payload: offlinePayload,
+        },
+      },
+      15,
+      nowMs,
+    )!;
+    expect(faultMerged.derivedState).toBe("outage");
+  });
 });

@@ -59,7 +59,7 @@ import type {
   UserSession,
 } from "../types.ts";
 import { buildAutoCastView, readAutoCastNavSummary } from "./autocast.ts";
-import { buildHomeInfraView, readHomeInfraNavSummary } from "./home-infra.ts";
+import { buildHomeInfraView, readHomeInfraNavSummary, summarizeHomeInfraView } from "./home-infra.ts";
 import {
   buildD1QuotaDegradedInfo,
   computeStableStatusWeakEtag,
@@ -519,7 +519,8 @@ async function resolveSessionPrivateSpaces(
 
   const homeEnabled = INSTANCE_CONFIG.homeInfra.enabled && CAPABILITIES_CONFIG.extensions.homeInfra.enabled;
   const autoCastEnabled = Boolean(INSTANCE_CONFIG.autoCast?.enabled && CAPABILITIES_CONFIG.extensions.autoCast?.enabled);
-  const needFullHomeInfra = !requestedViewParam || requestedViewParam === "home-infra";
+  const needFullHomeInfra =
+    !requestedViewParam || requestedViewParam === "home-infra" || requestedViewParam === "fleet";
   const needFullAutoCast = !requestedViewParam || requestedViewParam === "autocast";
   const includeEmptyAutoCast = requestedViewParam === "autocast";
 
@@ -538,14 +539,7 @@ async function resolveSessionPrivateSpaces(
       sharedSpaces = sharedRes;
       if (needFullHomeInfra) {
         homeInfra = homeRes as HomeInfraView;
-        const nodes = homeInfra.snapshot?.localNodes ?? [];
-        summary.homeInfra = {
-          overallState: homeInfra.overallState,
-          onlineNodes: nodes.filter((n) => n.ok).length,
-          totalNodes: nodes.length,
-          receivedAt: homeInfra.snapshot?.receivedAt ?? null,
-          collectorHost: homeInfra.snapshot?.collectorHost ?? null,
-        };
+        summary.homeInfra = summarizeHomeInfraView(homeInfra);
       } else {
         summary.homeInfra = homeRes as PrivateSpacesNavSummary["homeInfra"];
       }

@@ -16,7 +16,7 @@ import {
   guestStatusLabel,
   infraStateLabel,
 } from "../shared/format.ts";
-import { localizeDynamicText, tr } from "../shared/i18n.ts";
+import { localizeDynamicText, pickLocale, tr } from "../shared/i18n.ts";
 import {
   GENERIC_SVC_OWNERS,
   MASKED_IP_CN,
@@ -26,6 +26,13 @@ import {
   renderClusterServicesStrip,
   resolveSnapshotHosts,
 } from "./compute-coordination.ts";
+import {
+  computeFleetAggregatedStats,
+  fmtNetThroughput,
+  renderFleetHostMonitorSection,
+  resolveHostEffectivePowerState,
+  shouldRenderFleetHostMonitor,
+} from "./fleet-monitor.ts";
 import { deviceStatusToHealth, isGatewayDevice, nodeMetricsFromRecord, unifiStatusZh } from "./layout.ts";
 import {
   ROOT_VOLUME_CN,
@@ -50,11 +57,16 @@ import type {
 import { renderUserResourcesSection } from "./user-resources.ts";
 
 export {
+  computeFleetAggregatedStats,
+  fmtNetThroughput,
   fmtStorageGib,
   renderClusterCoordinationSection,
   renderClusterServicesStrip,
+  renderFleetHostMonitorSection,
+  resolveHostEffectivePowerState,
   renderStoragePoolsSection,
   renderUserResourcesSection,
+  shouldRenderFleetHostMonitor,
 };
 
 const DEMO_PREVIEW_MARKER = "\u793a\u4f8b\u9884\u89c8";
@@ -541,11 +553,13 @@ export function buildInventoryRows(
 
   const localRows: InventoryRow[] = [];
   for (const n of localNodes) {
-    const canon = resolveLocalNodeCanonical(n.id, n.name, n.category, resolved);
+    const fallbackName = pickLocale(n.name, n.nameEn);
+    const canon = resolveLocalNodeCanonical(n.id, fallbackName, n.category, resolved);
     const metricText = nodeMetricsFromRecord(n.metrics)
       .slice(0, 3)
       .map((m) => `${m.label}: ${m.value}`)
       .join(" · ");
+    const isSleeping = n.powerState === "sleeping";
 
     localRows.push({
       assetId: canon.assetId,
@@ -561,12 +575,15 @@ export function buildInventoryRows(
       siteLabel: primaryHomeLabel,
       ip: n.ip,
       state: n.state,
-      statusText: n.ok
-        ? typeof n.latencyMs === "number"
-          ? tr(`在线 · ${n.latencyMs}ms`, `Online · ${n.latencyMs}ms`)
-          : tr("在线", "Online")
-        : tr("异常", "Fault"),
-      summary: metricText || n.summary,
+      powerState: n.powerState,
+      statusText: isSleeping
+        ? tr("休眠待机", "Sleeping")
+        : n.ok
+          ? typeof n.latencyMs === "number"
+            ? tr(`在线 · ${n.latencyMs}ms`, `Online · ${n.latencyMs}ms`)
+            : tr("在线", "Online")
+          : tr("异常", "Fault"),
+      summary: metricText || pickLocale(n.summary, n.summaryEn),
       targetTab: "home",
       targetNodeId: n.id,
       managedFriend: false,
@@ -724,7 +741,7 @@ export function renderInventorySection(snap: HomeInfraStoredSnapshot, state: Hom
             <th scope="row">
               <div class="inv-name-cell">
                 ${isNestedGuest ? `<span class="inv-tree-branch" aria-hidden="true">└</span>` : ""}
-                <span class="status-dot status-${esc(r.state)}"></span>
+                <span class="status-dot ${r.powerState === "sleeping" ? "status-sleeping" : `status-${esc(r.state)}`}"></span>
                 <div style="min-width:0">
                   <div class="inv-name-line">
                     <span>${esc(localizeDynamicText(r.name))}</span>
@@ -736,7 +753,7 @@ export function renderInventorySection(snap: HomeInfraStoredSnapshot, state: Hom
             </th>
             <td data-label="${esc(tr("站点 / 分域", "Site / Domain"))}">${esc(localizeDynamicText(r.siteLabel))} · ${esc(r.domainLabel)}</td>
             <td data-label="${esc(tr("内网 IP", "LAN IP"))}" class="mono">${esc(localizeDynamicText(r.ip))}</td>
-            <td data-label="${esc(tr("状态", "Status"))}"><span class="badge ${r.managedFriend ? "badge-neutral" : badgeClassForState(r.state)}">${esc(r.statusText)}</span></td>
+            <td data-label="${esc(tr("状态", "Status"))}"><span class="badge ${r.managedFriend ? "badge-neutral" : r.powerState === "sleeping" ? "badge-sleeping" : badgeClassForState(r.state)}">${esc(r.statusText)}</span></td>
             <td data-label="${esc(tr("摘要", "Summary"))}">${esc(localizeDynamicText(r.summary))}</td>
           </tr>`;
           })
@@ -926,6 +943,8 @@ function renderPveHostCard(
             ? `${(g.vramUsedMib! / 1024).toFixed(1)}/${(g.vramTotalMib! / 1024).toFixed(0)}G`
             : null,
           typeof g.tempC === "number" ? `${g.tempC.toFixed(0)}°C` : null,
+          typeof g.powerW === "number" ? `${g.powerW.toFixed(0)}W` : null,
+          typeof g.fanPct === "number" ? tr(`扇${g.fanPct.toFixed(0)}%`, `Fan ${g.fanPct.toFixed(0)}%`) : null,
         ].filter(Boolean);
 
         const ownerTooltipList =
@@ -1077,21 +1096,29 @@ function renderPveHostCard(
     localizeDynamicText(host.ip),
   ].filter(Boolean);
 
+  const isSleeping = host.powerState === "sleeping";
   const showCardSsh = Boolean(
-    opts.computeClusterLayout && host.sshCommand && host.ip !== MASKED_IP_CN && host.ok,
+    opts.computeClusterLayout && host.sshCommand && host.ip !== MASKED_IP_CN && host.ok && !isSleeping,
   );
   const cardSshBtn = showCardSsh
     ? `<button type="button" class="btn-copy-ssh mono" data-copy-text="${esc(host.sshCommand!)}" title="${esc(tr("一键复制 SSH 登录命令", "Copy SSH login command"))}">${esc(host.sshCommand!)}</button>`
     : "";
+  const remoteBtn =
+    host.remoteUrl && host.ip !== MASKED_IP_CN
+      ? `<a class="btn-remote-desk" href="${esc(host.remoteUrl)}" target="_blank" rel="noopener noreferrer"><span>${esc(pickLocale(host.remoteLabel, host.remoteLabelEn) || tr("远控桌面", "Remote Desk"))}</span><span aria-hidden="true">↗</span></a>`
+      : "";
+  const stateBadge = isSleeping
+    ? `<span class="badge badge-sleeping">${esc(tr("休眠待机", "Sleeping"))}</span>`
+    : `<span class="badge ${badgeClassForState(host.state)}">${esc(infraStateLabel(host.state))}</span>`;
 
   return `
     <div class="pve-host-card" data-jump-tab="home" data-jump-node="${esc(host.nodeId)}" tabindex="0" role="button">
       <div class="pve-host-card-head">
         <div>
           <div class="pve-host-title-row">
-            <span class="status-dot status-${esc(host.state)}"></span>
-            <strong>${esc(localizeDynamicText(canonHost.name))}</strong>
-            ${host.roleLabel ? `<span class="badge ${isInferenceService ? "inv-kind-service" : "badge-neutral"}">${esc(localizeDynamicText(host.roleLabel))}</span>` : host.isCollector ? `<span class="badge badge-neutral">${esc(tr("主采集节点", "Primary Collector"))}</span>` : ""}
+            <span class="status-dot ${isSleeping ? "status-sleeping" : `status-${esc(host.state)}`}"></span>
+            <strong>${esc(localizeDynamicText(pickLocale(canonHost.name, host.displayNameEn)))}</strong>
+            ${host.roleLabel ? `<span class="badge ${isInferenceService ? "inv-kind-service" : "badge-neutral"}">${esc(localizeDynamicText(pickLocale(host.roleLabel, host.roleLabelEn)))}</span>` : host.isCollector ? `<span class="badge badge-neutral">${esc(tr("主采集节点", "Primary Collector"))}</span>` : ""}
           </div>
           <div class="pve-host-sub-row">
             <span class="resource-id-sub mono">${esc(idSegments.join(" · "))}</span>
@@ -1099,8 +1126,9 @@ function renderPveHostCard(
           </div>
         </div>
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;flex-shrink:0">
+          ${remoteBtn}
           ${removeCollectorBtn}
-          <span class="badge ${badgeClassForState(host.state)}">${esc(infraStateLabel(host.state))}</span>
+          ${stateBadge}
         </div>
       </div>
       ${statBits.length > 0 ? `<div class="pve-host-stats mono">${statBits.map((b) => `<span>${esc(b!)}</span>`).join("")}</div>` : ""}
@@ -1164,10 +1192,19 @@ export function renderOpsSplitSection(
   const resolved = resolveEffectiveTopology(snap.topologyConfig);
   const canManageHosts = hi.sharedSpace ? hi.sharedSpace.canManage : true;
   const hosts = resolveSnapshotHosts(snap);
+  const hasMultiSiteTopology =
+    snap.sites.length > 1 || snap.sites.some((s) => (s.devices?.length ?? 0) > 0);
   const isComputeCluster =
     Boolean(hi.sharedSpace) ||
-    hosts.some((h) => (h.gpus?.length ?? 0) > 0) ||
-    hosts.length > 3;
+    Boolean(snap.scheduler) ||
+    (snap.userResources?.length ?? 0) > 0 ||
+    (!hasMultiSiteTopology && (hosts.some((h) => (h.gpus?.length ?? 0) > 0) || hosts.length > 3));
+  const fleetMonitorActive = shouldRenderFleetHostMonitor(snap, { isComputeClusterMode: isComputeCluster });
+  const hypervisorOnlyHosts = hosts.filter((h) => (h.guests?.length ?? 0) > 0);
+  const displayHosts =
+    !isComputeCluster && fleetMonitorActive && hypervisorOnlyHosts.length > 0
+      ? hypervisorOnlyHosts
+      : hosts;
 
   const dates30 = buildDateSeriesFn(30, generatedAt || snap.receivedAt);
   const histMap = new Map(hi.history.map((h) => [h.dayUtc, h]));
@@ -1204,10 +1241,11 @@ export function renderOpsSplitSection(
     )
     .join("");
 
-  const healthyHosts = hosts.filter((h) => h.ok).length;
+  const badgeTargetHosts = isComputeCluster ? hosts : displayHosts;
+  const healthyHosts = badgeTargetHosts.filter((h) => h.ok || h.powerState === "sleeping").length;
   const hostBadge =
-    hosts.length > 0
-      ? `<span class="badge ${healthyHosts === hosts.length ? "badge-ok" : "badge-warn"}">${healthyHosts}/${hosts.length} ${esc(tr("正常", "Healthy"))}</span>`
+    badgeTargetHosts.length > 0
+      ? `<span class="badge ${healthyHosts === badgeTargetHosts.length ? "badge-ok" : "badge-warn"}">${healthyHosts}/${badgeTargetHosts.length} ${esc(tr("正常", "Healthy"))}</span>`
       : "";
 
   if (isComputeCluster && hosts.length > 0) {
@@ -1287,11 +1325,11 @@ export function renderOpsSplitSection(
   }
 
   let pveHostsHtml = "";
-  if (hosts.length > 0) {
+  if (displayHosts.length > 0) {
     pveHostsHtml = `
       <div class="collector-vitals" style="margin-top:0;padding-top:0;border-top:0">
         <div class="pve-hosts-grid">
-          ${hosts.map((h) => renderPveHostCard(h, resolved, { canManage: canManageHosts })).join("")}
+          ${displayHosts.map((h) => renderPveHostCard(h, resolved, { canManage: canManageHosts })).join("")}
         </div>
       </div>`;
   } else if (snap.collector) {

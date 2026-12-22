@@ -170,6 +170,7 @@ function parseViewFromLocation(): ActiveView {
   if (path === "/spaces/new" || hash === "#new-space") return "new-space";
   const spaceMatch = /^\/spaces\/([a-zA-Z0-9_-]+)$/.exec(path);
   if (spaceMatch) return `space:${spaceMatch[1]!.toLowerCase()}`;
+  if (path === "/fleet" || hash === "#fleet") return "fleet";
   if (path === "/home-infra" || hash === "#home-infra") return "home-infra";
   if (path === "/autocast" || hash === "#autocast") return "autocast";
   if (path === "/alerts" || hash === "#alerts") return "alerts";
@@ -179,6 +180,7 @@ function parseViewFromLocation(): ActiveView {
 function pathForView(view: ActiveView): string {
   if (view === "new-space") return "/spaces/new";
   if (view.startsWith("space:")) return `/spaces/${view.slice(6)}`;
+  if (view === "fleet") return "/fleet";
   if (view === "home-infra") return "/home-infra";
   if (view === "autocast") return "/autocast";
   if (view === "alerts") return "/alerts";
@@ -410,6 +412,7 @@ function isSharedSpaceView(view: ActiveView): view is `space:${string}` {
 function syncChromeForView(): void {
   const isWide =
     currentView === "status" ||
+    currentView === "fleet" ||
     currentView === "home-infra" ||
     currentView === "autocast" ||
     isSharedSpaceView(currentView);
@@ -485,8 +488,13 @@ function navigateToView(view: ActiveView, opts: { replace?: boolean; skipDirtyCh
       return;
     }
   }
-  if (view === "home-infra" && currentData?.authenticated && !currentData.homeInfra) {
-    renderChunkLoadingPlaceholder(tr("正在加载私人监控空间…", "Loading private space…"), 4);
+  if ((view === "home-infra" || view === "fleet") && currentData?.authenticated && !currentData.homeInfra) {
+    renderChunkLoadingPlaceholder(
+      view === "fleet"
+        ? tr("正在加载全舰队主机负载…", "Loading fleet host monitor…")
+        : tr("正在加载私人监控空间…", "Loading private space…"),
+      4,
+    );
     void loadStatus();
     return;
   }
@@ -1161,13 +1169,14 @@ function renderSharedSpaceDedicatedView(data: StatusResponse, slug: string): voi
     });
 }
 
-function renderHomeInfraDedicatedView(data: StatusResponse): void {
+function renderPersonalPrivateView(data: StatusResponse, mode: "home-infra" | "fleet"): void {
   const baseTitle = pickLocale(INSTANCE_CONFIG.brand.siteTitle, INSTANCE_CONFIG.brand.siteTitleEn);
+  const isFleetMode = mode === "fleet";
   if (!data.authenticated) {
-    document.title = `${tr("我的私人监控空间 · 登录验证", "Private Space · Sign In")} · ${baseTitle}`;
+    document.title = `${isFleetMode ? tr("全舰队主机实时监控 · 登录验证", "Fleet Monitor · Sign In") : tr("我的私人监控空间 · 登录验证", "Private Space · Sign In")} · ${baseTitle}`;
     appRoot.innerHTML = `
       <section class="section-card">
-        <h2>${esc(tr("我的私人监控空间（多租户加密隔离）", "My Private Space (Encrypted Multi-Tenant Isolation)"))}</h2>
+        <h2>${esc(isFleetMode ? tr("全舰队主机实时监控（多租户加密隔离）", "Fleet Real-Time Host Monitor (Encrypted Multi-Tenant Isolation)") : tr("我的私人监控空间（多租户加密隔离）", "My Private Space (Encrypted Multi-Tenant Isolation)"))}</h2>
         <p class="banner-sub" style="margin:0 0 14px">${esc(tr("该视图按 OIDC 身份 sub 严格加密隔离，每位登录用户拥有自己独立的 AES-256-GCM 私人空间与自助上报令牌（查看与管理合一）。", "Isolated per OIDC subject with independent HKDF + AES-256-GCM encryption and self-service probe tokens."))}</p>
         <div style="display:flex;gap:10px;flex-wrap:wrap">
           <a class="btn btn-primary" href="${esc(loginHrefForCurrentView(data.auth.loginUrl))}">${esc(tr(`使用 ${data.auth.providerName} 登录`, `Sign in with ${data.auth.providerName}`))}</a>
@@ -1192,147 +1201,155 @@ function renderHomeInfraDedicatedView(data: StatusResponse): void {
     return;
   }
 
-  document.title = pickLocale(INSTANCE_CONFIG.brand.homeInfraTitle, INSTANCE_CONFIG.brand.homeInfraTitleEn);
+  document.title = isFleetMode
+    ? `${tr("全舰队主机实时监控", "Fleet Real-Time Host Monitor")} · ${baseTitle}`
+    : pickLocale(INSTANCE_CONFIG.brand.homeInfraTitle, INSTANCE_CONFIG.brand.homeInfraTitleEn);
   const homeInfraData = data.homeInfra;
+  const rerenderActivePrivate = () => {
+    if (currentData && (currentView === "home-infra" || currentView === "fleet")) {
+      renderPersonalPrivateView(currentData, currentView);
+    }
+  };
   const renderWithModule = (mod: HomeInfraModule): void => {
-    mod.renderHomeInfraPage(
-      appRoot,
-      { generatedAt: data.generatedAt, homeInfra: homeInfraData },
-      homeInfraState,
-      buildDateSeries,
-      {
-        onStateChange: () => {
-          if (currentData && currentView === "home-infra") {
-            const prevY = window.scrollY;
-            renderHomeInfraDedicatedView(currentData);
-            window.scrollTo({ top: prevY });
+    const callbacks = {
+      onStateChange: () => {
+        if (currentData && currentView === mode) {
+          const prevY = window.scrollY;
+          renderPersonalPrivateView(currentData, mode);
+          window.scrollTo({ top: prevY });
+        }
+      },
+      onNavigatePrivateView: (target: "fleet" | "home-infra") => navigateToView(target),
+      onOpenCreateSharedSpace: data.canCreateSharedSpace ? () => navigateToView("new-space") : undefined,
+      onCreateToken: async (label: string, scopes: string[]) => {
+        const resp = await fetch("/api/tenant/tokens", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ label, scopes }),
+        });
+        if (resp.ok) {
+          statusLoader.invalidateEtags();
+          const res = (await resp.json()) as {
+            ok: boolean;
+            token?: string;
+            space?: TenantSpaceView;
+          };
+          if (currentData?.homeInfra && res.space) {
+            currentData.homeInfra.tenantSpace = res.space;
           }
-        },
-        onOpenCreateSharedSpace: data.canCreateSharedSpace ? () => navigateToView("new-space") : undefined,
-        onCreateToken: async (label, scopes) => {
-          const resp = await fetch("/api/tenant/tokens", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ label, scopes }),
-          });
+          homeInfraState.newTokenPlaintext = res.token ?? null;
+          homeInfraState.showTenantAccess = true;
+          homeInfraState.notice = tr(
+            "已成功签发私人空间上报令牌，请妥善复制保存。",
+            "Issued private space probe token. Copy and store it securely.",
+          );
+        } else {
+          homeInfraState.notice = `${tr("签发令牌失败", "Failed to issue token")} (HTTP ${resp.status})`;
+        }
+        rerenderActivePrivate();
+      },
+      onRevokeToken: async (tokenId: string) => {
+        const resp = await fetch(`/api/tenant/tokens?id=${encodeURIComponent(tokenId)}`, {
+          method: "DELETE",
+        });
+        if (resp.ok) {
+          statusLoader.invalidateEtags();
+          const res = (await resp.json()) as { space?: TenantSpaceView };
+          if (currentData?.homeInfra && res.space) {
+            currentData.homeInfra.tenantSpace = res.space;
+          }
+          homeInfraState.newTokenPlaintext = null;
+          homeInfraState.notice = tr("已吊销该上报令牌。", "Revoked probe token.");
+        } else {
+          homeInfraState.notice = `${tr("吊销令牌失败", "Failed to revoke token")} (HTTP ${resp.status})`;
+        }
+        rerenderActivePrivate();
+      },
+      onLoadDemoSnapshot: async () => {
+        const resp = await fetch("/api/tenant/demo-snapshot", { method: "POST" });
+        if (resp.ok) {
+          statusLoader.invalidateEtags();
+          const res = (await resp.json()) as { homeInfra?: HomeInfraView };
+          if (currentData && res.homeInfra) {
+            currentData.homeInfra = res.homeInfra;
+          }
+          homeInfraState.showTenantAccess = true;
+          homeInfraState.notice = tr(
+            "已生成加密示例拓扑预览（仅你本人可见）；保存云端监控地址或接入内网探针后会自动覆盖。",
+            "Generated encrypted sample topology preview (visible only to you); automatically overwritten once endpoints or probes report.",
+          );
+        } else {
+          homeInfraState.notice = `${tr("生成示例拓扑失败", "Failed to load sample topology")} (HTTP ${resp.status})`;
+        }
+        rerenderActivePrivate();
+      },
+      onSaveCloudTargets: async (siteName: string, targetsText: string) => {
+        const targets = parseCloudTargetsText(targetsText);
+        const resp = await fetch("/api/tenant/cloud-targets", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ siteName, targets }),
+        });
+        if (resp.ok) {
+          statusLoader.invalidateEtags();
+          const res = (await resp.json()) as { homeInfra?: HomeInfraView };
+          if (currentData && res.homeInfra) {
+            currentData.homeInfra = res.homeInfra;
+          }
+          homeInfraState.notice =
+            targets.length > 0
+              ? tr(
+                  `已保存 ${targets.length} 项私有监控地址并完成首轮探活，云端将每 5 分钟自动加密巡检。`,
+                  `Saved ${targets.length} private endpoints and completed initial check (encrypted cloud probe every 5 minutes).`,
+                )
+              : tr("已清空云端零探针监控列表。", "Cleared agentless cloud probe list.");
+        } else {
+          const err = (await resp.json().catch(() => null)) as { message?: string } | null;
+          homeInfraState.notice = err?.message || `${tr("保存失败", "Save failed")} (HTTP ${resp.status})`;
+        }
+        rerenderActivePrivate();
+      },
+      onTestAlert: async (btn: HTMLButtonElement) => {
+        btn.disabled = true;
+        btn.textContent = tr("发送中…", "Sending…");
+        try {
+          const resp = await fetch("/api/tenant/home-infra/test-alert", { method: "POST" });
           if (resp.ok) {
             statusLoader.invalidateEtags();
             const res = (await resp.json()) as {
-              ok: boolean;
-              token?: string;
-              space?: TenantSpaceView;
+              result?: { status?: string; detail?: string };
+              deadman?: HomeInfraView["deadman"];
             };
-            if (currentData?.homeInfra && res.space) {
-              currentData.homeInfra.tenantSpace = res.space;
+            if (currentData?.homeInfra && res.deadman) {
+              currentData.homeInfra.deadman = res.deadman;
             }
-            homeInfraState.newTokenPlaintext = res.token ?? null;
-            homeInfraState.showTenantAccess = true;
-            homeInfraState.notice = tr(
-              "已成功签发私人空间上报令牌，请妥善复制保存。",
-              "Issued private space probe token. Copy and store it securely.",
-            );
+            const meta = deliveryStatusMeta(res.result?.status ?? "sent");
+            const owner = currentData?.homeInfra?.ownerEmail ?? tr("所有者", "Owner");
+            homeInfraState.notice = `${tr(`私人测试告警（收件人 ${owner}）`, `Private test alert (to ${owner})`)} · ${meta.label}${res.result?.detail ? `: ${res.result.detail}` : ""}`;
           } else {
-            homeInfraState.notice = `${tr("签发令牌失败", "Failed to issue token")} (HTTP ${resp.status})`;
+            homeInfraState.notice = `${tr("私人测试告警请求失败", "Private test alert failed")} (HTTP ${resp.status})`;
           }
-          if (currentData && currentView === "home-infra") {
-            renderHomeInfraDedicatedView(currentData);
-          }
-        },
-        onRevokeToken: async (tokenId) => {
-          const resp = await fetch(`/api/tenant/tokens?id=${encodeURIComponent(tokenId)}`, {
-            method: "DELETE",
-          });
-          if (resp.ok) {
-            statusLoader.invalidateEtags();
-            const res = (await resp.json()) as { space?: TenantSpaceView };
-            if (currentData?.homeInfra && res.space) {
-              currentData.homeInfra.tenantSpace = res.space;
-            }
-            homeInfraState.newTokenPlaintext = null;
-            homeInfraState.notice = tr("已吊销该上报令牌。", "Revoked probe token.");
-          } else {
-            homeInfraState.notice = `${tr("吊销令牌失败", "Failed to revoke token")} (HTTP ${resp.status})`;
-          }
-          if (currentData && currentView === "home-infra") {
-            renderHomeInfraDedicatedView(currentData);
-          }
-        },
-        onLoadDemoSnapshot: async () => {
-          const resp = await fetch("/api/tenant/demo-snapshot", { method: "POST" });
-          if (resp.ok) {
-            statusLoader.invalidateEtags();
-            const res = (await resp.json()) as { homeInfra?: HomeInfraView };
-            if (currentData && res.homeInfra) {
-              currentData.homeInfra = res.homeInfra;
-            }
-            homeInfraState.showTenantAccess = true;
-            homeInfraState.notice = tr(
-              "已生成加密示例拓扑预览（仅你本人可见）；保存云端监控地址或接入内网探针后会自动覆盖。",
-              "Generated encrypted sample topology preview (visible only to you); automatically overwritten once endpoints or probes report.",
-            );
-          } else {
-            homeInfraState.notice = `${tr("生成示例拓扑失败", "Failed to load sample topology")} (HTTP ${resp.status})`;
-          }
-          if (currentData && currentView === "home-infra") {
-            renderHomeInfraDedicatedView(currentData);
-          }
-        },
-        onSaveCloudTargets: async (siteName, targetsText) => {
-          const targets = parseCloudTargetsText(targetsText);
-          const resp = await fetch("/api/tenant/cloud-targets", {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ siteName, targets }),
-          });
-          if (resp.ok) {
-            statusLoader.invalidateEtags();
-            const res = (await resp.json()) as { homeInfra?: HomeInfraView };
-            if (currentData && res.homeInfra) {
-              currentData.homeInfra = res.homeInfra;
-            }
-            homeInfraState.notice =
-              targets.length > 0
-                ? tr(
-                    `已保存 ${targets.length} 项私有监控地址并完成首轮探活，云端将每 5 分钟自动加密巡检。`,
-                    `Saved ${targets.length} private endpoints and completed initial check (encrypted cloud probe every 5 minutes).`,
-                  )
-                : tr("已清空云端零探针监控列表。", "Cleared agentless cloud probe list.");
-          } else {
-            const err = (await resp.json().catch(() => null)) as { message?: string } | null;
-            homeInfraState.notice = err?.message || `${tr("保存失败", "Save failed")} (HTTP ${resp.status})`;
-          }
-          if (currentData && currentView === "home-infra") {
-            renderHomeInfraDedicatedView(currentData);
-          }
-        },
-        onTestAlert: async (btn) => {
-          btn.disabled = true;
-          btn.textContent = tr("发送中…", "Sending…");
-          try {
-            const resp = await fetch("/api/tenant/home-infra/test-alert", { method: "POST" });
-            if (resp.ok) {
-              statusLoader.invalidateEtags();
-              const res = (await resp.json()) as {
-                result?: { status?: string; detail?: string };
-                deadman?: HomeInfraView["deadman"];
-              };
-              if (currentData?.homeInfra && res.deadman) {
-                currentData.homeInfra.deadman = res.deadman;
-              }
-              const meta = deliveryStatusMeta(res.result?.status ?? "sent");
-              const owner = currentData?.homeInfra?.ownerEmail ?? tr("所有者", "Owner");
-              homeInfraState.notice = `${tr(`私人测试告警（收件人 ${owner}）`, `Private test alert (to ${owner})`)} · ${meta.label}${res.result?.detail ? `: ${res.result.detail}` : ""}`;
-            } else {
-              homeInfraState.notice = `${tr("私人测试告警请求失败", "Private test alert failed")} (HTTP ${resp.status})`;
-            }
-          } finally {
-            if (currentData && currentView === "home-infra") {
-              renderHomeInfraDedicatedView(currentData);
-            }
-          }
-        },
+        } finally {
+          rerenderActivePrivate();
+        }
       },
-    );
+    };
+    if (isFleetMode) {
+      mod.renderFleetMonitorPage(
+        appRoot,
+        { generatedAt: data.generatedAt, homeInfra: homeInfraData },
+        homeInfraState,
+        callbacks,
+      );
+    } else {
+      mod.renderHomeInfraPage(
+        appRoot,
+        { generatedAt: data.generatedAt, homeInfra: homeInfraData },
+        homeInfraState,
+        buildDateSeries,
+        callbacks,
+      );
+    }
   };
 
   if (homeInfraModCached) {
@@ -1340,18 +1357,35 @@ function renderHomeInfraDedicatedView(data: StatusResponse): void {
     return;
   }
   const seq = viewRenderSeq;
-  renderChunkLoadingPlaceholder(tr("正在加载私人监控空间…", "Loading private space…"), 4);
+  renderChunkLoadingPlaceholder(
+    isFleetMode
+      ? tr("正在加载全舰队主机负载…", "Loading fleet host monitor…")
+      : tr("正在加载私人监控空间…", "Loading private space…"),
+    4,
+  );
   void loadHomeInfraMod()
     .then((mod) => {
-      if (seq === viewRenderSeq && currentView === "home-infra" && currentData?.homeInfra) {
+      if (seq === viewRenderSeq && currentView === mode && currentData?.homeInfra) {
         renderWithModule(mod);
       }
     })
     .catch(() => {
-      if (seq === viewRenderSeq && currentView === "home-infra") {
-        renderChunkLoadError(tr("私人监控空间模块加载失败", "Failed to load Private Space module"));
+      if (seq === viewRenderSeq && currentView === mode) {
+        renderChunkLoadError(
+          isFleetMode
+            ? tr("全舰队监控模块加载失败", "Failed to load Fleet Monitor module")
+            : tr("私人监控空间模块加载失败", "Failed to load Private Space module"),
+        );
       }
     });
+}
+
+function renderHomeInfraDedicatedView(data: StatusResponse): void {
+  renderPersonalPrivateView(data, "home-infra");
+}
+
+function renderFleetDedicatedView(data: StatusResponse): void {
+  renderPersonalPrivateView(data, "fleet");
 }
 
 function renderAutoCastDedicatedView(data: StatusResponse): void {
@@ -1481,6 +1515,11 @@ function renderDashboard(data: StatusResponse, opts: { preserveWindowScroll?: bo
   }
   if (isSharedSpaceView(currentView)) {
     renderSharedSpaceDedicatedView(data, currentView.slice(6));
+    if (prevScrollY !== null) window.scrollTo({ top: prevScrollY });
+    return;
+  }
+  if (currentView === "fleet") {
+    renderFleetDedicatedView(data);
     if (prevScrollY !== null) window.scrollTo({ top: prevScrollY });
     return;
   }
@@ -1793,8 +1832,13 @@ window.addEventListener("popstate", () => {
   viewRenderSeq += 1;
   currentView = next;
   syncChromeForView();
-  if (next === "home-infra" && currentData?.authenticated && !currentData.homeInfra) {
-    renderChunkLoadingPlaceholder(tr("正在加载私人监控空间…", "Loading private space…"), 4);
+  if ((next === "home-infra" || next === "fleet") && currentData?.authenticated && !currentData.homeInfra) {
+    renderChunkLoadingPlaceholder(
+      next === "fleet"
+        ? tr("正在加载全舰队主机负载…", "Loading fleet host monitor…")
+        : tr("正在加载私人监控空间…", "Loading private space…"),
+      4,
+    );
     void loadStatus();
     return;
   }
@@ -2113,21 +2157,30 @@ function stopAutoCastLiveStream(): void {
 void loadStatus();
 setInterval(() => {
   updateFooterSyncDisplay();
+  const activeTag = document.activeElement?.tagName ?? "";
+  const isEditingForm = activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT";
   if (
-    currentView === "autocast" &&
     !document.hidden &&
-    currentData?.autoCast?.publish?.runner.state === "running"
+    !isEditingForm &&
+    (currentView === "fleet" ||
+      currentView === "home-infra" ||
+      isSharedSpaceView(currentView) ||
+      (currentView === "autocast" && currentData?.autoCast?.publish?.runner.state === "running"))
   ) {
     void loadStatus({ preserveWindowScroll: true });
   }
 }, 30_000);
 setInterval(() => {
+  const activeTag = document.activeElement?.tagName ?? "";
+  const isEditingForm = activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT";
   if (
     (currentView === "status" ||
+      currentView === "fleet" ||
       currentView === "home-infra" ||
       currentView === "autocast" ||
       isSharedSpaceView(currentView)) &&
-    !document.hidden
+    !document.hidden &&
+    !isEditingForm
   ) {
     void loadStatus({ preserveWindowScroll: true });
   }
@@ -2137,6 +2190,7 @@ document.addEventListener("visibilitychange", () => {
     updateFooterSyncDisplay();
     if (
       (currentView === "status" ||
+        currentView === "fleet" ||
         currentView === "home-infra" ||
         currentView === "autocast" ||
         isSharedSpaceView(currentView)) &&
