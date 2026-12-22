@@ -343,13 +343,13 @@ import importlib.util, json, os
 from pathlib import Path
 os.environ["PROBE_DISABLE_GPU"] = "1"
 os.environ["PROBE_DISABLE_USER_STORAGE"] = "1"
-os.environ["PROBE_CGROUP_STATE_FILE"] = ${JSON.stringify(stateFile)}
 spec = importlib.util.spec_from_file_location("private_probe", ${JSON.stringify(probeScript)})
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 mod.ping_or_tcp_ms = lambda *a, **k: 0.4
 mod.tcp_rtt_ms = lambda *a, **k: 8.5
 payload = mod.build_payload()
+os.environ["PROBE_CGROUP_STATE_FILE"] = ${JSON.stringify(stateFile)}
 mod.ROOT_FS = Path(${JSON.stringify(tmpDir)})
 cg_stats = mod.collect_linux_cgroup_v2_user_stats({"researcher"}, {1001: "researcher"})
 print(json.dumps({"payload": payload, "cg": cg_stats}))
