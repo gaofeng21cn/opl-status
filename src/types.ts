@@ -1670,6 +1670,7 @@ export interface AutoCastLiveFloorWorkloads {
 export interface AutoCastLiveFloorStage {
   id: string;
   index: number;
+  phase?: "preprod" | "production" | (string & {});
   name: string;
   nameEn?: string;
   activeCount: number;
@@ -2109,6 +2110,50 @@ export interface AutoCastV3Lanes {
   };
 }
 
+export interface AutoCastV3PreprodStageMetrics {
+  active_count?: number;
+  queued_count?: number;
+  blocked_count?: number;
+  ready_tasks_count?: number;
+  briefs_count?: number;
+  evidence_count?: number;
+  series_covered?: number;
+  narration_files?: number;
+  storyboard_blueprints?: number;
+  episodes_ready?: number;
+  compliance_blocked?: number;
+  curated_assets_total?: number;
+  paired_reveal_sets?: number;
+  visual_bibles?: number;
+  summary?: string;
+  summary_en?: string;
+}
+
+export interface AutoCastV3PreprodTask {
+  task_key: string;
+  account_id: string;
+  account_display_name?: string;
+  account_display_name_en?: string;
+  series_id: string;
+  series_display_name?: string;
+  stage: "research" | "script" | "assets" | (string & {});
+  state: "planned" | "in_progress" | "ready" | "blocked" | (string & {});
+  completed_units: number;
+  total_units: number;
+  unit_label?: string;
+  artifact_summary?: string;
+  artifact_summary_en?: string;
+  owner_label?: string | null;
+  updated_at?: string;
+}
+
+export interface AutoCastV3PreprodSnapshot {
+  research?: AutoCastV3PreprodStageMetrics;
+  script?: AutoCastV3PreprodStageMetrics;
+  assets?: AutoCastV3PreprodStageMetrics;
+  tasks?: AutoCastV3PreprodTask[];
+}
+
 export interface AutoCastV3DashboardSnapshot {
   schema: "opl.autocast.dashboard_snapshot.v3" | (string & {});
   schema_version: string;
@@ -2122,6 +2167,7 @@ export interface AutoCastV3DashboardSnapshot {
   recent_events?: AutoCastV3RecentEvent[];
   bottlenecks?: AutoCastV3Bottleneck[];
   schedules?: AutoCastV3Schedules;
+  preprod?: AutoCastV3PreprodSnapshot;
   overview?: AutoCastV3Overview;
   conservation_check: AutoCastV3ConservationCheck;
   queue_depth: {
@@ -2184,6 +2230,7 @@ export interface AutoCastLiveFloorPayload {
   premiereSchedule?: AutoCastLiveFloorPremiereDay[];
   inPlaceSchedule?: AutoCastLiveFloorInPlaceWave[];
   alerts?: AutoCastLiveFloorAlert[];
+  preprodTasks?: AutoCastV3PreprodTask[];
   v3Snapshot?: AutoCastV3DashboardSnapshot;
 }
 

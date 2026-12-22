@@ -13,6 +13,7 @@ import type {
   AutoCastReconciledSeries,
   AutoCastStoredLiveFloorSnapshot,
   AutoCastV3DashboardSnapshot,
+  AutoCastV3PreprodTask,
   AutoCastView,
 } from "../../src/types.ts";
 import { esc, fmtLocalTime } from "../shared/format.ts";
@@ -179,11 +180,34 @@ function resolveAccountDisplay(
 function shortStepWord(stepIndex: number, totalSteps = 7, stage?: AutoCastLiveFloorStage): string {
   if (stage) {
     const id = String(stage.id || "").toLowerCase();
+    if (id === "research") return tr("调研", "Brief");
+    if (id === "script" || id === "storyboard") return tr("脚本", "Script");
+    if (id === "assets" || id === "asset") return tr("素材", "Assets");
     if (id === "audio") return tr("配音", "Voice");
     if (id === "srt") return tr("字幕", "Sub");
     if (id === "video") return tr("渲染", "Render");
     if (id === "cover") return tr("封面", "Cover");
     if (id === "publish") return tr("发布", "Live");
+  }
+  if (totalSteps === 8) {
+    switch (stepIndex) {
+      case 1:
+        return tr("调研", "Brief");
+      case 2:
+        return tr("脚本", "Script");
+      case 3:
+        return tr("素材", "Assets");
+      case 4:
+        return tr("配音", "Voice");
+      case 5:
+        return tr("字幕", "Sub");
+      case 6:
+        return tr("渲染", "Render");
+      case 7:
+        return tr("封面", "Cover");
+      default:
+        return tr("发布", "Live");
+    }
   }
   if (totalSteps <= 5) {
     switch (stepIndex) {
@@ -232,6 +256,14 @@ function friendlyStageName(
   }
   if (typeof stageIdOrIdx === "string") {
     switch (stageIdOrIdx.toLowerCase()) {
+      case "research":
+        return tr("选题调研与证据", "Research & Evidence");
+      case "script":
+      case "storyboard":
+        return tr("脚本与分镜编写", "Script & Storyboard");
+      case "assets":
+      case "asset":
+        return tr("视觉与剪纸素材", "Visual & Cutout Assets");
       case "audio":
       case "build_audio":
         return tr("AI 配音合成", "AI Voiceover");
@@ -258,6 +290,28 @@ function friendlyStageName(
     typeof stageIdOrIdx === "number"
       ? stageIdOrIdx
       : Number(String(stageIdOrIdx).replace(/\D+/g, "")) || 4;
+  if (stages && stages.length === 8) {
+    const hit = stages.find((s) => s.index === idx);
+    if (hit) return enSafe(hit.name, hit.nameEn, hit.id);
+    switch (idx) {
+      case 1:
+        return tr("① 选题调研与证据", "1 · Research & Evidence");
+      case 2:
+        return tr("② 脚本与分镜编写", "2 · Script & Storyboard");
+      case 3:
+        return tr("③ 视觉与剪纸素材", "3 · Visual & Cutout Assets");
+      case 4:
+        return tr("④ AI 配音合成", "4 · AI Voiceover");
+      case 5:
+        return tr("⑤ 字幕时间轴对齐", "5 · Subtitle Alignment");
+      case 6:
+        return tr("⑥ 画面渲染封装", "6 · Video Rendering");
+      case 7:
+        return tr("⑦ 封面质检与入库", "7 · Cover, QA & Vault");
+      default:
+        return tr("⑧ 平台发布与同步", "8 · Platform Live Sync");
+    }
+  }
   switch (idx) {
     case 1:
       return tr("① 准备剧本分镜", "1 · Prep Storyboard");
@@ -1228,97 +1282,150 @@ export function buildAutoCastLiveFloorHtml(
   const activePendAct = state.livePendingActionFilter || null;
   const hasFilter = Boolean(activeCat || activeStage || activeNode || activeAcct || activePendAct);
   const stageCount = Math.max(1, lf.stages.length);
+  const preprodStages = lf.stages.filter((s) => s.phase === "preprod");
+  const prodStages = lf.stages.filter((s) => s.phase === "production");
+  const isTwoPhasePipeline = preprodStages.length > 0 && prodStages.length > 0;
 
-  const conveyorNodesHtml = lf.stages
-    .map((st: AutoCastLiveFloorStage) => {
-      const isSel = activeStage === st.id;
-      const isBusy = st.activeCount > 0;
-      const queuedCnt = Math.max(0, Number(st.queuedCount ?? 0));
-      const hasQueue = queuedCnt > 0;
-      const cap = Math.max(st.capacitySlots, st.activeCount, 1);
-      const fillPct = Math.min(100, Math.round((st.activeCount / cap) * 100));
-      const stName = friendlyStageName(st.index, st.name, st.nameEn, lf.stages);
-      const stDetail = humanizeInternalTerms(enSafe(st.detail, st.detailEn, stName));
-      const samples =
-        getUiLocale() === "en"
-          ? (st.sampleEpisodesEn || []).filter((x) => !CJK_RE.test(x))
-          : st.sampleEpisodes || [];
-      const sampleLine = compactDisplayTitle(samples[0] || "");
-      const bdParts = (st.queuedBreakdown || [])
-        .map((it) => `${getUiLocale() === "en" ? (it.labelEn || it.label) : it.label} ${it.count}`)
-        .join(" · ");
-      const bnKind = st.bottleneckKind ?? (st.bottleneck ? "capacity" : null);
-      const bnTagText =
-        bnKind === "slow"
-          ? enSafe(st.bottleneckLabel, st.bottleneckLabelEn, tr("耗时偏高", "SLOW AVG"))
-          : bnKind === "error"
-            ? enSafe(st.bottleneckLabel, st.bottleneckLabelEn, tr("有报错", "ERRORS"))
-            : bnKind === "capacity"
-              ? enSafe(st.bottleneckLabel, st.bottleneckLabelEn, tr("满载", "FULL"))
-              : "";
-      const cardStateCls = [
-        isBusy ? "is-busy" : hasQueue ? "is-queued" : "",
-        bnKind === "error" ? "is-error" : bnKind === "slow" ? "is-slow" : bnKind === "capacity" ? "is-bottleneck" : "",
-        isSel ? "is-selected" : "",
-      ]
-        .filter(Boolean)
-        .join(" ");
-      const topRightHtml = isBusy
+  const renderStageCard = (st: AutoCastLiveFloorStage): string => {
+    const isSel = activeStage === st.id;
+    const isPreprod = st.phase === "preprod";
+    const isBusy = st.activeCount > 0;
+    const queuedCnt = Math.max(0, Number(st.queuedCount ?? 0));
+    const hasQueue = queuedCnt > 0;
+    const bnKind = st.bottleneckKind ?? (st.bottleneck ? "capacity" : null);
+    const isReady = isPreprod && !isBusy && !hasQueue && bnKind !== "error";
+    const cap = Math.max(st.capacitySlots, st.activeCount, 1);
+    const fillPct = isReady
+      ? 100
+      : isPreprod && isBusy
+        ? Math.max(12, Math.min(100, Math.round((st.activeCount / cap) * 100)))
+        : Math.min(100, Math.round((st.activeCount / cap) * 100));
+    const stName = friendlyStageName(st.index, st.name, st.nameEn, lf.stages);
+    const stDetail = humanizeInternalTerms(enSafe(st.detail, st.detailEn, stName));
+    const samples =
+      getUiLocale() === "en"
+        ? (st.sampleEpisodesEn || []).filter((x) => !CJK_RE.test(x))
+        : st.sampleEpisodes || [];
+    const sampleLine = compactDisplayTitle(samples[0] || "");
+    const bdParts = (st.queuedBreakdown || [])
+      .map((it) => `${getUiLocale() === "en" ? (it.labelEn || it.label) : it.label} ${it.count}`)
+      .join(" · ");
+    const bnTagText =
+      bnKind === "slow"
+        ? enSafe(st.bottleneckLabel, st.bottleneckLabelEn, tr("耗时偏高", "SLOW AVG"))
+        : bnKind === "error"
+          ? enSafe(st.bottleneckLabel, st.bottleneckLabelEn, tr("有报错", "ERRORS"))
+          : bnKind === "capacity"
+            ? enSafe(st.bottleneckLabel, st.bottleneckLabelEn, tr("满载", "FULL"))
+            : "";
+    const cardStateCls = [
+      isReady ? "is-ready" : isBusy ? "is-busy" : hasQueue ? "is-queued" : "",
+      bnKind === "error" ? "is-error" : bnKind === "slow" ? "is-slow" : bnKind === "capacity" ? "is-bottleneck" : "",
+      isSel ? "is-selected" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const topRightHtml = isPreprod
+      ? isBusy
+        ? `<i class="ac-lf-pulse-dot"></i>${esc(tr(`${st.activeCount} 项筹备中`, `${st.activeCount} active`))}`
+        : hasQueue
+          ? `<span class="ac-lf-stage-queued-text">${esc(tr(`待筹备 ${queuedCnt} 项`, `${queuedCnt} pending`))}</span>`
+          : isReady
+            ? `<span class="ac-lf-stage-ready-text">${esc(tr("已就绪 ✓", "Ready ✓"))}</span>`
+            : `<small>${esc(tr("待核查", "Check"))}</small>`
+      : isBusy
         ? `<i class="ac-lf-pulse-dot"></i>${esc(tr(`${st.activeCount} 集运行中`, `${st.activeCount} active`))}`
         : hasQueue
           ? `<span class="ac-lf-stage-queued-text">${esc(tr(`待处理 ${queuedCnt} 集`, `${queuedCnt} queued`))}</span>`
           : `<small>${esc(tr("空闲", "Idle"))}</small>`;
-      const midText =
-        sampleLine && hasQueue && isBusy
-          ? `${sampleLine} · ${tr(`待处理 ${queuedCnt} 集`, `${queuedCnt} queued`)}`
-          : sampleLine ||
-            bdParts ||
-            (isBusy
-              ? stDetail
-              : st.avgDurationSec
-                ? tr(`均耗 ${st.avgDurationSec}s/集`, `Avg ${st.avgDurationSec}s/item`)
-                : tr(`容量 ${cap} 工位`, `${cap} slot capacity`));
-      const midIsMuted = !sampleLine && !bdParts && !isBusy;
-      const footLeft = st.completedWindowLabel || st.completedWindowLabelEn
-        ? enSafe(st.completedWindowLabel, st.completedWindowLabelEn, tr(`完成 ${st.completedToday} 集`, `${st.completedToday} done`))
-        : tr(`今日 ${st.completedToday} 集`, `Today ${st.completedToday}`);
-      const tipBody = [
-        stDetail,
-        hasQueue ? tr(`待处理队列：${queuedCnt} 集${bdParts ? `（${bdParts}）` : ""}`, `Queued backlog: ${queuedCnt}${bdParts ? ` (${bdParts})` : ""}`) : "",
-        typeof st.avgDurationSec === "number" ? tr(`近窗口平均耗时：${st.avgDurationSec}s/集`, `Avg duration: ${st.avgDurationSec}s/item`) : "",
-        ...samples,
-      ]
-        .filter(Boolean)
-        .join("\n");
+    const midText = isPreprod
+      ? stDetail
+      : sampleLine && hasQueue && isBusy
+        ? `${sampleLine} · ${tr(`待处理 ${queuedCnt} 集`, `${queuedCnt} queued`)}`
+        : sampleLine ||
+          bdParts ||
+          (isBusy
+            ? stDetail
+            : st.avgDurationSec
+              ? tr(`均耗 ${st.avgDurationSec}s/集`, `Avg ${st.avgDurationSec}s/item`)
+              : tr(`容量 ${cap} 工位`, `${cap} slot capacity`));
+    const midIsMuted = !isPreprod && !sampleLine && !bdParts && !isBusy;
+    const footLeft = st.completedWindowLabel || st.completedWindowLabelEn
+      ? enSafe(st.completedWindowLabel, st.completedWindowLabelEn, tr(`完成 ${st.completedToday} 集`, `${st.completedToday} done`))
+      : tr(`今日 ${st.completedToday} 集`, `Today ${st.completedToday}`);
+    const tipBody = [
+      stDetail,
+      hasQueue
+        ? isPreprod
+          ? tr(`待筹备任务：${queuedCnt} 项`, `Pending tasks: ${queuedCnt}`)
+          : tr(`待处理队列：${queuedCnt} 集${bdParts ? `（${bdParts}）` : ""}`, `Queued backlog: ${queuedCnt}${bdParts ? ` (${bdParts})` : ""}`)
+        : "",
+      typeof st.avgDurationSec === "number" ? tr(`近窗口平均耗时：${st.avgDurationSec}s/集`, `Avg duration: ${st.avgDurationSec}s/item`) : "",
+      ...samples,
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const barTitle = isPreprod
+      ? isReady
+        ? tr("筹备已全部就绪", "All pre-production ready")
+        : tr(`筹备进度 ${st.activeCount}/${cap}`, `Prep ${st.activeCount}/${cap}`)
+      : tr(`工位占用 ${st.activeCount}/${cap}`, `Slots ${st.activeCount}/${cap}`);
 
-      return `
-        <button type="button" class="ac-lf-stage-card ${cardStateCls}" data-lf-stage="${esc(st.id)}" aria-pressed="${isSel ? "true" : "false"}" data-tip-title="${esc(stName)}" data-tip-body="${esc(tipBody)}">
-          <div class="ac-lf-stage-top">
-            <span class="ac-lf-stage-code">${esc(tr(`第 ${st.index} 步`, `Step ${st.index}`))}</span>
-            <span class="ac-lf-stage-wip tabular ${isBusy ? "is-live" : ""}">
-              ${topRightHtml}
-            </span>
-          </div>
-          <div class="ac-lf-stage-name">${esc(stName)}</div>
-          <div class="ac-lf-stage-bar" title="${esc(tr(`工位占用 ${st.activeCount}/${cap}`, `Slots ${st.activeCount}/${cap}`))}">
-            <div class="ac-lf-stage-bar-fill ${bnKind === "slow" && !isBusy ? "is-slow" : ""}" style="width:${fillPct}%"></div>
-          </div>
-          <div class="ac-lf-stage-sample ${midIsMuted ? "is-muted" : ""}">${esc(midText)}</div>
-          <div class="ac-lf-stage-foot">
-            <span class="tabular">${esc(footLeft)}</span>
-            ${bnTagText ? `<span class="ac-lf-bneck-tag is-${esc(bnKind || "capacity")}">${esc(bnTagText)}</span>` : ""}
-          </div>
-        </button>
-      `;
-    })
-    .join("");
+    return `
+      <button type="button" class="ac-lf-stage-card ${cardStateCls}" data-lf-stage="${esc(st.id)}" aria-pressed="${isSel ? "true" : "false"}" data-tip-title="${esc(stName)}" data-tip-body="${esc(tipBody)}">
+        <div class="ac-lf-stage-top">
+          <span class="ac-lf-stage-code">${esc(tr(`第 ${st.index} 步`, `Step ${st.index}`))}</span>
+          <span class="ac-lf-stage-wip tabular ${isBusy ? "is-live" : ""}">
+            ${topRightHtml}
+          </span>
+        </div>
+        <div class="ac-lf-stage-name">${esc(stName)}</div>
+        <div class="ac-lf-stage-bar" title="${esc(barTitle)}">
+          <div class="ac-lf-stage-bar-fill ${isReady ? "is-ready" : bnKind === "slow" && !isBusy ? "is-slow" : ""}" style="width:${fillPct}%"></div>
+        </div>
+        <div class="ac-lf-stage-sample ${midIsMuted ? "is-muted" : ""}">${esc(midText)}</div>
+        <div class="ac-lf-stage-foot">
+          <span class="tabular">${esc(footLeft)}</span>
+          ${bnTagText ? `<span class="ac-lf-bneck-tag is-${esc(bnKind || "capacity")}">${esc(bnTagText)}</span>` : ""}
+        </div>
+      </button>
+    `;
+  };
 
-  const pipelineHeading =
-    stageCount === 7
+  const preprodReadyCount = preprodStages.filter(
+    (s) => s.activeCount <= 0 && (s.queuedCount ?? 0) <= 0 && s.bottleneckKind !== "error",
+  ).length;
+
+  const conveyorNodesHtml = isTwoPhasePipeline
+    ? `
+      <div class="ac-lf-phase-group">
+        <div class="ac-lf-phase-head">
+          <span class="ac-lf-phase-title">${esc(tr(`第一阶段 · 前期内容与素材筹备（第 1–${preprodStages.length} 步）`, `Phase 1 · Pre-Production & Assets (Steps 1–${preprodStages.length})`))}</span>
+          <span class="ac-lf-phase-sub">${esc(tr("选题调研、脚本分镜与剪纸素材入库登记", "Research briefs, scripts, storyboards & asset registry"))}</span>
+        </div>
+        <div class="ac-lf-conveyor-grid" style="--lf-stage-cols:${Math.max(1, Math.min(preprodStages.length, 4))}">${preprodStages.map(renderStageCard).join("")}</div>
+      </div>
+      <div class="ac-lf-phase-group">
+        <div class="ac-lf-phase-head">
+          <span class="ac-lf-phase-title">${esc(tr(`第二阶段 · 动画音画生产与平台交付（第 ${preprodStages.length + 1}–${stageCount} 步）`, `Phase 2 · Animation Production & Delivery (Steps ${preprodStages.length + 1}–${stageCount})`))}</span>
+          <span class="ac-lf-phase-sub">${esc(tr("AI 配音、字幕对齐、画面渲染、封面质检与发布同步", "Voiceover, subtitles, rendering, cover QA & publishing"))}</span>
+        </div>
+        <div class="ac-lf-conveyor-grid" style="--lf-stage-cols:${Math.max(1, Math.min(prodStages.length, 6))}">${prodStages.map(renderStageCard).join("")}</div>
+      </div>
+    `
+    : `<div class="ac-lf-conveyor-grid" style="--lf-stage-cols:${Math.max(1, Math.min(stageCount, 7))}">${lf.stages.map(renderStageCard).join("")}</div>`;
+
+  const pipelineHeading = isTwoPhasePipeline
+    ? tr(`全链路 ${stageCount} 个生产环节实时分布`, `${stageCount}-Stage End-to-End Pipeline Live Status`)
+    : stageCount === 7
       ? tr("7 个制作环节实时分布", "7 Production Steps Live Status")
       : tr(`${stageCount} 个产线环节实时分布`, `${stageCount} Pipeline Stages Live Status`);
-  const pipelineGuideLines =
-    stageCount === 7
+  const pipelineGuideLines = isTwoPhasePipeline
+    ? [
+        tr("完整生产线分为两阶段：第 1–3 步为前期内容与素材筹备（调研建档、脚本分镜与合规审校、视觉与剪纸素材库），第 4–8 步为动画音画生产与平台交付。", "The end-to-end pipeline spans two phases: Steps 1–3 track pre-production & asset readiness, and Steps 4–8 execute voiceover, subtitles, rendering, cover QA, and live sync."),
+        tr("前期环节显示真实语料与素材库基线，「已就绪 ✓」表示无待办阻塞；新系列筹备任务可登记到台账跟踪进度。「耗时偏高」仅表示性能参考（蓝色），「满载」为工位饱和（琥珀），「有报错」才是异常（红色）。", "Pre-production steps surface real corpus and asset baselines; Ready ✓ means zero pending blockers. Slow Avg (blue) is a performance hint, Full (amber) means saturated slots, and Errors (red) indicates failures."),
+      ]
+    : stageCount === 7
       ? [
           tr("一集动画依次经过剧本分镜、AI 配音、配乐字幕、24fps 画面渲染、50 分动作审片、NAS 入库与小红书发布。", "Each episode flows through Storyboard, AI Voiceover, Mix & Subtitles, 24fps Render, 50pt QA, NAS Vault, and RedNote Publish."),
           tr("点击任意环节或工作站卡片，紧邻下方的在制单集列表会即时筛选联动。", "Click any step or workstation card to filter the active episodes immediately below."),
@@ -1328,6 +1435,21 @@ export function buildAutoCastLiveFloorHtml(
           tr("「运行中」代表此刻占用的实时工位；「待处理」代表队列待办数，二者严格区分，不再混淆。「耗时偏高」仅表示性能参考（蓝色），「满载」为工位饱和（琥珀），「有报错」才是异常（红色）。", "Running counts live active slots, distinct from queued backlog. Slow Avg (blue) is a performance hint, Full (amber) means saturated slots, and Errors (red) indicates real failures."),
         ];
 
+  const conveyorBadgesHtml = isTwoPhasePipeline
+    ? `
+      <span class="badge ${preprodReadyCount === preprodStages.length ? "badge-ok" : "badge-neutral"}">
+        ${esc(tr(`前期就绪 ${preprodReadyCount}/${preprodStages.length}`, `Pre-Prod Ready ${preprodReadyCount}/${preprodStages.length}`))}
+      </span>
+      <span class="badge ${runningEpisodes.length > 0 ? "badge-ok" : "badge-neutral"}">
+        ${esc(runningEpisodes.length > 0 ? tr(`${runningEpisodes.length} 集实时运行`, `${runningEpisodes.length} Running Now`) : tr("当前无占用槽位", "0 Active Slots"))}
+      </span>
+    `
+    : `
+      <span class="badge ${runningEpisodes.length > 0 ? "badge-ok" : "badge-neutral"}">
+        ${esc(runningEpisodes.length > 0 ? tr(`${runningEpisodes.length} 集实时运行`, `${runningEpisodes.length} Running Now`) : tr("当前无占用槽位", "0 Active Slots"))}
+      </span>
+    `;
+
   const conveyorSectionHtml = `
     <section class="section-card ac-lf-section" aria-label="${esc(pipelineHeading)}">
       <div class="ac-lf-sec-head">
@@ -1336,12 +1458,10 @@ export function buildAutoCastLiveFloorHtml(
           ${infoTipHtml(tr("流水线环节与状态色说明", "Pipeline Guide & Status Colors"), pipelineGuideLines)}
         </h2>
         <div class="ac-lf-sec-badges tabular">
-          <span class="badge ${runningEpisodes.length > 0 ? "badge-ok" : "badge-neutral"}">
-            ${esc(runningEpisodes.length > 0 ? tr(`${runningEpisodes.length} 集实时运行`, `${runningEpisodes.length} Running Now`) : tr("当前无占用槽位", "0 Active Slots"))}
-          </span>
+          ${conveyorBadgesHtml}
         </div>
       </div>
-      <div class="ac-lf-conveyor-grid" style="--lf-stage-cols:${Math.max(1, Math.min(stageCount, 7))}">${conveyorNodesHtml}</div>
+      ${conveyorNodesHtml}
     </section>
   `;
 
@@ -1378,13 +1498,100 @@ export function buildAutoCastLiveFloorHtml(
       ? lf.activeEpisodes.find((e) => e.key === state.selectedLiveEpisodeKey) ?? null
       : null;
 
+  const allPreprodTasks: AutoCastV3PreprodTask[] = Array.isArray(lf.preprodTasks) ? lf.preprodTasks : [];
+  const isPreprodStageSelected = activeStage === "research" || activeStage === "script" || activeStage === "assets";
+  const filteredPreprodTasks = allPreprodTasks.filter((t) => {
+    if (isPreprodStageSelected && t.stage !== activeStage) return false;
+    if (activeAcct && t.account_id !== activeAcct) return false;
+    return true;
+  });
+
+  const preprodStateMeta = (st: string): { label: string; cls: string } => {
+    switch (st) {
+      case "in_progress":
+        return { label: tr("筹备中", "In Progress"), cls: "is-running" };
+      case "planned":
+        return { label: tr("待启动", "Planned"), cls: "is-planned" };
+      case "blocked":
+        return { label: tr("阻塞", "Blocked"), cls: "is-blocked" };
+      case "ready":
+        return { label: tr("已就绪", "Ready"), cls: "is-ready" };
+      default:
+        return { label: st || tr("待核查", "Check"), cls: "is-planned" };
+    }
+  };
+
+  const preprodPanelHtml =
+    allPreprodTasks.length > 0 || isPreprodStageSelected
+      ? `
+      <section class="section-card ac-lf-section ac-lf-preprod-panel" aria-label="${esc(tr("前期筹备与素材登记台账", "Pre-Production & Asset Registry"))}">
+        <div class="ac-lf-sec-head">
+          <h2>
+            <span>${esc(tr(`前期筹备与素材登记台账（${filteredPreprodTasks.length} 项）`, `Pre-Production & Asset Registry (${filteredPreprodTasks.length})`))}</span>
+            ${infoTipHtml(tr("前期筹备台账说明", "Pre-Production Registry Guide"), [
+              tr("登记管理尚未进入动画生产的选题调研、脚本分镜编写与视觉剪纸素材筹备任务。", "Tracks research, script/storyboard, and cutout asset preparation tasks before episodes enter animation production."),
+            ])}
+          </h2>
+          ${
+            allPreprodTasks.length > 0
+              ? `<span class="badge badge-neutral tabular">${esc(tr(`共登记 ${allPreprodTasks.length} 项`, `${allPreprodTasks.length} Registered`))}</span>`
+              : ""
+          }
+        </div>
+        ${
+          filteredPreprodTasks.length > 0
+            ? `<div class="ac-lf-preprod-list">
+                ${filteredPreprodTasks
+                  .map((t) => {
+                    const acctDisp = resolveAccountDisplay(ac, lf.v3Snapshot, t.account_id);
+                    const acctName = enSafe(t.account_display_name || acctDisp.zh, t.account_display_name_en || acctDisp.en, t.account_id);
+                    const seriesName = enSafe(t.series_display_name, null, t.series_id);
+                    const stageLabel = friendlyStageName(t.stage, null, null, lf.stages);
+                    const stMeta = preprodStateMeta(t.state);
+                    const totalU = Math.max(1, Number(t.total_units || 1));
+                    const doneU = Math.max(0, Math.min(totalU, Number(t.completed_units || 0)));
+                    const pct = Math.round((doneU / totalU) * 100);
+                    const sumText = enSafe(t.artifact_summary, t.artifact_summary_en, tr("已登记筹备进度", "Registered in pre-production"));
+                    return `
+                      <div class="ac-lf-preprod-row is-${esc(t.state)}">
+                        <div class="ac-lf-preprod-main">
+                          <div class="ac-lf-preprod-title-line">
+                            <span class="ac-mini-tag">${esc(acctName)}</span>
+                            <span class="ac-mini-tag is-workshop">${esc(stageLabel)}</span>
+                            <strong>${esc(seriesName)}</strong>
+                          </div>
+                          <div class="ac-lf-preprod-summary">${esc(sumText)}</div>
+                        </div>
+                        <div class="ac-lf-preprod-right tabular">
+                          <span class="ac-lf-preprod-bar" title="${esc(`${doneU}/${totalU} (${pct}%)`)}">
+                            <span class="ac-lf-preprod-bar-fill is-${esc(t.state)}" style="width:${pct}%"></span>
+                          </span>
+                          <span class="ac-lf-preprod-units">${esc(`${doneU}/${totalU}`)}</span>
+                          <span class="ac-lf-preprod-state ${stMeta.cls}">${esc(stMeta.label)}</span>
+                        </div>
+                      </div>
+                    `;
+                  })
+                  .join("")}
+              </div>`
+            : `<div class="ac-lf-slot-idle-note">${esc(
+                tr(
+                  "当前在制系列已全部完成前期筹备并进入音画生产；新系列可通过 matrix_ctl.py preprod-register 登记调研、脚本与素材进度。",
+                  "All active series have completed pre-production and entered animation production. Register new series via matrix_ctl.py preprod-register.",
+                ),
+              )}</div>`
+        }
+      </section>
+    `
+      : "";
+
   const epInspectorHtml = selectedEp
     ? (() => {
         const sTitle = enSafe(selectedEp.seriesTitle, selectedEp.seriesTitleEn, "Series");
         const eTitle = enSafe(selectedEp.episodeTitle, selectedEp.episodeTitleEn, "Episode");
-        const eDetail = enSafe(selectedEp.detail, selectedEp.detailEn, friendlyStageName(selectedEp.stageIndex));
+        const eDetail = enSafe(selectedEp.detail, selectedEp.detailEn, friendlyStageName(selectedEp.stageIndex, null, null, lf.stages));
         const mName = friendlyMachineName(selectedEp.nodeId, selectedEp.machineLabel, selectedEp.machineLabelEn);
-        const stName = friendlyStageName(selectedEp.stageIndex, selectedEp.stepLabel, selectedEp.stepLabelEn);
+        const stName = friendlyStageName(selectedEp.stageIndex, selectedEp.stepLabel, selectedEp.stepLabelEn, lf.stages);
         return `
           <div class="ac-ep-inspector" style="margin-bottom:12px" role="region" aria-label="${esc(tr("单集实时详情", "Episode Live Details"))}">
             <div>
@@ -1410,7 +1617,7 @@ export function buildAutoCastLiveFloorHtml(
     const acctText = enSafe(ep.accountLabel, ep.accountLabelEn, ep.accountId);
     const sTitle = compactDisplayTitle(enSafe(ep.seriesTitle, ep.seriesTitleEn, "Series"));
     const eTitle = enSafe(ep.episodeTitle, ep.episodeTitleEn, "Episode");
-    const rawDetail = enSafe(ep.detail, ep.detailEn, friendlyStageName(ep.stageIndex));
+    const rawDetail = enSafe(ep.detail, ep.detailEn, friendlyStageName(ep.stageIndex, null, null, lf.stages));
     const eDetail = isRunningRow ? rawDetail : compactFinishedDetail(rawDetail, Boolean(ep.noteId));
     const mName = friendlyMachineName(ep.nodeId, ep.machineLabel, ep.machineLabelEn);
 
@@ -1675,6 +1882,7 @@ export function buildAutoCastLiveFloorHtml(
       </div>
       ${conveyorSectionHtml}
       ${filterStripHtml}
+      ${preprodPanelHtml}
       ${runningSectionHtml}
       ${pendingQueueSectionHtml}
       ${nodesSectionHtml}

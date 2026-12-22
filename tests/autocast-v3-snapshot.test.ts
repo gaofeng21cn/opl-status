@@ -199,7 +199,13 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(htmlZh).toContain("守恒恒等 · 60 对齐 + 15 库待算 + 25 待同步 + 0 隔离 = 100");
     expect(htmlZh).toContain("吞吐 42 集/小时（近 60m 完成 18 · 回执 24）");
     expect(htmlZh).toContain("首发储备 32/32 (2026-12-23)");
-    expect(htmlZh).toContain("5 个产线环节实时分布");
+    expect(htmlZh).toContain("全链路 8 个生产环节实时分布");
+    expect(htmlZh).toContain("第一阶段 · 前期内容与素材筹备");
+    expect(htmlZh).toContain("第二阶段 · 动画音画生产与平台交付");
+    expect(htmlZh).toContain("选题调研与证据");
+    expect(htmlZh).toContain("脚本与分镜编写");
+    expect(htmlZh).toContain("视觉与剪纸素材");
+    expect(htmlZh).toContain("已就绪 ✓");
     expect(htmlZh).not.toContain("7 个制作环节");
 
     setUiLocale("en");
@@ -208,7 +214,9 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(htmlEn).toContain("Conserved · 60 aligned + 15 vault + 25 live + 0 quarantined = 100");
     expect(htmlEn).toContain("Throughput 42 ep/h (60m commits 18 · acks 24)");
     expect(htmlEn).toContain("Launch Reserve 32/32 (2026-12-23)");
-    expect(htmlEn).toContain("5 Pipeline Stages Live Status");
+    expect(htmlEn).toContain("8-Stage End-to-End Pipeline Live Status");
+    expect(htmlEn).toContain("Phase 1 · Pre-Production &amp; Assets");
+    expect(htmlEn).toContain("Phase 2 · Animation Production &amp; Delivery");
     expect(htmlEn).not.toMatch(/[\u4e00-\u9fff]/);
     setUiLocale("zh-CN");
   });
@@ -842,6 +850,7 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(root.innerHTML).toContain("Sample Live Swap Episode");
     expect(root.innerHTML).toContain("Episode Alpha 01");
     expect(root.innerHTML).toContain("2026-12-23");
+    expect(root.innerHTML).toContain("--lf-stage-cols:3");
     expect(root.innerHTML).toContain("--lf-stage-cols:5");
 
     renderAutoCastPage(
@@ -1071,6 +1080,199 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(root.innerHTML).toContain("Swap Video Ep");
     expect(root.innerHTML).toContain("Swap Cover Ep");
     expect(root.innerHTML).toContain("养号至 12-23");
+    setUiLocale("zh-CN");
+  });
+
+  it("renders two-phase 8-stage preprod metrics, registered tasks, compliance errors on step 2, and clean English parity", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      TENANT_VAULT_KEY: "test-v34-preprod-registry-vault-key!",
+    });
+    const nowMs = Date.parse("2026-12-22T12:00:00Z");
+    const nowIso = new Date(nowMs).toISOString();
+    const space = await ensureTenantSpace(
+      env,
+      { tenantSub: "101", tenantEmail: "preprod@example.org" },
+      nowIso,
+    );
+    const target = { tenantSub: "101", tenantEmail: "preprod@example.org", space };
+
+    const rawSnap = {
+      ...buildSampleV3Snapshot(),
+      generated_at: nowIso,
+      window_min: 60,
+      invariants_ok: true,
+      conservation_check: {
+        total_active: 50,
+        aligned_count: 40,
+        vault_pending_count: 5,
+        live_pending_count: 3,
+        blocked_compliance_count: 2,
+        quarantined_count: 0,
+        sum_partitions: 50,
+        zero_duplicate_active_leases: true,
+        ok: true,
+      },
+      queue_depth: { vault_pending: 5, live_pending: 3, active_leases: 0, quarantined: 0 },
+      throughput: {
+        window_min: 60,
+        committed_stages: 6,
+        published_acks: 6,
+        ep_per_hour: 12,
+      },
+      preprod: {
+        research: {
+          active_count: 1,
+          queued_count: 1,
+          blocked_count: 0,
+          series_covered: 12,
+          briefs_count: 88,
+          evidence_count: 64,
+          summary: "简报 88 份 · 证据 64 份 · 覆盖 12 季",
+          summary_en: "88 briefs · 64 evidence · 12 series",
+        },
+        script: {
+          active_count: 1,
+          queued_count: 2,
+          blocked_count: 2,
+          episodes_ready: 48,
+          narration_files: 120,
+          storyboard_blueprints: 118,
+          summary: "脚本 120 份 · 分镜 118 份 · 合规待修 2 集",
+          summary_en: "120 scripts · 118 storyboards · 2 compliance blocked",
+        },
+        assets: {
+          active_count: 0,
+          queued_count: 0,
+          blocked_count: 0,
+          curated_assets_total: 320,
+          paired_reveal_sets: 42,
+          visual_bibles: 28,
+          summary: "策展素材 320 件 · 配对 42 组 · 视觉圣经 28 份",
+          summary_en: "320 assets · 42 pairs · 28 visual bibles",
+        },
+        tasks: [
+          {
+            task_key: "pp-res-1",
+            account_id: "acct-alpha",
+            series_id: "ser_new_a",
+            series_display_name: "New Series A",
+            stage: "research",
+            state: "in_progress",
+            completed_units: 3,
+            total_units: 10,
+            artifact_summary: "证据矩阵整理中",
+            artifact_summary_en: "Building evidence matrix",
+            updated_at: nowIso,
+          },
+          {
+            task_key: "pp-scr-1",
+            account_id: "acct-alpha",
+            series_id: "ser_new_b",
+            series_display_name: "New Series B",
+            stage: "script",
+            state: "blocked",
+            completed_units: 2,
+            total_units: 8,
+            artifact_summary: "待核验合规措辞",
+            artifact_summary_en: "Pending compliance check",
+            updated_at: nowIso,
+          },
+          {
+            task_key: "pp-ast-1",
+            account_id: "acct-beta",
+            series_id: "ser_new_c",
+            series_display_name: "New Series C",
+            stage: "assets",
+            state: "planned",
+            completed_units: 0,
+            total_units: 6,
+            artifact_summary: "待提取剪纸素材",
+            updated_at: nowIso,
+          },
+        ],
+      },
+      accounts: {
+        "acct-alpha": {
+          account_id: "acct-alpha",
+          display_name: "Alpha Studio",
+          display_name_en: "Alpha Studio EN",
+          series_count: 2,
+          total_active: 30,
+          total_planned: 0,
+          aligned_count: 24,
+          vault_pending_count: 3,
+          live_pending_count: 2,
+          blocked_compliance_count: 2,
+          quarantined_count: 0,
+          conservation_ok: true,
+          action_breakdown: { build_video: 3, swap_video: 2 },
+        },
+        "acct-beta": {
+          account_id: "acct-beta",
+          display_name: "Beta Lab",
+          display_name_en: "Beta Lab EN",
+          series_count: 1,
+          total_active: 20,
+          total_planned: 0,
+          aligned_count: 16,
+          vault_pending_count: 2,
+          live_pending_count: 1,
+          blocked_compliance_count: 0,
+          quarantined_count: 0,
+          conservation_ok: true,
+          action_breakdown: { build_audio: 2, publish_new: 1 },
+        },
+      },
+      nodes: [],
+      bottlenecks: [],
+      overview: {
+        accounts_meta: {
+          "acct-alpha": { account_id: "acct-alpha", display_name: "Alpha Studio", display_name_en: "Alpha Studio EN" },
+          "acct-beta": { account_id: "acct-beta", display_name: "Beta Lab", display_name_en: "Beta Lab EN" },
+        },
+        series: [],
+      },
+    };
+
+    await ingestRawAutoCastLiveFloorSnapshot(env, rawSnap, nowMs, target, { skipAlertDispatch: true });
+    const view = await buildAutoCastView(env, nowMs + 5_000, { sub: "101", email: "preprod@example.org" });
+    expect(view?.liveFloor?.stages.length).toBe(8);
+    expect(view?.liveFloor?.stages.slice(0, 3).map((s) => s.id)).toEqual(["research", "script", "assets"]);
+    expect(view?.liveFloor?.stages[1]?.bottleneckKind).toBe("error");
+    expect(view?.liveFloor?.stages[1]?.bottleneckLabel).toBe("待修合规");
+    expect(view?.liveFloor?.preprodTasks?.length).toBe(3);
+
+    const root = { innerHTML: "", querySelector: () => null, querySelectorAll: () => [] } as unknown as HTMLElement;
+    setUiLocale("zh-CN");
+    renderAutoCastPage(
+      root,
+      { generatedAt: nowIso, autoCast: view! },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).toContain("全链路 8 个生产环节实时分布");
+    expect(root.innerHTML).toContain("前期筹备与素材登记台账（3 项）");
+    expect(root.innerHTML).toContain("简报 88 份");
+    expect(root.innerHTML).toContain("策展素材 320 件");
+    expect(root.innerHTML).toContain("待修合规");
+    expect(root.innerHTML).toContain("New Series A");
+    expect(root.innerHTML).toContain("New Series B");
+    expect(root.innerHTML).toContain("New Series C");
+    expect(root.innerHTML).toContain("已就绪 ✓");
+
+    setUiLocale("en");
+    renderAutoCastPage(
+      root,
+      { generatedAt: nowIso, autoCast: view! },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).toContain("8-Stage End-to-End Pipeline Live Status");
+    expect(root.innerHTML).toContain("Pre-Production &amp; Asset Registry (3)");
+    expect(root.innerHTML).toContain("COMPLIANCE");
+    expect(root.innerHTML).toContain("Registered in pre-production");
+    expect(root.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
     setUiLocale("zh-CN");
   });
 });
