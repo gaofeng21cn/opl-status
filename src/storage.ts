@@ -383,6 +383,10 @@ export async function setKvCache(
     .run();
 }
 
+export async function deleteKvCache(db: D1Database, key: string): Promise<void> {
+  await db.prepare(`DELETE FROM kv_cache WHERE cache_key = ?1`).bind(key).run();
+}
+
 export async function upsertHostSnapshot(
   db: D1Database,
   snapshot: HostTelemetryPayload,

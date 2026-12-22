@@ -996,4 +996,284 @@ describe("Dual-Cloud Active-Passive Failover, Edge Federation, Email Fallback & 
       (globalThis as { caches?: unknown }).caches = origCaches;
     }
   });
+
+  it("prefers Resend DKIM channel with RFC threading headers, falls back to Cloudflare on Resend failure, and suppresses orphan recovery notifications", async () => {
+    const db = createTestD1();
+    let resendShouldFail = false;
+    let cfSendCount = 0;
+    const resendPayloads: Array<{
+      subject?: string;
+      html?: string;
+      reply_to?: string;
+      headers?: Record<string, string>;
+    }> = [];
+
+    const env = makeEnv(db, {
+      ALERT_EMAIL_API_KEY: "test-resend-primary-key",
+      ALERT_EMAIL: {
+        async send() {
+          cfSendCount += 1;
+          return { messageId: "cf_fallback_1" };
+        },
+      },
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url, init) => {
+        if (resendShouldFail) {
+          return new Response("upstream error", { status: 502 });
+        }
+        const parsed = JSON.parse(String(init?.body ?? "{}"));
+        resendPayloads.push(parsed);
+        return new Response(JSON.stringify({ id: "re_ok_1" }), { status: 200 });
+      }),
+    );
+
+    const settings = defaultAlertSettings(env);
+    settings.enabled = true;
+    settings.cooldownMinutes = 60;
+    settings.notifyOnDegraded = false;
+    settings.notifyOnRecovery = true;
+    settings.email.enabled = true;
+    settings.email.recipients = ["ops@example.com"];
+    await saveAlertSettings(env, settings, "ops@example.com", "2026-12-22T02:00:00Z");
+
+    // 1. Orphan recovery without a prior delivered open alert must be suppressed
+    await dispatchIncidentTransitions(
+      env,
+      [
+        {
+          eventType: "incident_resolved",
+          serviceId: "ppu-frps",
+          serviceName: "医院内网算力隧道",
+          tier: "p1",
+          region: "hk",
+          visibility: "private",
+          severity: "minor",
+          openedSeverity: "major",
+          statusCode: 200,
+          latencyMs: 120,
+          summary: "已恢复正常",
+          occurredAt: "2026-12-22T02:01:00Z",
+        },
+      ],
+      "2026-12-22T02:01:00Z",
+    );
+    expect(resendPayloads).toHaveLength(0);
+    expect(cfSendCount).toBe(0);
+
+    // 2. Major incident_open delivers via Resend (NOT Cloudflare) with clean subject, DOCTYPE html, reply_to & References
+    await dispatchIncidentTransitions(
+      env,
+      [
+        {
+          eventType: "incident_open",
+          serviceId: "ppu-frps",
+          serviceName: "医院内网算力隧道",
+          tier: "p1",
+          region: "hk",
+          visibility: "private",
+          severity: "major",
+          statusCode: 0,
+          latencyMs: 6000,
+          summary: "连续 2 次探活未通过",
+          occurredAt: "2026-12-22T02:05:00Z",
+        },
+      ],
+      "2026-12-22T02:05:00Z",
+    );
+    expect(resendPayloads).toHaveLength(1);
+    expect(cfSendCount).toBe(0);
+    const openMail = resendPayloads[0]!;
+    expect(openMail.subject).not.toContain("[告警]");
+    expect(openMail.subject).toContain("状态通知：");
+    expect(openMail.html).toContain("<!DOCTYPE html>");
+    expect(openMail.reply_to).toBe(settings.email.fromAddress);
+    const openRef = openMail.headers?.["References"];
+    expect(openRef).toMatch(/^<opl-incident-ppu-frps-\d+@/);
+
+    // 3. Paired recovery threads onto openRef via References + In-Reply-To and clears notified state
+    await dispatchIncidentTransitions(
+      env,
+      [
+        {
+          eventType: "incident_resolved",
+          serviceId: "ppu-frps",
+          serviceName: "医院内网算力隧道",
+          tier: "p1",
+          region: "hk",
+          visibility: "private",
+          severity: "minor",
+          openedSeverity: "major",
+          statusCode: 200,
+          latencyMs: 95,
+          summary: "服务已恢复",
+          occurredAt: "2026-12-22T02:10:00Z",
+        },
+      ],
+      "2026-12-22T02:10:00Z",
+    );
+    expect(resendPayloads).toHaveLength(2);
+    const recMail = resendPayloads[1]!;
+    expect(recMail.subject).toMatch(/^Re: /);
+    expect(recMail.headers?.["References"]).toBe(openRef);
+    expect(recMail.headers?.["In-Reply-To"]).toBe(openRef);
+
+    // 4. Flapping open+recovery inside the 60m cooldown window suppresses BOTH open AND orphan recovery
+    await dispatchIncidentTransitions(
+      env,
+      [
+        {
+          eventType: "incident_open",
+          serviceId: "ppu-frps",
+          serviceName: "医院内网算力隧道",
+          tier: "p1",
+          region: "hk",
+          visibility: "private",
+          severity: "major",
+          statusCode: 0,
+          latencyMs: 6000,
+          summary: "再次抖动",
+          occurredAt: "2026-12-22T02:20:00Z",
+        },
+        {
+          eventType: "incident_resolved",
+          serviceId: "ppu-frps",
+          serviceName: "医院内网算力隧道",
+          tier: "p1",
+          region: "hk",
+          visibility: "private",
+          severity: "minor",
+          openedSeverity: "major",
+          statusCode: 200,
+          latencyMs: 80,
+          summary: "再次恢复",
+          occurredAt: "2026-12-22T02:25:00Z",
+        },
+      ],
+      "2026-12-22T02:25:00Z",
+    );
+    expect(resendPayloads).toHaveLength(2);
+
+    // 5. Resend 502 automatically falls back to Cloudflare ALERT_EMAIL binding
+    resendShouldFail = true;
+    const fbRes = await deliverLocalEmailChannel(env, settings, {
+      eventType: "test",
+      serviceId: null,
+      title: "Fallback Check",
+      subject: "Status Channel Check",
+      bodyText: "Fallback test",
+      bodyHtml: "<!DOCTYPE html><html><body>Fallback test</body></html>",
+    });
+    expect(fbRes.status).toBe("sent");
+    expect(cfSendCount).toBe(1);
+    expect(fbRes.detail).toContain("Cloudflare 回退");
+  });
+
+  it("ignores single-socket slow-client Send-Q backlog and honors resolveStreakRequired recovery hysteresis", async () => {
+    const { HOST_MAP } = await import("../src/catalog.ts");
+    const db = createTestD1();
+    const prevHostSpec = HOST_MAP.get("opl-hub-hk");
+    HOST_MAP.set("opl-hub-hk", {
+      id: "opl-hub-hk",
+      region: "hk",
+      tier: "p1",
+      dataSourceKey: "hkHostPush",
+      dataSourceLabel: "HK Telemetry",
+      title: "香港边缘中继主机",
+      specTag: "2C2G",
+      toggleLabel: "Details",
+      thresholds: {
+        memWarnMib: 400,
+        diskWarnGib: 8,
+        load15Warn: 1.4,
+        sendqWarnBytes: 1_048_576,
+        sendqStreakRequired: 2,
+        sendqMinCongestedSockets: 2,
+        resolveStreakRequired: 2,
+      },
+    });
+
+    const makeSample = (ts: string, maxSendQBytes: number, congestedSockets: number) => ({
+      hostId: "opl-hub-hk",
+      region: "hk" as const,
+      collectedAt: ts,
+      verdict: "OK" as const,
+      host: {
+        load1: 0.1,
+        load5: 0.1,
+        load15: 0.1,
+        memTotalMib: 2000,
+        memAvailableMib: 1000,
+        memUsedMib: 1000,
+        diskFreeGib: 20,
+        diskUsedPct: 40,
+      },
+      network: {
+        iface: "eth0",
+        rxBytes: 1_000_000,
+        txBytes: 1_000_000,
+        tcpOutSegs: 10_000,
+        tcpRetransSegs: 10,
+        maxSendQBytes,
+        congestedSockets,
+      },
+    });
+
+    try {
+      // 1. Single slow client (congestedSockets=1) with 3 MiB Send-Q across 4 samples must NOT trigger
+      for (let i = 0; i < 4; i += 1) {
+        const ts = `2026-12-22T03:${String(i * 5).padStart(2, "0")}:00Z`;
+        const r = await processHostNetworkTelemetry(db, "opl-hub-hk", "hk", makeSample(ts, 3_145_728, 1), ts);
+        expect(r.transitions).toEqual([]);
+        expect(r.payload.alerts?.["net:sendq_backlog"]).toBeUndefined();
+      }
+
+      // 2. Multi-socket congestion (congestedSockets=3) across 2 samples opens incident
+      const c1 = await processHostNetworkTelemetry(
+        db,
+        "opl-hub-hk",
+        "hk",
+        makeSample("2026-12-22T03:20:00Z", 1_572_864, 3),
+        "2026-12-22T03:20:00Z",
+      );
+      expect(c1.transitions).toEqual([]);
+      const c2 = await processHostNetworkTelemetry(
+        db,
+        "opl-hub-hk",
+        "hk",
+        makeSample("2026-12-22T03:25:00Z", 1_572_864, 3),
+        "2026-12-22T03:25:00Z",
+      );
+      expect(c2.transitions).toHaveLength(1);
+      expect(c2.transitions[0]?.eventType).toBe("incident_open");
+
+      // 3. First clean sample holds alert active (resolveStreak=1 < 2), preventing 5-minute flapping
+      const rec1 = await processHostNetworkTelemetry(
+        db,
+        "opl-hub-hk",
+        "hk",
+        makeSample("2026-12-22T03:30:00Z", 0, 0),
+        "2026-12-22T03:30:00Z",
+      );
+      expect(rec1.transitions).toEqual([]);
+      expect(rec1.payload.alerts?.["net:sendq_backlog"]).toBeDefined();
+
+      // 4. Second consecutive clean sample (resolveStreak=2 >= 2) resolves incident cleanly
+      const rec2 = await processHostNetworkTelemetry(
+        db,
+        "opl-hub-hk",
+        "hk",
+        makeSample("2026-12-22T03:35:00Z", 0, 0),
+        "2026-12-22T03:35:00Z",
+      );
+      expect(rec2.transitions).toHaveLength(1);
+      expect(rec2.transitions[0]?.eventType).toBe("incident_resolved");
+      expect(rec2.payload.alerts?.["net:sendq_backlog"]).toBeUndefined();
+    } finally {
+      if (prevHostSpec) HOST_MAP.set("opl-hub-hk", prevHostSpec);
+      else HOST_MAP.delete("opl-hub-hk");
+    }
+  });
 });
