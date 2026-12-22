@@ -668,23 +668,109 @@ export interface HomeInfraWanSummary {
   speedtestAt?: string;
 }
 
+export type HomeInfraDomainHealth = "ok" | "degraded" | "stale" | "unavailable";
+
+export interface HomeInfraDomainStatus {
+  collectedAt?: string | null;
+  status: HomeInfraDomainHealth;
+  staleAfterSec?: number;
+  error?: string;
+  ageSec?: number | null;
+}
+
+export interface HomeInfraSchedulerPartition {
+  id: string;
+  name?: string;
+  displayName: string;
+  isDefault?: boolean;
+  isSubsetOf?: string | null;
+  kind?: "cpu" | "gpu" | "mixed" | string;
+  state?: string;
+  nodeIds: string[];
+  onlineNodes: number;
+  totalNodes: number;
+  allocCores: number;
+  idleCores: number;
+  downCores?: number;
+  totalCores: number;
+  totalGpus?: number;
+  runningJobs: number;
+  pendingJobs: number;
+  preemptibleJobs?: number;
+}
+
+export interface HomeInfraSchedulerNode {
+  state: string;
+  partitions: string[];
+  allocCores?: number;
+  idleCores?: number;
+  totalCores?: number;
+}
+
+export interface HomeInfraSchedulerSummary {
+  kind: string;
+  ok: boolean;
+  state: HealthState | string;
+  summary?: string;
+  totalCores?: number;
+  allocCores?: number;
+  idleCores?: number;
+  downCores?: number;
+  partitions: HomeInfraSchedulerPartition[];
+  nodes?: Record<string, HomeInfraSchedulerNode>;
+}
+
+export interface HomeInfraHardwareGroup {
+  id: string;
+  displayName: string;
+  kind: "accelerator" | "cpu" | "gpu" | string;
+  nodeIds: string[];
+  specSummary?: string;
+}
+
+export type HomeInfraGpuState =
+  | "free"
+  | "active"
+  | "hold"
+  | "service"
+  | "reserved"
+  | "offline";
+
+export interface HomeInfraGpuOwnerDetail {
+  userId: string;
+  displayName: string;
+  vramMib: number;
+  source: string;
+  jobId?: string;
+  serviceName?: string;
+}
+
 export interface HomeInfraGpuVital {
   index: number;
   name: string;
   vendor?: "nvidia" | "apple" | "amd" | "ascend" | "ppu" | "cambricon" | "other";
+  state?: HomeInfraGpuState;
   utilPct?: number | null;
+  utilPct10mAvg?: number | null;
   vramUsedMib?: number | null;
   vramTotalMib?: number | null;
   tempC?: number | null;
   powerW?: number | null;
   activeProcs?: number | null;
+  ownerDetails?: HomeInfraGpuOwnerDetail[];
   owners?: string[];
 }
 
 export interface HomeInfraStorageVolume {
   id: string;
   mount: string;
-  label: string;
+  label?: string;
+  shortTitle?: string;
+  fullTitle?: string;
+  capacityLabel?: string;
+  healthTag?: string;
+  onlineNodes?: number | null;
+  totalNodes?: number | null;
   usedGib: number;
   totalGib: number;
   usedPct: number;
@@ -701,7 +787,21 @@ export interface HomeInfraUserStorageItem {
   sharedKey?: string;
 }
 
+export interface HomeInfraUserHostUsage {
+  cpuCores: number;
+  memGib: number;
+  gpuCards: number;
+  gpuVramMib: number;
+  procCount: number;
+  topCommand?: string;
+  source?: string;
+  jobIds?: string[];
+}
+
 export interface HomeInfraUserResourceUsage {
+  userId?: string;
+  account?: string;
+  displayName?: string;
   user: string;
   cpuCoresUsed: number;
   cpuPct: number;
@@ -712,6 +812,7 @@ export interface HomeInfraUserResourceUsage {
   storageBreakdown?: HomeInfraUserStorageItem[];
   procCount: number;
   activeHosts: string[];
+  hostUsage?: Record<string, HomeInfraUserHostUsage>;
   topCommand?: string;
 }
 
@@ -734,6 +835,7 @@ export interface HomeInfraPveHostVitals {
   hostName: string;
   displayName: string;
   roleLabel: string;
+  hardwareGroup?: string;
   nodeMode?: "interactive" | "inference_service";
   sshCommand?: string;
   serviceSummary?: string;
@@ -745,6 +847,7 @@ export interface HomeInfraPveHostVitals {
   ok: boolean;
   state: HealthState;
   cpuCoresTotal?: number | null;
+  cpuUtilPct1m?: number | null;
   cpuPct?: number | null;
   load1: number;
   load5: number;
@@ -754,6 +857,7 @@ export interface HomeInfraPveHostVitals {
   memTotalMib: number;
   diskUsedPct: number;
   uptimeSec?: number | null;
+  scheduler?: HomeInfraSchedulerNode;
   gpus?: HomeInfraGpuVital[];
   storageVolumes?: HomeInfraStorageVolume[];
   guests?: Array<{ vmid: string; name: string; status: string }>;
@@ -809,12 +913,23 @@ export interface HomeInfraBackupSummary {
 }
 
 export interface HomeInfraPayload {
+  schemaVersion?: 1 | 2;
   collectorHost: string;
   collectedAt: string;
+  domains?: {
+    compute?: HomeInfraDomainStatus;
+    scheduler?: HomeInfraDomainStatus;
+    storage?: HomeInfraDomainStatus;
+    [domain: string]: HomeInfraDomainStatus | undefined;
+  };
+  scheduler?: HomeInfraSchedulerSummary;
+  hardwareGroups?: HomeInfraHardwareGroup[];
   wan?: HomeInfraWanSummary;
+  foundationServices?: HomeInfraLocalNode[];
   localNodes: HomeInfraLocalNode[];
   sites: HomeInfraSiteSummary[];
   backups: HomeInfraBackupSummary[];
+  nodes?: HomeInfraPveHostVitals[];
   pveHosts?: HomeInfraPveHostVitals[];
   storageVolumes?: HomeInfraStorageVolume[];
   userResources?: HomeInfraUserResourceUsage[];

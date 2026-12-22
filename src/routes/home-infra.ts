@@ -24,14 +24,23 @@ import type {
   HomeInfraBackupSummary,
   HomeInfraDeadmanEvent,
   HomeInfraDeadmanState,
+  HomeInfraDomainHealth,
+  HomeInfraDomainStatus,
+  HomeInfraGpuOwnerDetail,
+  HomeInfraGpuVital,
+  HomeInfraHardwareGroup,
   HomeInfraHistoryDay,
   HomeInfraLocalNode,
   HomeInfraNavSummary,
   HomeInfraPayload,
   HomeInfraPveHostVitals,
+  HomeInfraSchedulerNode,
+  HomeInfraSchedulerPartition,
+  HomeInfraSchedulerSummary,
   HomeInfraSiteSummary,
   HomeInfraStorageVolume,
   HomeInfraStoredSnapshot,
+  HomeInfraUserHostUsage,
   HomeInfraUserResourceUsage,
   HomeInfraUserStorageItem,
   HomeInfraView,
@@ -162,10 +171,198 @@ function isConcreteHostIp(ip: string | undefined): boolean {
   return /^(?:\d{1,3}\.){3}\d{1,3}$/.test(s) || (s.includes(":") && !s.startsWith("fe80:"));
 }
 
+function resolvePayloadHosts(payload: HomeInfraPayload | undefined): HomeInfraPveHostVitals[] {
+  if (!payload) return [];
+  if (Array.isArray(payload.nodes) && payload.nodes.length > 0) {
+    return payload.nodes;
+  }
+  return Array.isArray(payload.pveHosts) ? payload.pveHosts : [];
+}
+
+function isV2Payload(payload: HomeInfraPayload | undefined): boolean {
+  if (!payload) return false;
+  return (
+    payload.schemaVersion === 2 ||
+    Array.isArray(payload.nodes) ||
+    Boolean(payload.domains) ||
+    Boolean(payload.scheduler) ||
+    Array.isArray(payload.hardwareGroups)
+  );
+}
+
+const DOMAIN_HEALTH_RANK: Record<HomeInfraDomainHealth, number> = {
+  ok: 0,
+  degraded: 1,
+  stale: 2,
+  unavailable: 3,
+};
+
+function normalizeDomainHealth(raw: string | undefined): HomeInfraDomainHealth {
+  if (raw === "ok" || raw === "degraded" || raw === "stale" || raw === "unavailable") {
+    return raw;
+  }
+  return "unavailable";
+}
+
+function evaluateSingleDomainFreshness(
+  dom: HomeInfraDomainStatus,
+  collectorStale: boolean,
+  isComputeDomain: boolean,
+  nowMs: number,
+): HomeInfraDomainStatus {
+  let status = normalizeDomainHealth(dom.status);
+  const collectedMs = dom.collectedAt ? Date.parse(dom.collectedAt) : NaN;
+  const ageSec = Number.isFinite(collectedMs) ? Math.max(0, Math.round((nowMs - collectedMs) / 1000)) : dom.ageSec;
+  if (
+    typeof dom.staleAfterSec === "number" &&
+    dom.staleAfterSec > 0 &&
+    typeof ageSec === "number" &&
+    ageSec >= dom.staleAfterSec &&
+    DOMAIN_HEALTH_RANK[status] < DOMAIN_HEALTH_RANK.stale
+  ) {
+    status = "stale";
+  }
+  if (isComputeDomain && collectorStale && DOMAIN_HEALTH_RANK[status] < DOMAIN_HEALTH_RANK.stale) {
+    status = "stale";
+  }
+  return {
+    ...dom,
+    status,
+    ...(typeof ageSec === "number" ? { ageSec } : {}),
+  };
+}
+
+function mergeCollectorDomains(
+  entries: Array<{ entry: StoredCollectorEntry; isStale: boolean }>,
+  nowMs: number,
+): Record<string, HomeInfraDomainStatus> | undefined {
+  const acc = new Map<
+    string,
+    {
+      status: HomeInfraDomainHealth;
+      oldestMs: number;
+      oldestIso?: string | null;
+      staleAfterSec?: number;
+      maxAgeSec?: number;
+      error?: string;
+    }
+  >();
+  for (const { entry, isStale } of entries) {
+    const domains = entry.payload.domains;
+    if (!domains || typeof domains !== "object") continue;
+    for (const [dKey, rawDom] of Object.entries(domains)) {
+      if (!rawDom || typeof rawDom !== "object") continue;
+      const evaluated = evaluateSingleDomainFreshness(rawDom, isStale, dKey === "compute", nowMs);
+      const tsMs = evaluated.collectedAt ? Date.parse(evaluated.collectedAt) : NaN;
+      const prev = acc.get(dKey);
+      if (!prev) {
+        acc.set(dKey, {
+          status: evaluated.status,
+          oldestMs: Number.isFinite(tsMs) ? tsMs : Infinity,
+          oldestIso: evaluated.collectedAt,
+          staleAfterSec: evaluated.staleAfterSec,
+          maxAgeSec: typeof evaluated.ageSec === "number" ? evaluated.ageSec : undefined,
+          error: evaluated.error,
+        });
+        continue;
+      }
+      if (DOMAIN_HEALTH_RANK[evaluated.status] > DOMAIN_HEALTH_RANK[prev.status]) {
+        prev.status = evaluated.status;
+      }
+      if (Number.isFinite(tsMs) && tsMs < prev.oldestMs) {
+        prev.oldestMs = tsMs;
+        prev.oldestIso = evaluated.collectedAt;
+      }
+      if (typeof evaluated.staleAfterSec === "number" && evaluated.staleAfterSec > 0) {
+        prev.staleAfterSec =
+          typeof prev.staleAfterSec === "number"
+            ? Math.min(prev.staleAfterSec, evaluated.staleAfterSec)
+            : evaluated.staleAfterSec;
+      }
+      if (typeof evaluated.ageSec === "number") {
+        prev.maxAgeSec = typeof prev.maxAgeSec === "number" ? Math.max(prev.maxAgeSec, evaluated.ageSec) : evaluated.ageSec;
+      }
+      if (!prev.error && evaluated.error) {
+        prev.error = evaluated.error;
+      }
+    }
+  }
+  if (acc.size === 0) return undefined;
+  const out: Record<string, HomeInfraDomainStatus> = {};
+  for (const [dKey, item] of acc.entries()) {
+    const defaultStaleSec = dKey === "storage" ? 1800 : 600;
+    out[dKey] = {
+      status: item.status,
+      collectedAt: item.oldestIso ?? null,
+      staleAfterSec: typeof item.staleAfterSec === "number" ? item.staleAfterSec : defaultStaleSec,
+      error: item.error ?? "",
+      ...(typeof item.maxAgeSec === "number" ? { ageSec: item.maxAgeSec } : {}),
+    };
+  }
+  return out;
+}
+
+function mergeGpuOwnerDetails(
+  prevDetails: HomeInfraGpuOwnerDetail[] | undefined,
+  nextDetails: HomeInfraGpuOwnerDetail[] | undefined,
+): HomeInfraGpuOwnerDetail[] | undefined {
+  const hasPrev = Array.isArray(prevDetails) && prevDetails.length > 0;
+  const hasNext = Array.isArray(nextDetails) && nextDetails.length > 0;
+  if (!hasPrev && !hasNext) return undefined;
+  if (!hasPrev) return nextDetails!.map((d) => ({ ...d }));
+  if (!hasNext) return prevDetails!.map((d) => ({ ...d }));
+  const byKey = new Map<string, HomeInfraGpuOwnerDetail>();
+  for (const item of [...prevDetails!, ...nextDetails!]) {
+    if (!item) continue;
+    const key = String(item.userId || item.serviceName || item.displayName || "").trim().toLowerCase();
+    if (!key) continue;
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, { ...item });
+    } else {
+      byKey.set(key, {
+        ...existing,
+        ...item,
+        vramMib: Math.max(Number(existing.vramMib) || 0, Number(item.vramMib) || 0),
+        jobId: item.jobId ?? existing.jobId,
+        serviceName: item.serviceName ?? existing.serviceName,
+      });
+    }
+  }
+  return [...byKey.values()].sort((a, b) => (b.vramMib || 0) - (a.vramMib || 0));
+}
+
+function mergeHostGpusOnSameNode(
+  prevGpus: HomeInfraGpuVital[] | undefined,
+  nextGpus: HomeInfraGpuVital[] | undefined,
+  mergeBothFresh: boolean,
+): HomeInfraGpuVital[] | undefined {
+  if (!Array.isArray(nextGpus)) return prevGpus;
+  if (!mergeBothFresh || !Array.isArray(prevGpus) || prevGpus.length === 0) return nextGpus;
+  const prevByIdx = new Map<number, HomeInfraGpuVital>(prevGpus.map((g) => [g.index, g]));
+  return nextGpus.map((g) => {
+    const prev = prevByIdx.get(g.index);
+    if (!prev) return g;
+    const mergedOwnerDetails = mergeGpuOwnerDetails(prev.ownerDetails, g.ownerDetails);
+    const mergedOwners =
+      Array.isArray(g.owners) && g.owners.length > 0
+        ? Array.isArray(prev.owners) && prev.owners.length > 0
+          ? [...new Set([...g.owners, ...prev.owners])]
+          : g.owners
+        : prev.owners;
+    return {
+      ...prev,
+      ...g,
+      ...(mergedOwnerDetails ? { ownerDetails: mergedOwnerDetails } : {}),
+      ...(mergedOwners && mergedOwners.length > 0 ? { owners: mergedOwners } : {}),
+    };
+  });
+}
+
 function extractPveHostIdentitySet(payload: HomeInfraPayload | undefined): Set<string> {
   const sigs = new Set<string>();
   if (!payload) return sigs;
-  for (const h of payload.pveHosts ?? []) {
+  for (const h of resolvePayloadHosts(payload)) {
     if (h?.id && isConcreteHostIp(h.ip)) {
       sigs.add(`${h.id.trim().toLowerCase()}@${h.ip.trim().toLowerCase()}`);
     }
@@ -290,20 +487,27 @@ export function mergeCollectorSnapshots(
           }
         : n,
     );
-    const pveHosts = Array.isArray(only.payload.pveHosts)
-      ? only.payload.pveHosts.map((h) => ({
-          ...h,
-          collectorHost: h.collectorHost || only.collectorHost,
-          lastSeenAt: only.receivedAt,
-          staleMinutes: staleMin,
-          ...(isStale ? { ok: false, state: "outage" as HealthState } : {}),
-        }))
-      : undefined;
+    const rawSingleHosts = resolvePayloadHosts(only.payload);
+    const stampedHosts =
+      rawSingleHosts.length > 0
+        ? rawSingleHosts.map((h) => ({
+            ...h,
+            collectorHost: h.collectorHost || only.collectorHost,
+            lastSeenAt: only.receivedAt,
+            staleMinutes: staleMin,
+            ...(isStale ? { ok: false, state: "outage" as HealthState } : {}),
+          }))
+        : undefined;
+    const singleV2 = isV2Payload(only.payload);
+    const singleDomains = mergeCollectorDomains([{ entry: only, isStale }], nowMs);
     const single: HomeInfraPayload = {
       ...only.payload,
+      ...(singleV2 ? { schemaVersion: 2 as const } : {}),
+      ...(singleDomains ? { domains: singleDomains } : {}),
       localNodes,
       collectorHost: only.collectorHost.trim().slice(0, 80),
-      ...(pveHosts ? { pveHosts } : {}),
+      ...(stampedHosts && (singleV2 || Array.isArray(only.payload.nodes)) ? { nodes: stampedHosts } : {}),
+      ...(stampedHosts ? { pveHosts: stampedHosts } : {}),
       ...(effectiveTopology ? { topologyConfig: effectiveTopology } : {}),
     };
     return {
@@ -337,9 +541,17 @@ export function mergeCollectorSnapshots(
   const localVolumes: HomeInfraStorageVolume[] = [];
   const localVolumeIndexByHostMount = new Map<string, { fresh: boolean; receivedMs: number; index: number }>();
   const usedVolumeIds = new Set<string>();
+  const anyV2 = sorted.some((e) => isV2Payload(e.payload));
+  const domainInputs: Array<{ entry: StoredCollectorEntry; isStale: boolean }> = [];
+  const hardwareGroupsById = new Map<string, HomeInfraHardwareGroup>();
+  let freshestScheduler: { receivedMs: number; scheduler: HomeInfraSchedulerSummary } | null = null;
   const userAggByAccount = new Map<
     string,
     {
+      user: string;
+      userId?: string;
+      account?: string;
+      displayName?: string;
       cpuCoresUsed: number;
       cpuPct: number;
       memUsedGib: number;
@@ -347,6 +559,7 @@ export function mergeCollectorSnapshots(
       aiVramUsedGib: number;
       procCount: number;
       activeHosts: Set<string>;
+      hostUsageByNode: Map<string, { receivedMs: number; usage: HomeInfraUserHostUsage }>;
       bestCmdScore: number;
       topCommand?: string;
       sharedStorageByKey: Map<string, { fresh: boolean; receivedMs: number; item: HomeInfraUserStorageItem }>;
@@ -363,6 +576,12 @@ export function mergeCollectorSnapshots(
     const staleMin = Math.round((ageMs / 60_000) * 10) / 10;
     const isStale = ageMs >= thresholdMs;
     if (!isStale) freshCollectors += 1;
+    domainInputs.push({ entry, isStale });
+    if (!isStale && entry.payload.scheduler) {
+      if (!freshestScheduler || receivedMs >= freshestScheduler.receivedMs) {
+        freshestScheduler = { receivedMs, scheduler: entry.payload.scheduler };
+      }
+    }
     const hostSlug = slugifyCollectorId(entry.collectorHost);
     const hostNodeIdMap = new Map<string, string>();
 
@@ -486,7 +705,7 @@ export function mergeCollectorSnapshots(
       }
     }
 
-    for (const rawHost of entry.payload.pveHosts ?? []) {
+    for (const rawHost of resolvePayloadHosts(entry.payload)) {
       const mappedNodeId = hostNodeIdMap.get(rawHost.nodeId) ?? rawHost.nodeId;
       const concreteHostKey = isConcreteHostIp(rawHost.ip)
         ? `${rawHost.id.trim().toLowerCase()}@${rawHost.ip.trim().toLowerCase()}`
@@ -494,12 +713,16 @@ export function mergeCollectorSnapshots(
       if (concreteHostKey && concretePveIndexByKey.has(concreteHostKey)) {
         const prev = concretePveIndexByKey.get(concreteHostKey)!;
         const existingHost = mergedPveHosts[prev.index]!;
+        const bothFresh = !isStale && prev.fresh;
         const shouldReplace =
           (!isStale && (!prev.fresh || receivedMs >= prev.receivedMs)) ||
           (isStale && !prev.fresh && receivedMs >= prev.receivedMs);
         if (shouldReplace) {
+          const mergedGpus = mergeHostGpusOnSameNode(existingHost.gpus, rawHost.gpus, bothFresh);
           mergedPveHosts[prev.index] = {
+            ...existingHost,
             ...rawHost,
+            ...(mergedGpus ? { gpus: mergedGpus } : {}),
             id: existingHost.id,
             nodeId: mappedNodeId,
             collectorHost: entry.collectorHost,
@@ -510,6 +733,11 @@ export function mergeCollectorSnapshots(
             state: isStale ? "outage" : rawHost.state,
           };
           concretePveIndexByKey.set(concreteHostKey, { fresh: !isStale, receivedMs, index: prev.index });
+        } else if (bothFresh && Array.isArray(rawHost.gpus)) {
+          const mergedGpus = mergeHostGpusOnSameNode(rawHost.gpus, existingHost.gpus, true);
+          if (mergedGpus) {
+            mergedPveHosts[prev.index] = { ...existingHost, gpus: mergedGpus };
+          }
         }
         continue;
       }
@@ -535,10 +763,25 @@ export function mergeCollectorSnapshots(
       }
     }
 
+    for (const hg of entry.payload.hardwareGroups ?? []) {
+      if (!hg?.id) continue;
+      const mappedIds = (hg.nodeIds ?? []).map((nid) => hostNodeIdMap.get(nid) ?? nid);
+      const prevHg = hardwareGroupsById.get(hg.id);
+      if (!prevHg) {
+        hardwareGroupsById.set(hg.id, { ...hg, nodeIds: [...new Set(mappedIds)] });
+      } else {
+        hardwareGroupsById.set(hg.id, {
+          ...prevHg,
+          ...hg,
+          nodeIds: [...new Set([...prevHg.nodeIds, ...mappedIds])],
+        });
+      }
+    }
+
     const entryVolumes =
       Array.isArray(entry.payload.storageVolumes) && entry.payload.storageVolumes.length > 0
         ? entry.payload.storageVolumes
-        : (entry.payload.pveHosts ?? []).flatMap((h) => h.storageVolumes ?? []);
+        : resolvePayloadHosts(entry.payload).flatMap((h) => h.storageVolumes ?? []);
     for (const rawVol of entryVolumes) {
       if (!rawVol || typeof rawVol.totalGib !== "number" || rawVol.totalGib <= 0) continue;
       if (rawVol.sharedKey) {
@@ -596,11 +839,18 @@ export function mergeCollectorSnapshots(
     }
 
     for (const rawUser of entry.payload.userResources ?? []) {
-      const uname = String(rawUser?.user ?? "").trim().slice(0, 64);
-      if (!uname) continue;
-      let agg = userAggByAccount.get(uname);
+      const dispLabel = String(rawUser?.user || rawUser?.displayName || rawUser?.userId || rawUser?.account || "")
+        .trim()
+        .slice(0, 64);
+      const rawKey = String(rawUser?.userId || rawUser?.account || dispLabel).trim().toLowerCase().slice(0, 64);
+      if (!rawKey || !dispLabel) continue;
+      let agg = userAggByAccount.get(rawKey);
       if (!agg) {
         agg = {
+          user: dispLabel,
+          userId: rawUser.userId,
+          account: rawUser.account,
+          displayName: rawUser.displayName,
           cpuCoresUsed: 0,
           cpuPct: 0,
           memUsedGib: 0,
@@ -608,11 +858,17 @@ export function mergeCollectorSnapshots(
           aiVramUsedGib: 0,
           procCount: 0,
           activeHosts: new Set<string>(),
+          hostUsageByNode: new Map(),
           bestCmdScore: -1,
           sharedStorageByKey: new Map(),
           localStorageByHostLabel: new Map(),
         };
-        userAggByAccount.set(uname, agg);
+        userAggByAccount.set(rawKey, agg);
+      } else {
+        if (dispLabel.length > agg.user.length) agg.user = dispLabel;
+        if (!agg.userId && rawUser.userId) agg.userId = rawUser.userId;
+        if (!agg.account && rawUser.account) agg.account = rawUser.account;
+        if (!agg.displayName && rawUser.displayName) agg.displayName = rawUser.displayName;
       }
 
       if (!isStale) {
@@ -639,6 +895,46 @@ export function mergeCollectorSnapshots(
             }
           } else {
             agg.activeHosts.add(entry.collectorHost);
+          }
+        }
+        if (rawUser.hostUsage && typeof rawUser.hostUsage === "object") {
+          for (const [hKey, hu] of Object.entries(rawUser.hostUsage)) {
+            if (!hKey || !hu || typeof hu !== "object") continue;
+            const mappedHostKey = hostNodeIdMap.get(hKey) ?? hKey;
+            const prevHu = agg.hostUsageByNode.get(mappedHostKey);
+            if (!prevHu || receivedMs >= prevHu.receivedMs) {
+              agg.hostUsageByNode.set(mappedHostKey, {
+                receivedMs,
+                usage: {
+                  cpuCores: Math.round((Number(hu.cpuCores) || 0) * 100) / 100,
+                  memGib: Math.round((Number(hu.memGib) || 0) * 100) / 100,
+                  gpuCards: Math.max(0, Math.round(Number(hu.gpuCards) || 0)),
+                  gpuVramMib: Math.round((Number(hu.gpuVramMib) || 0) * 10) / 10,
+                  procCount: Math.max(0, Math.round(Number(hu.procCount) || 0)),
+                  ...(hu.topCommand ? { topCommand: hu.topCommand } : {}),
+                  ...(hu.source ? { source: hu.source } : {}),
+                  ...(Array.isArray(hu.jobIds) && hu.jobIds.length > 0 ? { jobIds: hu.jobIds } : {}),
+                },
+              });
+            }
+          }
+        } else if (anyV2 && hasLiveCompute) {
+          const fallbackHostKey =
+            Array.isArray(rawUser.activeHosts) && rawUser.activeHosts.length === 1 && rawUser.activeHosts[0]
+              ? rawUser.activeHosts[0]
+              : entry.collectorHost;
+          if (!agg.hostUsageByNode.has(fallbackHostKey)) {
+            agg.hostUsageByNode.set(fallbackHostKey, {
+              receivedMs,
+              usage: {
+                cpuCores: Math.round(uCpuCores * 100) / 100,
+                memGib: Math.round(uMemGib * 100) / 100,
+                gpuCards: uAiCards,
+                gpuVramMib: Math.round(uAiVram * 1024 * 10) / 10,
+                procCount: uProcs,
+                ...(rawUser.topCommand ? { topCommand: rawUser.topCommand } : {}),
+              },
+            });
           }
         }
         const cmdScore = uAiVram * 100 + uCpuCores;
@@ -750,8 +1046,15 @@ export function mergeCollectorSnapshots(
       continue;
     }
 
+    const hostUsageRecord: Record<string, HomeInfraUserHostUsage> = {};
+    for (const [hk, hv] of agg.hostUsageByNode.entries()) {
+      hostUsageRecord[hk] = hv.usage;
+    }
     mergedUserResources.push({
-      user: uname,
+      ...(agg.userId ? { userId: agg.userId } : {}),
+      ...(agg.account ? { account: agg.account } : {}),
+      ...(agg.displayName ? { displayName: agg.displayName } : {}),
+      user: agg.user,
       cpuCoresUsed,
       cpuPct,
       memUsedGib,
@@ -761,6 +1064,7 @@ export function mergeCollectorSnapshots(
       ...(breakdown.length > 0 ? { storageBreakdown: breakdown } : {}),
       procCount: agg.procCount,
       activeHosts: [...agg.activeHosts],
+      ...(Object.keys(hostUsageRecord).length > 0 ? { hostUsage: hostUsageRecord } : {}),
       ...(agg.topCommand ? { topCommand: agg.topCommand } : {}),
     });
   }
@@ -813,9 +1117,15 @@ export function mergeCollectorSnapshots(
     for (const cid of e.payload.criticalNodeIds ?? []) criticalUnion.add(cid);
   }
 
+  const mergedDomains = mergeCollectorDomains(domainInputs, nowMs);
+  const mergedHardwareGroups = [...hardwareGroupsById.values()];
   const mergedPayload: HomeInfraPayload = {
+    ...(anyV2 ? { schemaVersion: 2 as const } : {}),
     collectorHost: `${latestEntry.collectorHost} (+${sorted.length - 1})`.slice(0, 80),
     collectedAt: latestEntry.payload.collectedAt || latestEntry.receivedAt,
+    ...(mergedDomains ? { domains: mergedDomains } : {}),
+    ...(freshestScheduler ? { scheduler: freshestScheduler.scheduler } : {}),
+    ...(mergedHardwareGroups.length > 0 ? { hardwareGroups: mergedHardwareGroups } : {}),
     wan: latestEntry.payload.wan
       ? {
           ...latestEntry.payload.wan,
@@ -825,6 +1135,7 @@ export function mergeCollectorSnapshots(
     localNodes: mergedLocalNodes,
     sites: mergedSites,
     backups: mergedBackups,
+    ...(anyV2 && mergedPveHosts.length > 0 ? { nodes: mergedPveHosts } : {}),
     ...(mergedPveHosts.length > 0 ? { pveHosts: mergedPveHosts } : {}),
     ...(mergedStorageVolumes.length > 0 ? { storageVolumes: mergedStorageVolumes } : {}),
     ...(mergedUserResources.length > 0 ? { userResources: mergedUserResources } : {}),

@@ -276,6 +276,188 @@ def lookup_pid_owner(pid, pid_to_user):
     return "unknown"
 
 
+def _resolve_cgroup_cache_path():
+    custom = env_str("PROBE_CGROUP_STATE_FILE")
+    if custom:
+        return Path(custom).expanduser()
+    uid_num = getattr(os, "geteuid", lambda: 0)()
+    base_dir = Path("/run") if uid_num == 0 and os.access("/run", os.W_OK) else Path("/tmp")
+    return base_dir / ("opl-private-probe-cgroup-%s.json" % uid_num)
+
+
+def _atomic_write_json(target_path, data_obj):
+    parent = target_path.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = parent / (".%s.tmp.%s" % (target_path.name, os.getpid()))
+    payload_bytes = json.dumps(data_obj, ensure_ascii=False).encode("utf-8")
+    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, payload_bytes)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(str(tmp_path), str(target_path))
+
+
+def _read_linux_proc_stat_totals():
+    stat_file = ROOT_FS / "proc" / "stat"
+    if not stat_file.is_file():
+        return None
+    try:
+        first = stat_file.read_text(encoding="utf-8").splitlines()[0]
+        parts = first.split()
+        if not parts or parts[0] != "cpu":
+            return None
+        nums = [int(x) for x in parts[1:]]
+        total = sum(nums)
+        idle = nums[3] + (nums[4] if len(nums) > 4 else 0)
+        return total, idle
+    except Exception:
+        return None
+
+
+def collect_linux_cgroup_v2_user_stats(human_users, uid_to_user):
+    """Prefer Linux cgroup v2 cpu.stat (usage_usec delta) & memory.current per user/Slurm UID slice."""
+    cg_root = ROOT_FS / "sys" / "fs" / "cgroup"
+    if not (cg_root / "cgroup.controllers").is_file():
+        return None
+
+    ignored = get_ignored_users()
+    include_sys = env_str("PROBE_INCLUDE_SYSTEM_USERS") in ("1", "true", "yes")
+    uid_dirs = {}
+
+    user_slice = cg_root / "user.slice"
+    if user_slice.is_dir():
+        for child in user_slice.iterdir():
+            m = re.match(r"^user-(\d+)\.slice$", child.name)
+            if m and child.is_dir():
+                uid_dirs.setdefault(int(m.group(1)), []).append(child)
+
+    for slurm_parent in (cg_root / "slurm", cg_root / "system.slice"):
+        if not slurm_parent.is_dir():
+            continue
+        for uid_dir in slurm_parent.glob("**/uid_*"):
+            m = re.match(r"^uid_(\d+)$", uid_dir.name)
+            if m and uid_dir.is_dir():
+                uid_dirs.setdefault(int(m.group(1)), []).append(uid_dir)
+
+    if not uid_dirs:
+        return None
+
+    now_mono = time.time()
+    raw_usage_usec = {}
+    raw_mem_bytes = {}
+    raw_pids_cur = {}
+
+    for uid_num, dirs in uid_dirs.items():
+        usec_sum = 0
+        mem_sum = 0
+        pids_sum = 0
+        got_any = False
+        for d in dirs:
+            cpu_stat = d / "cpu.stat"
+            if cpu_stat.is_file():
+                try:
+                    for ln in cpu_stat.read_text(encoding="utf-8").splitlines():
+                        if ln.startswith("usage_usec "):
+                            usec_sum += max(0, int(ln.split()[1]))
+                            got_any = True
+                            break
+                except Exception:
+                    pass
+            mem_cur = d / "memory.current"
+            if mem_cur.is_file():
+                try:
+                    mem_sum += max(0, int(mem_cur.read_text(encoding="utf-8").strip()))
+                    got_any = True
+                except Exception:
+                    pass
+            pids_cur = d / "pids.current"
+            if pids_cur.is_file():
+                try:
+                    pids_sum += max(0, int(pids_cur.read_text(encoding="utf-8").strip()))
+                except Exception:
+                    pass
+        if got_any:
+            raw_usage_usec[str(uid_num)] = usec_sum
+            raw_mem_bytes[uid_num] = mem_sum
+            raw_pids_cur[uid_num] = pids_sum
+
+    if not raw_usage_usec and not raw_mem_bytes:
+        return None
+
+    cache_path = _resolve_cgroup_cache_path()
+    prev_ts = None
+    prev_usec = {}
+    if cache_path.is_file():
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            prev_ts = float(cached.get("ts") or 0.0)
+            prev_usec = cached.get("usageUsec") or {}
+        except Exception:
+            prev_ts = None
+
+    # If no recent tick state exists, take a brief 80ms local sample for instantaneous CPU rate
+    dt_sec = (now_mono - prev_ts) if (prev_ts and 0.05 <= (now_mono - prev_ts) <= 900.0) else 0.0
+    if dt_sec <= 0.0:
+        prev_usec = dict(raw_usage_usec)
+        time.sleep(0.08)
+        now_mono = time.time()
+        dt_sec = max(0.05, now_mono - (now_mono - 0.08))
+        for uid_num, dirs in uid_dirs.items():
+            usec_sum = 0
+            for d in dirs:
+                cpu_stat = d / "cpu.stat"
+                if cpu_stat.is_file():
+                    try:
+                        for ln in cpu_stat.read_text(encoding="utf-8").splitlines():
+                            if ln.startswith("usage_usec "):
+                                usec_sum += max(0, int(ln.split()[1]))
+                                break
+                    except Exception:
+                        pass
+            raw_usage_usec[str(uid_num)] = usec_sum
+
+    try:
+        _atomic_write_json(cache_path, {"ts": now_mono, "usageUsec": raw_usage_usec})
+    except Exception:
+        pass
+
+    out_stats = {}
+    for uid_num in set(int(k) for k in raw_usage_usec.keys()) | set(raw_mem_bytes.keys()):
+        uname = uid_to_user.get(uid_num)
+        if not uname and pwd is not None:
+            try:
+                uname = pwd.getpwuid(uid_num).pw_name
+            except Exception:
+                uname = None
+        if not uname:
+            if uid_num < 1000 and not include_sys:
+                continue
+            uname = "uid_%d" % uid_num
+        if uname in ignored and not include_sys:
+            continue
+        is_human = (
+            uname in human_users
+            or uid_num >= 1000
+            or include_sys
+        )
+        delta_usec = max(0, raw_usage_usec.get(str(uid_num), 0) - int(prev_usec.get(str(uid_num), 0)))
+        cpu_pct = (delta_usec / (dt_sec * 1_000_000.0)) * 100.0 if dt_sec > 0 else 0.0
+        rss_kib = int(round(raw_mem_bytes.get(uid_num, 0) / 1024.0))
+        if not is_human and not (uname == "root" and cpu_pct >= 50.0):
+            continue
+        out_stats[uname] = {
+            "cpuPct": round(cpu_pct, 2),
+            "rssKib": rss_kib,
+            "procCount": max(0, int(raw_pids_cur.get(uid_num, 0))),
+            "topCpu": round(cpu_pct, 2),
+            "topCommand": "",
+            "source": "cgroup_v2",
+        }
+    return out_stats
+
+
 def collect_process_table(human_users):
     sys_name = platform.system().lower()
     ps_cmd = (
@@ -337,6 +519,22 @@ def collect_process_table(human_users):
             rec["topCpu"] = pcpu
             rec["topCommand"] = cmd_base
 
+    if sys_name == "linux":
+        uid_to_user = {}
+        if pwd is not None:
+            try:
+                for pw in pwd.getpwall():
+                    uid_to_user[pw.pw_uid] = pw.pw_name
+            except Exception:
+                pass
+        cg_stats = collect_linux_cgroup_v2_user_stats(human_users, uid_to_user)
+        if isinstance(cg_stats, dict) and cg_stats:
+            for uname, cg_rec in cg_stats.items():
+                ps_rec = user_stats.get(uname, {})
+                cg_rec["topCommand"] = ps_rec.get("topCommand") or cg_rec.get("topCommand") or ""
+                if cg_rec["procCount"] <= 0:
+                    cg_rec["procCount"] = int(ps_rec.get("procCount", 0))
+                user_stats[uname] = cg_rec
     return pid_to_user, user_stats
 
 
@@ -432,16 +630,39 @@ def read_ai_accelerators(mem_total_mib, mem_avail_mib, pid_to_user):
             except Exception:
                 pass
 
+            is_service_node = env_str("PROBE_NODE_MODE").strip().lower() == "inference_service"
+            attr_source = "cgroup_v2" if (ROOT_FS / "sys" / "fs" / "cgroup" / "cgroup.controllers").is_file() else "procfs"
             for g in gpus:
                 g_idx = g["index"]
                 g.pop("_uuid", None)
                 g["activeProcs"] = per_gpu_procs.get(g_idx, 0)
+                util_v = float(g.get("utilPct") or 0.0)
+                vu_v = float(g.get("vramUsedMib") or 0.0)
+                vt_v = float(g.get("vramTotalMib") or 0.0)
+                vpct_v = (vu_v / vt_v * 100.0) if vt_v > 0 else 0.0
+                if is_service_node:
+                    g["state"] = "service"
+                elif util_v < 15.0 and vpct_v < 15.0:
+                    g["state"] = "free"
+                elif util_v <= 5.0 and (vpct_v >= 15.0 or vu_v >= 2048.0):
+                    g["state"] = "hold"
+                else:
+                    g["state"] = "active"
                 owners_map = per_gpu_user_mib.get(g_idx, {})
                 if owners_map:
                     sorted_owners = sorted(owners_map.items(), key=lambda kv: kv[1], reverse=True)
                     g["owners"] = [
                         ("%s (%.1fG)" % (u, m / 1024.0)) if m >= 100 else u
                         for u, m in sorted_owners[:4]
+                    ]
+                    g["ownerDetails"] = [
+                        {
+                            "userId": u,
+                            "displayName": u,
+                            "vramMib": round(float(m), 1),
+                            "source": attr_source,
+                        }
+                        for u, m in sorted_owners
                     ]
                 else:
                     g.pop("owners", None)
@@ -737,10 +958,20 @@ def collect_storage_volumes(hostname, disks_spec, mount_table):
             pct = round((du.used / du.total) * 100.0, 1)
             if pct >= 92.0:
                 any_degraded = True
+            cap_label = ("%.1f TiB" % (total_gib / 1024.0)) if total_gib >= 1024.0 else ("%.0f GiB" % total_gib)
+            bracket_m = re.match(r"^(.*?)\s*\[([^\]]+)\]\s*$", label)
+            short_title = bracket_m.group(1).strip() if bracket_m else label
+            health_tag = bracket_m.group(2).strip() if bracket_m else ""
             vol_entry = {
                 "id": ("vol-%s-%s" % (slugify(hostname), slugify(label)))[:48],
                 "mount": mount_str,
                 "label": label,
+                "shortTitle": short_title,
+                "fullTitle": "%s (%s)" % (short_title, cap_label) if cap_label not in short_title else short_title,
+                "capacityLabel": cap_label,
+                "healthTag": health_tag,
+                "onlineNodes": 1,
+                "totalNodes": 1,
                 "usedGib": used_gib,
                 "totalGib": total_gib,
                 "usedPct": pct,
@@ -913,7 +1144,21 @@ def build_user_resources_list(hostname, user_proc_stats, user_ai_stats, user_sto
             continue
 
         display_user = "root (容器/系统)" if uname == "root" else uname
+        top_cmd = str(p.get("topCommand") or "")
+        attr_src = str(p.get("source") or ("cgroup_v2" if (ROOT_FS / "sys" / "fs" / "cgroup" / "cgroup.controllers").is_file() else "ps"))
+        host_usage_entry = {
+            "cpuCores": cpu_cores,
+            "memGib": mem_gib,
+            "gpuCards": ai_cards,
+            "gpuVramMib": round(float(a.get("vramMib", 0.0)), 1),
+            "procCount": proc_cnt,
+            "source": attr_src,
+        }
+        if top_cmd:
+            host_usage_entry["topCommand"] = top_cmd
         entry = {
+            "userId": uname,
+            "displayName": display_user,
             "user": display_user,
             "cpuCoresUsed": cpu_cores,
             "cpuPct": cpu_pct,
@@ -923,10 +1168,12 @@ def build_user_resources_list(hostname, user_proc_stats, user_ai_stats, user_sto
             "storageUsedGib": storage_gib,
             "procCount": proc_cnt,
             "activeHosts": [hostname],
+            "hostUsage": {
+                hostname: host_usage_entry,
+            },
         }
         if s_items:
             entry["storageBreakdown"] = s_items
-        top_cmd = str(p.get("topCommand") or "")
         if top_cmd:
             entry["topCommand"] = top_cmd
         rows.append(entry)
@@ -941,7 +1188,7 @@ def build_user_resources_list(hostname, user_proc_stats, user_ai_stats, user_sto
         ),
         reverse=True,
     )
-    return rows[:50]
+    return rows
 
 
 def read_host_vitals():
@@ -952,6 +1199,13 @@ def read_host_vitals():
 
     cpu_count = max(1, os.cpu_count() or 1)
     cpu_pct = round(min(100.0, (load1 / cpu_count) * 100.0), 1)
+    s1 = _read_linux_proc_stat_totals()
+    if s1 is not None:
+        time.sleep(0.05)
+        s2 = _read_linux_proc_stat_totals()
+        if s2 is not None and (s2[0] - s1[0]) > 0:
+            busy_delta = max(0, (s2[0] - s1[0]) - (s2[1] - s1[1]))
+            cpu_pct = round(min(100.0, (busy_delta / float(s2[0] - s1[0])) * 100.0), 1)
     mem_total_mib = 0.0
     mem_avail_mib = 0.0
     temp_c = None
@@ -1476,6 +1730,7 @@ def build_payload():
         "ok": True,
         "state": "degraded" if host_degraded else "operational",
         "cpuCoresTotal": vitals["cpuCount"],
+        "cpuUtilPct1m": vitals["cpuPct"],
         "load1": vitals["load1"],
         "load5": vitals["load5"],
         "load15": vitals["load15"],
@@ -1491,9 +1746,40 @@ def build_payload():
     if storage_volumes:
         host_vitals_entry["storageVolumes"] = storage_volumes
 
+    has_accel = any(g.get("vendor") != "apple" for g in (vitals.get("gpus") or []))
+    hw_group = {
+        "id": "hw-accel" if has_accel else "hw-cpu",
+        "displayName": "Accelerator Nodes" if has_accel else "CPU Compute Nodes",
+        "kind": "accelerator" if has_accel else "cpu",
+        "nodeIds": [host_node_id],
+        "specSummary": ("%d GPUs · %dC" % (len(vitals.get("gpus") or []), vitals["cpuCount"]))
+        if has_accel
+        else ("%d Cores" % vitals["cpuCount"]),
+    }
+    host_vitals_entry["hardwareGroup"] = hw_group["id"]
+    node_mode_env = env_str("PROBE_NODE_MODE").strip().lower()
+    if node_mode_env in ("interactive", "inference_service"):
+        host_vitals_entry["nodeMode"] = node_mode_env
+
     payload = {
+        "schemaVersion": 2,
         "collectorHost": hostname,
         "collectedAt": now_iso,
+        "domains": {
+            "compute": {
+                "collectedAt": now_iso,
+                "status": "degraded" if host_degraded else "ok",
+                "staleAfterSec": 600,
+                "error": "high_host_watermark" if host_degraded else "",
+            },
+            "storage": {
+                "collectedAt": now_iso,
+                "status": "degraded" if extra_disk_degraded else "ok",
+                "staleAfterSec": 1800,
+                "error": "volume_degraded_or_unmounted" if extra_disk_degraded else "",
+            },
+        },
+        "hardwareGroups": [hw_group],
         "wan": {
             "status": "online" if wan_rtt is not None else "unknown",
             "downloadMbps": None,
@@ -1505,6 +1791,7 @@ def build_payload():
         "localNodes": local_nodes,
         "sites": sites,
         "backups": backups,
+        "nodes": [host_vitals_entry],
         "pveHosts": [host_vitals_entry],
         "storageVolumes": storage_volumes,
         "userResources": user_resources,

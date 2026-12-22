@@ -197,7 +197,7 @@ describe("Wave 5 Explicit State-Machine & Concurrent Persistence Regressions (SM
       {
         collectorHost: "pve-home",
         collectedAt: "2026-12-11T01:00:00Z",
-        localNodes: [{ id: "n1", name: "Node 1", category: "pve", ip: "10.0.0.2", ok: true, state: "operational", latencyMs: 1, summary: "ok" }],
+        localNodes: [{ id: "n1", name: "Node 1", category: "pve", ip: "192.0.2.2", ok: true, state: "operational", latencyMs: 1, summary: "ok" }],
         sites: [],
         backups: [],
       },
@@ -379,7 +379,7 @@ describe("Wave 5 Explicit State-Machine & Concurrent Persistence Regressions (SM
         "POST",
         "/api/ingest/home-infra",
         { "content-type": "application/json" },
-        JSON.stringify({ collectorHost: "ops-mgt-ha", collectedAt: "2026-12-13T08:00:00Z", localNodes: [], sites: [] }),
+        JSON.stringify({ collectorHost: "ctrl-ha", collectedAt: "2026-12-13T08:00:00Z", localNodes: [], sites: [] }),
       );
       expect(fencedIngest.status).toBe(503);
     } finally {
@@ -683,8 +683,8 @@ describe("Wave 5 Explicit State-Machine & Concurrent Persistence Regressions (SM
     const { token } = (await tokResp.json()) as { token: string };
 
     for (const [host, ip] of [
-      ["gpu-old", "10.20.0.11"],
-      ["gpu-live", "10.20.0.12"],
+      ["gpu-old", "192.0.2.11"],
+      ["gpu-live", "192.0.2.12"],
     ] as const) {
       const ing = await callThroughEdge("/api/ingest/home-infra", {
         method: "POST",

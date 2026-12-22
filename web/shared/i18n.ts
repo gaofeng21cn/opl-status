@@ -158,11 +158,14 @@ const DYNAMIC_EXACT_MAP: Readonly<Record<string, string>> = {
   "NVMe 暂存盘": "NVMe Scratch",
   "生信高速盘": "Bioinfo Fast Scratch",
   "AI 主工作池 (NFSv4)": "AI Primary Workspace Pool (NFSv4)",
-  "生信活跃分析池 (ICFS)": "Bioinfo Active Analysis Pool (ICFS)",
+  "分布式算力主工作池 #2": "Distributed Primary Workspace Pool #2",
+  "分布式基因活跃分析池 #1": "Distributed Bioinfo Active Pool #1",
+  "生信活跃分析池 (分布式文件系统)": "Bioinfo Active Analysis Pool (Distributed FS)",
   "只读冷归档存储池 (ZFS)": "Read-Only Cold Archive Pool (ZFS)",
+  "企业级冷归档阵列": "Enterprise Cold Archive Array",
   "Slurm 统一调度与记账 (6节点 · 960核)": "Slurm Unified Scheduler & Accounting (6 Nodes · 960c)",
-  "FreeIPA 统一身份双主 HA (ipa-01/02)": "FreeIPA Unified Identity Dual-Master HA (ipa-01/02)",
-  "边界出网代理与内网云台 (svc-edge-01)": "Edge Outbound Proxy & Intranet Cloud (svc-edge-01)",
+  "FreeIPA 统一身份双主 HA (id-ha-01/02)": "FreeIPA Unified Identity Dual-Master HA (id-ha-01/02)",
+  "边界出网代理与内网云台 (edge-gw-01)": "Edge Outbound Proxy & Intranet Cloud (edge-gw-01)",
   "公共双模型推理 API (4+4 Blackwell)": "Public Dual-Model Inference API (4+4 Blackwell)",
   "双主容器在线 · Kerberos / LDAP / HBAC 准入": "Dual-master containers online · Kerberos / LDAP / HBAC",
   "身份容器状态待核验": "Identity container status pending check",
@@ -181,9 +184,9 @@ const DYNAMIC_EXACT_MAP: Readonly<Record<string, string>> = {
   "公共应用": "Shared Apps",
   "Slurm 调度": "Slurm",
   "已纳管 · 支持 sbatch / srun": "Managed · sbatch / srun ready",
-  "207.0/24 科研计算与存储高速平面": "207.0/24 High-Speed Compute & Storage Fabric",
-  "由 ops-mgt-01/02 HA (VIP 207.86) 集中只读清洗上报（已过滤底层存储控面与带外网）":
-    "Centralized read-only telemetry via ops-mgt-01/02 HA (VIP 207.86; storage control plane & OOB filtered)",
+  "10GbE 科研计算与存储高速平面": "10GbE High-Speed Compute & Storage Fabric",
+  "由控制面双机 HA 集中只读清洗上报（已过滤底层存储控面与带外网）":
+    "Centralized read-only telemetry via HA control plane (storage control plane & OOB filtered)",
   "课题组代码与实验结果每日冷备（示例）": "Daily Lab Code & Results Cold Backup (Sample)",
   "推荐写入：多模态影像、大模型权重与活跃 AI 工作区":
     "Recommended write target: multimodal imaging, LLM weights, and active AI workspaces",
@@ -213,20 +216,20 @@ function translatePlanningSuffix(raw: string): string {
 export function compactStorageVolumeLabel(raw: string): string {
   const s = (raw ?? "").trim();
   if (!s) return "";
-  if (s.includes("ICFS#1")) {
-    return getOplLang() === "en" ? "ICFS#1 (2PB)" : "ICFS#1 (2PB)";
+  if (s.includes("活跃分析池 #1") || s.includes("Active Pool #1")) {
+    return getOplLang() === "en" ? "BioPool#1 (2PB)" : "活跃池#1 (2PB)";
   }
-  if (s.includes("ICFS#2")) {
-    return getOplLang() === "en" ? "ICFS#2 (ydcloud)" : "ICFS#2 (ydcloud)";
+  if (s.includes("主工作池 #2") || s.includes("Primary Pool #2")) {
+    return getOplLang() === "en" ? "WorkPool#2" : "主工作池#2";
   }
-  if (s.includes("stor-arch-z01") || s.includes("冷归档库 #1")) {
+  if (s.includes("冷归档库 #1") || s.includes("Cold Archive #1")) {
     return getOplLang() === "en" ? "ZFS-Arch#1" : "ZFS归档#1";
   }
-  if (s.includes("stor-arch-z02") || s.includes("冷归档库 #2")) {
+  if (s.includes("冷归档库 #2") || s.includes("Cold Archive #2")) {
     return getOplLang() === "en" ? "ZFS-Arch#2" : "ZFS归档#2";
   }
-  if (s.includes("Dell R740XD")) {
-    return getOplLang() === "en" ? "Dell-Arch" : "Dell归档池";
+  if (s.includes("企业级冷归档阵列") || s.includes("冷归档阵列")) {
+    return getOplLang() === "en" ? "Cold-Arch#3" : "冷归档阵列";
   }
   return localizeDynamicText(s);
 }
@@ -416,12 +419,11 @@ export function localizeDynamicText(raw: string | null | undefined, serviceNameE
     .replace(/\[已脱敏\]/g, "[redacted]")
     .replace(/\s*\[休眠待归档\]/g, " [Dormant]")
     .replace(/（示例预览）/g, " (Sample Preview)")
-    .replace(/高峰课题组知识城计算与存储集群/g, "FengGaoLab Compute & Storage Cluster")
-    .replace(/高峰课题组计算与存储集群/g, "FengGaoLab Compute & Storage Cluster")
-    .replace(/ICFS#2 AI 主工作池/g, "ICFS#2 AI Primary Pool")
-    .replace(/ICFS#1 基因\/ARGO 活跃池/g, "ICFS#1 Bio/ARGO Active Pool")
+    .replace(/共享科研计算与存储集群/g, "Shared Research Compute & Storage Cluster")
+    .replace(/分布式算力主工作池 #2/g, "Distributed Primary Workspace Pool #2")
+    .replace(/分布式基因活跃分析池 #1/g, "Distributed Bioinfo Active Pool #1")
     .replace(/ZFS 冷归档库/g, "ZFS Cold Archive")
-    .replace(/Dell R740XD 冷归档组/g, "Dell R740XD Cold Archive")
+    .replace(/企业级冷归档阵列/g, "Enterprise Cold Archive Array")
     .replace(/\((\d+\/\d+)台在线\)/g, "($1 online)")
     .replace(/标准池\s*/g, "Std Pool ")
     .replace(/标准 CPU 池/g, "Standard CPU Pool")
