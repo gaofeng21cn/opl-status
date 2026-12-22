@@ -1349,14 +1349,14 @@ function deriveV3RunnerState(v3: AutoCastV3DashboardSnapshot): "idle" | "running
 }
 
 const V3_ACTION_LABELS: Record<string, { zh: string; en: string; stageId: string; stageIndex: number; cat: AutoCastLiveFloorCategory }> = {
-  build_audio: { zh: "AI 配音合成", en: "AI Voiceover", stageId: "audio", stageIndex: 1, cat: "remake" },
-  build_srt: { zh: "字幕时间轴对齐", en: "Subtitle Alignment", stageId: "srt", stageIndex: 2, cat: "remake" },
-  build_video: { zh: "画面渲染封装", en: "Video Rendering", stageId: "video", stageIndex: 3, cat: "remake" },
-  build_cover: { zh: "封面封装与质检", en: "Cover & QA Seal", stageId: "cover", stageIndex: 4, cat: "remake" },
-  publish_new: { zh: "新片首发", en: "New Premiere", stageId: "publish", stageIndex: 5, cat: "new_publish" },
-  swap_cover: { zh: "原位换封面", en: "Cover Swap", stageId: "publish", stageIndex: 5, cat: "in_place_update" },
-  swap_video: { zh: "原位换视频", en: "Video Swap", stageId: "publish", stageIndex: 5, cat: "in_place_update" },
-  republish_deleted: { zh: "重发修复", en: "Republish Repair", stageId: "publish", stageIndex: 5, cat: "in_place_update" },
+  build_audio: { zh: "AI 配音合成", en: "AI Voiceover", stageId: "audio", stageIndex: 4, cat: "remake" },
+  build_srt: { zh: "字幕时间轴对齐", en: "Subtitle Alignment", stageId: "srt", stageIndex: 5, cat: "remake" },
+  build_video: { zh: "画面渲染封装", en: "Video Rendering", stageId: "video", stageIndex: 6, cat: "remake" },
+  build_cover: { zh: "封面封装与质检", en: "Cover & QA Seal", stageId: "cover", stageIndex: 7, cat: "remake" },
+  publish_new: { zh: "新片首发", en: "New Premiere", stageId: "publish", stageIndex: 8, cat: "new_publish" },
+  swap_cover: { zh: "原位换封面", en: "Cover Swap", stageId: "publish", stageIndex: 8, cat: "in_place_update" },
+  swap_video: { zh: "原位换视频", en: "Video Swap", stageId: "publish", stageIndex: 8, cat: "in_place_update" },
+  republish_deleted: { zh: "重发修复", en: "Republish Repair", stageId: "publish", stageIndex: 8, cat: "in_place_update" },
 };
 
 const V3_STAGE_WORD_REPLACEMENTS: Array<[RegExp, string, string]> = [
@@ -1375,7 +1375,7 @@ function mapV3ActionToStageMeta(actionKind: string): { stageId: string; stageInd
   if (hit) {
     return { stageId: hit.stageId, stageIndex: hit.stageIndex, label: hit.zh, labelEn: hit.en, cat: hit.cat };
   }
-  return { stageId: "video", stageIndex: 3, label: actionKind || "处理中", labelEn: actionKind || "Processing", cat: "remake" };
+  return { stageId: "video", stageIndex: 6, label: actionKind || "处理中", labelEn: actionKind || "Processing", cat: "remake" };
 }
 
 function resolveV3AccountLabels(
@@ -1414,6 +1414,9 @@ function classifyV3Bottleneck(b: { code?: string; kind?: string; level?: string 
 
 function normalizeV3StageIdFromActionOrStage(raw: string): string {
   const clean = String(raw || "").trim().toLowerCase();
+  if (clean === "research") return "research";
+  if (clean === "script" || clean === "storyboard") return "script";
+  if (clean === "assets" || clean === "asset") return "assets";
   if (clean === "build_audio" || clean === "audio") return "audio";
   if (clean === "build_srt" || clean === "srt") return "srt";
   if (clean === "build_video" || clean === "video") return "video";
@@ -3079,6 +3082,51 @@ export function normalizeV3SnapshotToLiveFloor(
   const alignPct = cc.total_active > 0 ? ((cc.aligned_count / cc.total_active) * 100).toFixed(1) : "100.0";
   const nextWindowIso = computeNextDailyWindowIso(collectedAtIso);
 
+  const totalSeriesCount =
+    accts.reduce((acc, a) => acc + Number(a.series_count || 0), 0) ||
+    (snap.overview?.series?.length ?? 0);
+  const totalPlannedEps = accts.reduce((acc, a) => acc + Number(a.total_planned || 0), 0);
+  const pp = snap.preprod;
+  const ppResearch = pp?.research;
+  const ppScript = pp?.script;
+  const ppAssets = pp?.assets;
+
+  const researchActive = Number(ppResearch?.active_count || 0);
+  const researchQueued = Number(ppResearch?.queued_count ?? totalPlannedEps);
+  const researchBlocked = Number(ppResearch?.blocked_count || 0);
+  const researchSeriesCovered = Number(ppResearch?.series_covered ?? totalSeriesCount);
+  const researchSummaryZh = ppResearch?.summary || `已立项并建档 ${researchSeriesCovered} 季`;
+  const researchSummaryEn = ppResearch?.summary_en || `${researchSeriesCovered} series documented`;
+
+  const scriptActive = Number(ppScript?.active_count || 0);
+  const scriptQueued = Number(ppScript?.queued_count ?? cc.blocked_compliance_count);
+  const scriptBlocked = Number(ppScript?.blocked_count ?? cc.blocked_compliance_count);
+  const scriptEpsReady = Number(ppScript?.episodes_ready ?? Math.max(0, cc.total_active - cc.blocked_compliance_count));
+  const scriptSummaryZh = ppScript?.summary || `脚本与合规就绪 ${scriptEpsReady} / ${cc.total_active} 集`;
+  const scriptSummaryEn = ppScript?.summary_en || `${scriptEpsReady} / ${cc.total_active} scripts & compliance ready`;
+
+  const assetsActive = Number(ppAssets?.active_count || 0);
+  const assetsQueued = Number(ppAssets?.queued_count || 0);
+  const assetsBlocked = Number(ppAssets?.blocked_count || 0);
+  const assetsCuratedTotal = Number(ppAssets?.curated_assets_total || 0);
+  const assetsSummaryZh =
+    ppAssets?.summary ||
+    (assetsCuratedTotal > 0 ? `已策展素材 ${assetsCuratedTotal} 件` : "角色与场景剪纸素材已就绪");
+  const assetsSummaryEn =
+    ppAssets?.summary_en ||
+    (assetsCuratedTotal > 0 ? `${assetsCuratedTotal} curated assets` : "Character & scene cutout assets ready");
+
+  const preprodTasks = Array.isArray(pp?.tasks)
+    ? pp!.tasks!.map((t) => {
+        const lbl = resolveV3AccountLabels(t.account_id, snap);
+        return {
+          ...t,
+          account_display_name: t.account_display_name || lbl.displayName,
+          account_display_name_en: t.account_display_name_en || lbl.displayNameEn,
+        };
+      })
+    : [];
+
   return {
     schema: "opl.autocast.dashboard_snapshot.v3",
     collectorHost: (typeof snap.collectorHost === "string" && snap.collectorHost.trim()) || "OPL-V3-STATE-HUB",
@@ -3150,8 +3198,66 @@ export function normalizeV3SnapshotToLiveFloor(
     },
     stages: [
       {
-        id: "audio",
+        id: "research",
         index: 1,
+        phase: "preprod",
+        name: "选题调研与证据",
+        nameEn: "Research & Evidence",
+        activeCount: researchActive,
+        queuedCount: researchQueued,
+        completedToday: researchSeriesCovered,
+        completedWindowLabel: `已建档 ${researchSeriesCovered} 季`,
+        completedWindowLabelEn: `${researchSeriesCovered} series ready`,
+        capacitySlots: Math.max(1, researchActive + researchQueued),
+        bottleneck: researchBlocked > 0,
+        bottleneckKind: researchBlocked > 0 ? "error" : null,
+        bottleneckLabel: researchBlocked > 0 ? "有阻塞" : null,
+        bottleneckLabelEn: researchBlocked > 0 ? "BLOCKED" : null,
+        detail: researchSummaryZh,
+        detailEn: researchSummaryEn,
+      },
+      {
+        id: "script",
+        index: 2,
+        phase: "preprod",
+        name: "脚本与分镜编写",
+        nameEn: "Script & Storyboard",
+        activeCount: scriptActive,
+        queuedCount: scriptQueued,
+        completedToday: scriptEpsReady,
+        completedWindowLabel: `合规就绪 ${scriptEpsReady} 集`,
+        completedWindowLabelEn: `${scriptEpsReady} eps ready`,
+        capacitySlots: Math.max(1, scriptActive + scriptQueued),
+        bottleneck: scriptBlocked > 0,
+        bottleneckKind: scriptBlocked > 0 ? "error" : null,
+        bottleneckLabel: scriptBlocked > 0 ? "待修合规" : null,
+        bottleneckLabelEn: scriptBlocked > 0 ? "COMPLIANCE" : null,
+        detail: scriptSummaryZh,
+        detailEn: scriptSummaryEn,
+      },
+      {
+        id: "assets",
+        index: 3,
+        phase: "preprod",
+        name: "视觉与剪纸素材",
+        nameEn: "Visual & Cutout Assets",
+        activeCount: assetsActive,
+        queuedCount: assetsQueued,
+        completedToday: assetsCuratedTotal,
+        completedWindowLabel: assetsCuratedTotal > 0 ? `素材库 ${assetsCuratedTotal} 件` : "素材已就绪",
+        completedWindowLabelEn: assetsCuratedTotal > 0 ? `${assetsCuratedTotal} assets` : "Assets ready",
+        capacitySlots: Math.max(1, assetsActive + assetsQueued),
+        bottleneck: assetsBlocked > 0,
+        bottleneckKind: assetsBlocked > 0 ? "error" : null,
+        bottleneckLabel: assetsBlocked > 0 ? "缺素材" : null,
+        bottleneckLabelEn: assetsBlocked > 0 ? "MISSING" : null,
+        detail: assetsSummaryZh,
+        detailEn: assetsSummaryEn,
+      },
+      {
+        id: "audio",
+        index: 4,
+        phase: "production",
         name: "AI 配音合成",
         nameEn: "AI Voiceover",
         activeCount: audioActive,
@@ -3167,7 +3273,8 @@ export function normalizeV3SnapshotToLiveFloor(
       },
       {
         id: "srt",
-        index: 2,
+        index: 5,
+        phase: "production",
         name: "字幕时间轴对齐",
         nameEn: "Subtitle Alignment",
         activeCount: srtActive,
@@ -3183,7 +3290,8 @@ export function normalizeV3SnapshotToLiveFloor(
       },
       {
         id: "video",
-        index: 3,
+        index: 6,
+        phase: "production",
         name: "画面渲染封装",
         nameEn: "Video Rendering",
         activeCount: videoActive,
@@ -3199,9 +3307,10 @@ export function normalizeV3SnapshotToLiveFloor(
       },
       {
         id: "cover",
-        index: 4,
-        name: "封面封装与质检",
-        nameEn: "Cover & QA Seal",
+        index: 7,
+        phase: "production",
+        name: "封面质检与入库",
+        nameEn: "Cover, QA & Vault",
         activeCount: coverActive,
         queuedCount: totalBuildCover,
         avgDurationSec: coverAvg,
@@ -3215,7 +3324,8 @@ export function normalizeV3SnapshotToLiveFloor(
       },
       {
         id: "publish",
-        index: 5,
+        index: 8,
+        phase: "production",
         name: "平台发布与同步",
         nameEn: "Platform Live Sync",
         activeCount: pubActiveCount,
@@ -3238,6 +3348,7 @@ export function normalizeV3SnapshotToLiveFloor(
     ...(inPlaceSchedule.length > 0 ? { inPlaceSchedule } : {}),
     ...(premiereSchedule.length > 0 ? { premiereSchedule } : {}),
     ...(mappedAlerts.length > 0 ? { alerts: mappedAlerts } : {}),
+    ...(preprodTasks.length > 0 ? { preprodTasks } : {}),
     v3Snapshot: snap,
   };
 }
