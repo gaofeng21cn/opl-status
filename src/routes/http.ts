@@ -2,6 +2,20 @@ import { decodeBase64Flexible } from "../alerts/hpke.ts";
 import { getActiveSession, isAuthorizedAdmin, timingSafeEqualStrings } from "../auth/oidc.ts";
 import type { DegradedModeInfo, Env, UserSession } from "../types.ts";
 
+export const FACTORY_3D_CSP =
+  "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' blob: https://cloudflareinsights.com; frame-ancestors 'self'; base-uri 'self'";
+
+export function factory3dSecurityHeaders(contentType: string, cacheControl = "private, no-store"): Headers {
+  return new Headers({
+    "Content-Type": contentType,
+    "Cache-Control": cacheControl,
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "SAMEORIGIN",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Content-Security-Policy": FACTORY_3D_CSP,
+  });
+}
+
 export function securityHeaders(contentType: string, cacheControl = "private, no-store"): Headers {
   return new Headers({
     "Content-Type": contentType,

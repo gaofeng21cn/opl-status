@@ -7,7 +7,7 @@ import deployConfig from "../../config/deploy.config.json" with { type: "json" }
 import { handleHttpRequest, handleScheduledRun } from "../api.ts";
 import { timingSafeEqualStrings } from "../auth/oidc.ts";
 import { CAPABILITIES_CONFIG, INSTANCE_CONFIG } from "../catalog.ts";
-import { securityHeaders } from "../routes/http.ts";
+import { factory3dSecurityHeaders } from "../routes/http.ts";
 import type { Env } from "../types.ts";
 import { GcsGenerationConflictError, GcsSqliteStore } from "./gcs-store.ts";
 
@@ -59,7 +59,7 @@ export function tryServeFactory3dNodeAsset(
   const ext = path.extname(targetPath).toLowerCase();
   const contentType = STATIC_MIME_TYPES[ext] ?? "application/octet-stream";
   const isImmutable = pathname.includes("/assets/") || pathname.includes("/models/");
-  const headers = securityHeaders(
+  const headers = factory3dSecurityHeaders(
     contentType,
     isImmutable ? "public, max-age=31536000, immutable" : "no-cache, must-revalidate",
   );

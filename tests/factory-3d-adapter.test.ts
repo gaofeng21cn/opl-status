@@ -6,6 +6,7 @@ import { adaptSnapshotToFactory, computeFlowSpeed } from "../factory-3d/src/data
 import { DEMO_BASE_SNAPSHOT } from "../factory-3d/src/data/fallbackSnapshot.ts";
 import { SCENE_PRESETS } from "../factory-3d/src/data/presets.ts";
 import { tryServeFactory3dNodeAsset } from "../src/node/server.ts";
+import { securityHeaders } from "../src/routes/http.ts";
 
 describe("AutoCast 3D Workshop adapter & static asset routing", () => {
   const tempDirs: string[] = [];
@@ -80,6 +81,14 @@ describe("AutoCast 3D Workshop adapter & static asset routing", () => {
     const html = tryServeFactory3dNodeAsset(new URL("https://status.example.com/autocast/3d/"), "GET", tmp);
     expect(html?.status).toBe(200);
     expect(html?.headers.get("Content-Type")).toContain("text/html");
+    expect(html?.headers.get("X-Frame-Options")).toBe("SAMEORIGIN");
+    expect(html?.headers.get("Content-Security-Policy")).toContain("frame-ancestors 'self'");
+    expect(html?.headers.get("Content-Security-Policy")).toContain("'wasm-unsafe-eval'");
+
+    const rootHeaders = securityHeaders("text/html; charset=utf-8");
+    expect(rootHeaders.get("X-Frame-Options")).toBe("DENY");
+    expect(rootHeaders.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
+    expect(rootHeaders.get("Content-Security-Policy")).not.toContain("wasm-unsafe-eval");
 
     const glb = tryServeFactory3dNodeAsset(
       new URL("https://status.example.com/autocast/3d/models/worker.glb"),

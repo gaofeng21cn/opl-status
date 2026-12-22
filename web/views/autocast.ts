@@ -16,7 +16,7 @@ import { bindAutoCastLiveFloorEvents, buildAutoCastLiveFloorHtml } from "./autoc
 
 export type AutoCastSeriesFilter = "delivered" | "all" | "backlog" | "popular";
 export type AutoCastTopicSort = "inventory" | "views" | "saves";
-export type AutoCastViewMode = "overview" | "factory";
+export type AutoCastViewMode = "overview" | "factory" | "workshop3d";
 export type AutoCastLiveTransport = "local_sse" | "cloud_pulse" | "snapshot";
 
 export interface AutoCastPageState {
@@ -539,10 +539,15 @@ export function renderAutoCastPage(
     return;
   }
 
-  const viewMode: AutoCastViewMode = state.viewMode === "factory" ? "factory" : "overview";
+  const viewMode: AutoCastViewMode =
+    state.viewMode === "factory"
+      ? "factory"
+      : state.viewMode === "workshop3d"
+        ? "workshop3d"
+        : "overview";
   const activeStreamsCount = ac.liveFloor?.activeWorkCount ?? (runnerActive ? 1 : 0);
   const modeSwitcherHtml = `
-    <div class="ac-mode-bar" role="tablist" aria-label="${esc(tr("账号总览与实时制作进度切换", "Matrix Overview vs Live Progress Switcher"))}">
+    <div class="ac-mode-bar" role="tablist" aria-label="${esc(tr("账号总览、实时制作与三维工坊切换", "Matrix Overview, Live Progress & 3D Workshop Switcher"))}">
       <div class="ac-mode-tabs">
         <button type="button" role="tab" class="ac-mode-tab ${viewMode === "overview" ? "is-active" : ""}" data-ac-view-mode="overview" aria-selected="${viewMode === "overview" ? "true" : "false"}">
           <span>${esc(tr("账号库存与流量总览", "Account & Traffic Overview"))}</span>
@@ -553,16 +558,18 @@ export function renderAutoCastPage(
           <span>${esc(tr("实时制作与发布进度", "Live Production & Publish"))}</span>
           <span class="ac-mode-badge is-live tabular">${esc(activeStreamsCount > 0 ? tr(`此刻 ${activeStreamsCount} 项运行中`, `${activeStreamsCount} Active Now`) : tr("实时看板", "Live View"))}</span>
         </button>
-        <a class="ac-mode-tab ac-mode-tab-3d" href="/autocast/3d/">
+        <button type="button" role="tab" class="ac-mode-tab ac-mode-tab-3d ${viewMode === "workshop3d" ? "is-active" : ""}" data-ac-view-mode="workshop3d" aria-selected="${viewMode === "workshop3d" ? "true" : "false"}">
           <span>${esc(tr("3D 实景工坊", "3D Live Workshop"))}</span>
-          <span class="ac-mode-badge">${esc(tr("实景 ↗", "3D ↗"))}</span>
-        </a>
+          <span class="ac-mode-badge">${esc(tr("三维沙盘", "3D Diorama"))}</span>
+        </button>
       </div>
       <div class="ac-mode-hint">
         ${esc(
-          viewMode === "factory"
-            ? tr("点击任一任务卡、制作环节或工作站可联动筛选", "Click any task card, step, or workstation to filter")
-            : tr("点击任一账号卡或主题域行可联动筛选", "Click any account card or topic domain row to filter"),
+          viewMode === "workshop3d"
+            ? tr("拖拽旋转、滚轮缩放，点击任一工位可推近查看实时详情", "Drag to orbit, scroll to zoom, click any station to inspect")
+            : viewMode === "factory"
+              ? tr("点击任一任务卡、制作环节或工作站可联动筛选", "Click any task card, step, or workstation to filter")
+              : tr("点击任一账号卡或主题域行可联动筛选", "Click any account card or topic domain row to filter"),
         )}
       </div>
     </div>
@@ -571,12 +578,15 @@ export function renderAutoCastPage(
   const bindModeSwitchButtons = () => {
     root.querySelectorAll<HTMLButtonElement>("[data-ac-view-mode]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const targetMode: AutoCastViewMode = btn.dataset.acViewMode === "factory" ? "factory" : "overview";
+        const rawMode = btn.dataset.acViewMode;
+        const targetMode: AutoCastViewMode =
+          rawMode === "factory" ? "factory" : rawMode === "workshop3d" ? "workshop3d" : "overview";
         if (targetMode !== (state.viewMode ?? "overview")) {
           state.viewMode = targetMode;
           try {
             const nextUrl = new URL(window.location.href);
             if (targetMode === "factory") nextUrl.searchParams.set("view", "factory");
+            else if (targetMode === "workshop3d") nextUrl.searchParams.set("view", "3d");
             else nextUrl.searchParams.delete("view");
             window.history.replaceState(window.history.state, "", `${nextUrl.pathname}${nextUrl.search}`);
           } catch {
@@ -648,6 +658,36 @@ export function renderAutoCastPage(
       </section>
     `
       : "";
+
+  if (viewMode === "workshop3d") {
+    let passDemo = false;
+    try {
+      passDemo = new URLSearchParams(window.location.search).get("demo") === "1";
+    } catch {
+      passDemo = false;
+    }
+    const iframeSrc = passDemo ? "/autocast/3d/?embed=1&demo=1" : "/autocast/3d/?embed=1";
+    root.innerHTML = [
+      headerHtml,
+      noticeHtml,
+      modeSwitcherHtml,
+      redlineBannerHtml,
+      `<section class="section-card ac-3d-stage-card" aria-label="${esc(tr("3D 实景工坊", "3D Live Workshop"))}">
+        <iframe
+          class="ac-3d-iframe"
+          src="${esc(iframeSrc)}"
+          title="${esc(tr("AutoCast 3D 实景工坊", "AutoCast 3D Live Workshop"))}"
+          allow="fullscreen"
+          loading="eager"
+        ></iframe>
+      </section>`,
+    ].join("");
+    root.querySelector<HTMLButtonElement>("#test-autocast-alert-btn")?.addEventListener("click", async (ev) => {
+      await callbacks.onTestAlert(ev.currentTarget as HTMLButtonElement);
+    });
+    bindModeSwitchButtons();
+    return;
+  }
 
   if (viewMode === "factory") {
     root.innerHTML = [

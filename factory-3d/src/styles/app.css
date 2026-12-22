@@ -221,6 +221,54 @@ body,
   border-color: var(--border-strong);
 }
 
+/* 嵌入模式（/autocast 原生第三个 Tab）极简角标浮层 */
+.embed-hud-left {
+  position: absolute;
+  top: 12px;
+  left: 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  max-width: calc(100vw - 150px);
+  z-index: 20;
+}
+
+.embed-metrics-pill {
+  margin: 0;
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow);
+  font-size: 12.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.embed-hud-right {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  z-index: 20;
+}
+
+.hint-strip.is-embedded {
+  top: 56px;
+}
+
+.app-shell.is-embedded .inspector-drawer {
+  top: 56px;
+  bottom: 72px;
+}
+
 /* 温和琥珀实时瓶颈提示（仅对应工位确有活跃负载时出现） */
 .hint-strip {
   position: absolute;

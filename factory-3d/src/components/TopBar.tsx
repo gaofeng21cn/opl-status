@@ -1,4 +1,13 @@
-import { ArrowLeft, Moon, Pause, Play, RotateCcw, Sun } from 'lucide-react';
+import {
+  ArrowLeft,
+  Maximize2,
+  Minimize2,
+  Moon,
+  Pause,
+  Play,
+  RotateCcw,
+  Sun,
+} from 'lucide-react';
 import { SCENE_PRESETS } from '../data/presets.ts';
 import type { FactoryViewModel, PresetId, ThemeMode } from '../data/types.ts';
 
@@ -6,24 +15,32 @@ interface TopBarProps {
   model: FactoryViewModel;
   activePreset: PresetId;
   demoEnabled: boolean;
+  isEmbedded: boolean;
+  showMetrics: boolean;
   themeMode: ThemeMode;
   paused: boolean;
+  isFullscreen: boolean;
   onSelectPreset: (id: PresetId) => void;
   onToggleTheme: () => void;
   onTogglePause: () => void;
   onResetView: () => void;
+  onToggleFullscreen: () => void;
 }
 
 export function TopBar({
   model,
   activePreset,
   demoEnabled,
+  isEmbedded,
+  showMetrics,
   themeMode,
   paused,
+  isFullscreen,
   onSelectPreset,
   onToggleTheme,
   onTogglePause,
   onResetView,
+  onToggleFullscreen,
 }: TopBarProps) {
   const rateText = model.isActivelySyncing
     ? `${model.ratePerHour.toFixed(1)} 篇/时`
@@ -33,6 +50,82 @@ export function TopBar({
       ? `预计 ${model.etaHours.toFixed(1)}h`
       : `待发 ${model.pendingSyncCount}`;
 
+  const metricsContent = showMetrics ? (
+    <>
+      <span>{`已同步 ${model.syncedCount}/${model.totalActive}`}</span>
+      <span className="metric-sep" aria-hidden="true">·</span>
+      <span>{rateText}</span>
+      <span className="metric-sep" aria-hidden="true">·</span>
+      <span>{etaText}</span>
+      <span className="metric-sep source-only" aria-hidden="true">·</span>
+      <span className="source-only">{model.sourceLabel}</span>
+    </>
+  ) : null;
+
+  const presetControls = demoEnabled ? (
+    <div className="segmented" role="radiogroup" aria-label="运行场景预设">
+      {SCENE_PRESETS.map((preset) => {
+        const active = activePreset === preset.id;
+        return (
+          <button
+            key={preset.id}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            className={active ? 'seg-item is-active' : 'seg-item'}
+            title={preset.description}
+            onClick={() => onSelectPreset(preset.id)}
+          >
+            {preset.label}
+          </button>
+        );
+      })}
+    </div>
+  ) : null;
+
+  // 嵌入模式（/autocast 原生第三个 Tab）：彻底去除冗余双顶栏，仅保留轻巧角标浮层
+  if (isEmbedded) {
+    return (
+      <>
+        {(showMetrics || demoEnabled) && (
+          <div className="embed-hud-left">
+            {showMetrics && <p className="embed-metrics-pill">{metricsContent}</p>}
+            {presetControls}
+          </div>
+        )}
+        <div className="embed-hud-right">
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={paused ? '继续动画' : '暂停动画'}
+            title={paused ? '继续动画' : '暂停动画'}
+            onClick={onTogglePause}
+          >
+            {paused ? <Play size={16} /> : <Pause size={16} />}
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="重置全景视角"
+            title="重置全景视角"
+            onClick={onResetView}
+          >
+            <RotateCcw size={16} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={isFullscreen ? '退出全屏' : '全屏展开'}
+            title={isFullscreen ? '退出全屏' : '全屏展开'}
+            onClick={onToggleFullscreen}
+          >
+            {isFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+          </button>
+        </div>
+      </>
+    );
+  }
+
   return (
     <header className="top-bar">
       <div className="brand-group">
@@ -41,38 +134,11 @@ export function TopBar({
           <span>数据看板</span>
         </a>
         <h1 className="brand-title">AutoCast 3D 实景工坊</h1>
-        <p className="brand-metrics">
-          <span>{`已同步 ${model.syncedCount}/${model.totalActive}`}</span>
-          <span className="metric-sep" aria-hidden="true">·</span>
-          <span>{rateText}</span>
-          <span className="metric-sep" aria-hidden="true">·</span>
-          <span>{etaText}</span>
-          <span className="metric-sep source-only" aria-hidden="true">·</span>
-          <span className="source-only">{model.sourceLabel}</span>
-        </p>
+        {showMetrics && <p className="brand-metrics">{metricsContent}</p>}
       </div>
 
       <div className="control-group">
-        {demoEnabled && (
-          <div className="segmented" role="radiogroup" aria-label="运行场景预设">
-            {SCENE_PRESETS.map((preset) => {
-              const active = activePreset === preset.id;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  className={active ? 'seg-item is-active' : 'seg-item'}
-                  title={preset.description}
-                  onClick={() => onSelectPreset(preset.id)}
-                >
-                  {preset.label}
-                </button>
-              );
-            })}
-          </div>
-        )}
+        {presetControls}
 
         <button
           type="button"
