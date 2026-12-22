@@ -189,6 +189,10 @@ function poolStateBadge(state: string): { label: string; cls: string } {
       return { label: tr("等待 NAS", "Waiting NAS"), cls: "badge-warn" };
     case "backoff":
       return { label: tr("自动续跑中", "Auto-Resuming"), cls: "badge-warn" };
+    case "stalled_circuit_open":
+      return { label: tr("熔断待排查", "Circuit Open"), cls: "badge-bad" };
+    case "blocked_untracked_tmp_script":
+      return { label: tr("拦截临时脚本", "Blocked tmp"), cls: "badge-bad" };
     default:
       return { label: tr("休眠", "Sleeping"), cls: "badge-bad" };
   }
@@ -288,7 +292,7 @@ function normalizeSubItemRows(rawRows: string[]): Array<{ k: string; v: string; 
       if (getUiLocale() === "en") {
         const hasZeroLeft = /\(\s*0\s*left\s*\)/i.test(v) || v.includes("✓");
         v = v
-          .replace(/\s*\([^)]*\)/g, "")
+          .replace(/\s*\(\s*0\s*left\s*\)/gi, "")
           .replace(/\b(?:episodes\s+finished\s*&\s*queued|finished\s*&\s*queued|done|swapped)\b/gi, "")
           .replace(/\s+/g, " ")
           .replace(/\s*✓/g, "")
@@ -298,8 +302,7 @@ function normalizeSubItemRows(rawRows: string[]): Array<{ k: string; v: string; 
         const hasZeroLeft = /\uff08\s*\u5269\s*0\s*(?:\u96c6|\u7bc7)\s*\uff09/.test(v) || v.includes("✓");
         v = v
           .replace(/^(?:\u5df2\u505a\u597d|\u5df2\u6362\u597d)\s*/, "")
-          .replace(/\s*\uff08[^)\uff09]*\uff09/g, "")
-          .replace(/\s*\([^)]*\)/g, "")
+          .replace(/\s*\uff08\s*\u5269\s*0\s*(?:\u96c6|\u7bc7)\s*\uff09/g, "")
           .replace(/\u5df2\u5168\u90e8\u505a\u597d\u5e76\u6392\u5165\u9996\u53d1\u961f\u5217/g, "")
           .replace(/\s*✓/g, "")
           .trim();
@@ -763,7 +766,7 @@ export function buildAutoCastLiveFloorHtml(
               : `<div class="ac-lf-stage-sample is-muted">${esc(isBusy ? stDetail : tr(`容量 ${cap} 工位`, `${cap} slot capacity`))}</div>`
           }
           <div class="ac-lf-stage-foot">
-            <span class="tabular">${esc(tr(`累计 ${st.completedToday} 集`, `Done ${st.completedToday}`))}</span>
+            <span class="tabular">${esc(tr(`今日 ${st.completedToday} 集`, `Today ${st.completedToday}`))}</span>
             ${st.bottleneck ? `<span class="ac-lf-bneck-tag">${esc(tr("满载", "FULL"))}</span>` : ""}
           </div>
         </button>
