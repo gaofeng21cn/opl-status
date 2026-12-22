@@ -21,6 +21,7 @@ import type {
   AutoCastHistoryDay,
   AutoCastLedgerEntry,
   AutoCastLiveFloorPayload,
+  AutoCastV3DashboardSnapshot,
   AutoCastMatrixAccountConfig,
   AutoCastMatrixView,
   AutoCastMediaKind,
@@ -1663,6 +1664,155 @@ export async function handleIngestAutoCastPublish(request: Request, env: Env): P
   });
 }
 
+export function normalizeV3SnapshotToLiveFloor(
+  raw: Record<string, unknown>,
+  nowIso: string,
+): AutoCastLiveFloorPayload | null {
+  if (raw.schema !== "opl.autocast.dashboard_snapshot.v3" || typeof raw.conservation_check !== "object" || !raw.conservation_check) {
+    return null;
+  }
+  const snap = raw as unknown as AutoCastV3DashboardSnapshot & { collectorHost?: string; collectedAt?: string };
+  const cc = snap.conservation_check;
+  const qd = snap.queue_depth || { vault_pending: 0, live_pending: 0, active_leases: 0, quarantined: 0 };
+  const tp = snap.throughput || { window_min: 60, committed_stages: 0, published_acks: 0, ep_per_hour: 0, by_action: {} };
+  const accts = Object.values(snap.accounts || {});
+  const totalBuildAudio = accts.reduce((acc, a) => acc + Number(a.action_breakdown?.build_audio || 0), 0);
+  const totalBuildSrt = accts.reduce((acc, a) => acc + Number(a.action_breakdown?.build_srt || 0), 0);
+  const totalBuildVideo = accts.reduce((acc, a) => acc + Number(a.action_breakdown?.build_video || 0), 0);
+  const totalPublishNew = accts.reduce((acc, a) => acc + Number(a.action_breakdown?.publish_new || 0), 0);
+  const totalSwap = accts.reduce(
+    (acc, a) => acc + Number(a.action_breakdown?.swap_video || 0) + Number(a.action_breakdown?.swap_cover || 0),
+    0,
+  );
+  const onlineNodes = (snap.nodes || []).filter((n) => n.status === "online");
+
+  return {
+    schema: "opl.autocast.dashboard_snapshot.v3",
+    collectorHost: (typeof snap.collectorHost === "string" && snap.collectorHost.trim()) || "OPL-V3-STATE-HUB",
+    collectedAt: (typeof snap.collectedAt === "string" && snap.collectedAt.trim()) || snap.generated_at || nowIso,
+    activeWorkCount: Number(qd.active_leases || 0),
+    guardian: {
+      online: Boolean(snap.invariants_ok),
+      vaultMounted: true,
+      uptimeSeconds: 3600,
+      managedPoolsTotal: Math.max(1, (snap.nodes || []).length),
+      poolsRunning: onlineNodes.length,
+      poolsCompleted: cc.aligned_count,
+      totalAutoHeals: 0,
+      lastHealSummary: snap.invariants_ok
+        ? `V3 单一状态面守恒恒等 (${cc.sum_partitions}/${cc.total_active})`
+        : "V3 守恒不变量待复核",
+      lastHealSummaryEn: snap.invariants_ok
+        ? `V3 State Hub Conservation Verified (${cc.sum_partitions}/${cc.total_active})`
+        : "V3 Conservation Check Needs Review",
+    },
+    workloads: {
+      remake: {
+        total: cc.total_active,
+        completed: cc.total_active - cc.vault_pending_count,
+        inFlight: Number(qd.active_leases || 0),
+        remaining: cc.vault_pending_count,
+        etaLabel: `${tp.ep_per_hour} 集/小时`,
+        etaLabelEn: `${tp.ep_per_hour} ep/h`,
+        reason: `待配音 ${totalBuildAudio} · 待字幕/合成 ${totalBuildSrt + totalBuildVideo}`,
+        reasonEn: `Audio ${totalBuildAudio} · SRT/Render ${totalBuildSrt + totalBuildVideo}`,
+      },
+      newProd: {
+        total: cc.total_active,
+        completed: cc.aligned_count,
+        inFlight: Number(qd.active_leases || 0),
+        remaining: cc.vault_pending_count,
+        etaLabel: snap.invariants_ok ? "守恒恒等" : "待对齐",
+        etaLabelEn: snap.invariants_ok ? "Conserved" : "Reconciling",
+        note: `Early Cutoff 免重算已对齐 ${cc.aligned_count} 集`,
+        noteEn: `Early Cutoff aligned ${cc.aligned_count} eps`,
+      },
+      inPlaceUpdate: {
+        total: totalSwap + cc.aligned_count,
+        completed: cc.aligned_count,
+        readyOnVault: totalSwap,
+        inFlight: 0,
+        remaining: totalSwap,
+        etaLabel: `近1h回执 ${tp.published_acks}`,
+        etaLabelEn: `1h acks ${tp.published_acks}`,
+        note: `线上待热替换 ${totalSwap} 集`,
+        noteEn: `Live swap pending ${totalSwap} eps`,
+      },
+      newPublish: {
+        totalQueued: totalPublishNew,
+        dailyQuotaPerAccount: 50,
+        activeAccounts: accts.length,
+        nextWindowLabel: `待首发队列 ${totalPublishNew} 集`,
+        nextWindowLabelEn: `Queued premiere ${totalPublishNew} eps`,
+      },
+    },
+    stages: [
+      {
+        id: "audio",
+        index: 1,
+        name: "配音合成 (Audio)",
+        nameEn: "Audio Synthesis",
+        activeCount: totalBuildAudio,
+        completedToday: Number(tp.by_action?.build_audio?.committed || 0),
+        capacitySlots: 4,
+        detail: `待重算 ${totalBuildAudio} 集`,
+        detailEn: `${totalBuildAudio} stale`,
+      },
+      {
+        id: "srt",
+        index: 2,
+        name: "字幕对齐 (SRT)",
+        nameEn: "Subtitle Layout",
+        activeCount: totalBuildSrt,
+        completedToday: Number(tp.by_action?.build_srt?.committed || 0),
+        capacitySlots: 14,
+        detail: `待快修 ${totalBuildSrt} 集`,
+        detailEn: `${totalBuildSrt} stale`,
+      },
+      {
+        id: "video",
+        index: 3,
+        name: "渲染封装 (Video/Cover)",
+        nameEn: "Render & Cover",
+        activeCount: totalBuildVideo,
+        completedToday: Number(tp.by_action?.build_video?.committed || 0),
+        capacitySlots: 14,
+        detail: `待封装 ${totalBuildVideo} 集`,
+        detailEn: `${totalBuildVideo} stale`,
+      },
+      {
+        id: "publish",
+        index: 4,
+        name: "平台发布与回执 (Live)",
+        nameEn: "Platform Live Sync",
+        activeCount: cc.live_pending_count,
+        completedToday: tp.published_acks,
+        capacitySlots: 3,
+        detail: `近1h回执 ${tp.published_acks} 笔`,
+        detailEn: `${tp.published_acks} acks / 1h`,
+      },
+    ],
+    nodes: (snap.nodes || []).map((n) => ({
+      nodeId: n.node_id,
+      title: n.node_id,
+      titleEn: n.node_id,
+      role: n.role,
+      roleEn: n.role,
+      chipLabel: n.status.toUpperCase(),
+      online: n.status === "online",
+      state: n.status === "online" ? "operational" : "degraded",
+      busySlots: 0,
+      totalSlots: 1,
+      activeTaskSummary: (n.capabilities || []).join(", ") || n.role,
+      activeTaskSummaryEn: (n.capabilities || []).join(", ") || n.role,
+      slotLabels: [],
+    })),
+    workerPools: [],
+    activeEpisodes: [],
+    v3Snapshot: snap,
+  };
+}
+
 export async function persistAutoCastLiveFloorSnapshot(
   env: Env,
   body: AutoCastLiveFloorPayload,
@@ -1705,6 +1855,7 @@ export async function persistAutoCastLiveFloorSnapshot(
     premiereSchedule: Array.isArray(body.premiereSchedule) ? body.premiereSchedule.slice(0, 32) : undefined,
     inPlaceSchedule: Array.isArray(body.inPlaceSchedule) ? body.inPlaceSchedule.slice(0, 16) : undefined,
     alerts: Array.isArray(body.alerts) ? body.alerts.slice(0, 12) : undefined,
+    v3Snapshot: body.v3Snapshot,
     receivedAt: nowIso,
   };
 
@@ -1732,12 +1883,14 @@ export async function handleIngestAutoCastLiveFloor(request: Request, env: Env):
     return jsonResponse({ error: auth.error }, auth.status);
   }
 
-  let body: AutoCastLiveFloorPayload;
+  let rawJson: Record<string, unknown>;
   try {
-    body = (await request.json()) as AutoCastLiveFloorPayload;
+    rawJson = (await request.json()) as Record<string, unknown>;
   } catch {
     return jsonResponse({ error: "invalid_json" }, 400);
   }
+  const normalizedV3 = rawJson && typeof rawJson === "object" ? normalizeV3SnapshotToLiveFloor(rawJson, nowIso) : null;
+  const body: AutoCastLiveFloorPayload = normalizedV3 ?? (rawJson as unknown as AutoCastLiveFloorPayload);
   if (
     !body ||
     typeof body.collectorHost !== "string" ||
