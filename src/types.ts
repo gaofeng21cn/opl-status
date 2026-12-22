@@ -1393,6 +1393,7 @@ export interface AutoCastReconciledEpisode {
   title: string;
   episodeDir: string;
   stage: AutoCastEpisodeStage;
+  pendingAction?: string | null;
   localStyleId: AutoCastStyleId;
   liveStyleId: AutoCastStyleId | null;
   tier: string;
@@ -1672,13 +1673,33 @@ export interface AutoCastLiveFloorStage {
   name: string;
   nameEn?: string;
   activeCount: number;
+  queuedCount?: number;
+  queuedBreakdown?: Array<{ key: string; label: string; labelEn?: string; count: number }>;
+  avgDurationSec?: number | null;
   completedToday: number;
+  completedWindowLabel?: string | null;
+  completedWindowLabelEn?: string | null;
   capacitySlots: number;
   bottleneck?: boolean;
+  bottleneckKind?: "capacity" | "slow" | "error" | null;
+  bottleneckLabel?: string | null;
+  bottleneckLabelEn?: string | null;
   detail: string;
   detailEn?: string;
   sampleEpisodes?: string[];
   sampleEpisodesEn?: string[];
+}
+
+export interface AutoCastLiveFloorNodeAccountRuntime {
+  accountId: string;
+  displayName: string;
+  displayNameEn: string;
+  stateKind: "running" | "cooldown" | "warmup" | "idle";
+  stateLabel: string;
+  stateLabelEn: string;
+  currentItem?: string | null;
+  sessionVerified?: number;
+  loggedIn?: boolean;
 }
 
 export interface AutoCastLiveFloorNode {
@@ -1708,6 +1729,7 @@ export interface AutoCastLiveFloorNode {
   activeTaskSummaryEn?: string;
   slotLabels: string[];
   slotItems?: AutoCastLiveFloorSlotItem[];
+  accountsRuntime?: AutoCastLiveFloorNodeAccountRuntime[];
 }
 
 export interface AutoCastLiveFloorWorkerPool {
@@ -1810,7 +1832,7 @@ export interface AutoCastLiveFloorInPlaceWave {
 
 export interface AutoCastLiveFloorAlert {
   id: string;
-  level: "critical" | "warn" | "milestone" | "ok" | (string & {});
+  level: "critical" | "warn" | "perf" | "milestone" | "ok" | (string & {});
   title: string;
   titleEn?: string;
   detail: string;
@@ -1833,6 +1855,7 @@ export interface AutoCastV3ConservationCheck {
 export interface AutoCastV3AccountBreakdown {
   account_id: string;
   display_name?: string;
+  display_name_en?: string;
   series_count?: number;
   vault_ready_count?: number;
   warmup_daily_cap?: number | null;
@@ -1901,7 +1924,10 @@ export interface AutoCastV3RecentEvent {
 
 export interface AutoCastV3Bottleneck {
   code: string;
+  kind?: "performance" | "error" | "capacity" | (string & {});
   stage?: string;
+  stage_label?: string;
+  stage_label_en?: string;
   level: "critical" | "warn" | "info" | (string & {});
   title: string;
   title_en?: string;
@@ -1915,6 +1941,7 @@ export interface AutoCastV3Schedules {
     wave_id: string;
     account_id: string;
     account_label: string;
+    account_label_en?: string;
     wave_title: string;
     wave_title_en?: string;
     total: number;
@@ -1931,10 +1958,12 @@ export interface AutoCastV3Schedules {
     day_offset: number;
     account_id: string;
     account_label: string;
+    account_label_en?: string;
     episode_count: number;
     cumulative_after: number;
     account_total_queued: number;
     series_summary: string;
+    series_breakdown?: string[];
     first_episode_title: string;
     last_episode_title: string;
   }>;
@@ -1965,6 +1994,7 @@ export interface AutoCastV3OverviewSeriesItem {
     n: number;
     t: string;
     st: string;
+    act?: string;
     nid?: string;
     qa?: number;
     dur?: number;

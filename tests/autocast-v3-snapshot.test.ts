@@ -196,16 +196,19 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     setUiLocale("zh-CN");
     const htmlZh = buildAutoCastLiveFloorHtml(acView, state);
     expect(htmlZh).toContain("ac-lf-v3-conservation-card");
-    expect(htmlZh).toContain("V3 守恒恒等 · 60 对齐 + 15 库待算 + 25 平台待同步 + 0 隔离 = 100");
-    expect(htmlZh).toContain("吞吐率 42 集/小时（近 60m 落盘 18 · 发布回执 24）");
+    expect(htmlZh).toContain("守恒恒等 · 60 对齐 + 15 库待算 + 25 待同步 + 0 隔离 = 100");
+    expect(htmlZh).toContain("吞吐 42 集/小时（近 60m 完成 18 · 回执 24）");
     expect(htmlZh).toContain("首发储备 32/32 (2026-12-23)");
+    expect(htmlZh).toContain("5 个产线环节实时分布");
+    expect(htmlZh).not.toContain("7 个制作环节");
 
     setUiLocale("en");
     const htmlEn = buildAutoCastLiveFloorHtml(acView, state);
     expect(htmlEn).toContain("ac-lf-v3-conservation-card");
-    expect(htmlEn).toContain("V3 Conserved · 60 aligned + 15 vault + 25 live + 0 quarantined = 100");
+    expect(htmlEn).toContain("Conserved · 60 aligned + 15 vault + 25 live + 0 quarantined = 100");
     expect(htmlEn).toContain("Throughput 42 ep/h (60m commits 18 · acks 24)");
     expect(htmlEn).toContain("Launch Reserve 32/32 (2026-12-23)");
+    expect(htmlEn).toContain("5 Pipeline Stages Live Status");
     expect(htmlEn).not.toMatch(/[\u4e00-\u9fff]/);
     setUiLocale("zh-CN");
   });
@@ -830,10 +833,16 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     );
     expect(root.innerHTML).toContain("GPU 68%");
     expect(root.innerHTML).toContain("CPU 4.5");
-    expect(root.innerHTML).toContain("build_srt avg latency high");
+    expect(root.innerHTML).toContain("字幕时间轴对齐");
+    expect(root.innerHTML).not.toContain("build_srt avg latency high");
+    expect(root.innerHTML).toContain("is-perf");
+    expect(root.innerHTML).toContain("性能提示");
+    expect(root.innerHTML).toContain("Alpha Channel");
+    expect(root.innerHTML).toContain("Pro Channel");
     expect(root.innerHTML).toContain("Sample Live Swap Episode");
     expect(root.innerHTML).toContain("Episode Alpha 01");
     expect(root.innerHTML).toContain("2026-12-23");
+    expect(root.innerHTML).toContain("--lf-stage-cols:5");
 
     renderAutoCastPage(
       root,
@@ -853,7 +862,215 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
       { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory" },
       { onStateChange: () => {}, onTestAlert: async () => {} },
     );
+    expect(root.innerHTML).toContain("Subtitle Alignment");
+    expect(root.innerHTML).toContain("PERF HINT");
     expect(root.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
+    setUiLocale("zh-CN");
+  });
+
+  it("separates active slots vs queued backlog, slow perf hints vs errors, merges duplicate PUB-03 nodes, and renders pending queue drilldown", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      TENANT_VAULT_KEY: "test-v33-factory-clarity-vault-key!",
+    });
+    const nowMs = Date.parse("2026-12-22T11:45:00Z");
+    const nowIso = new Date(nowMs).toISOString();
+    const space = await ensureTenantSpace(
+      env,
+      { tenantSub: "99", tenantEmail: "clarity@example.org" },
+      nowIso,
+    );
+    const target = { tenantSub: "99", tenantEmail: "clarity@example.org", space };
+
+    const rawSnap = {
+      ...buildSampleV3Snapshot(),
+      generated_at: nowIso,
+      accounts: {
+        "acct-alpha": {
+          account_id: "acct-alpha",
+          display_name: "Alpha Studio",
+          display_name_en: "Alpha Studio EN",
+          total_active: 20,
+          aligned_count: 5,
+          vault_pending_count: 0,
+          live_pending_count: 15,
+          quarantined_count: 0,
+          blocked_compliance_count: 0,
+          conservation_ok: true,
+          action_breakdown: { swap_video: 10, swap_cover: 3, publish_new: 1, republish_deleted: 1 },
+        },
+        "acct-beta": {
+          account_id: "acct-beta",
+          display_name: "Beta Lab",
+          display_name_en: "Beta Lab EN",
+          total_active: 5,
+          aligned_count: 0,
+          vault_pending_count: 0,
+          live_pending_count: 5,
+          quarantined_count: 0,
+          blocked_compliance_count: 0,
+          conservation_ok: true,
+          warmup_daily_cap: 0,
+          action_breakdown: { publish_new: 5 },
+        },
+      },
+      conservation_check: {
+        total_active: 25,
+        aligned_count: 5,
+        vault_pending_count: 0,
+        live_pending_count: 20,
+        quarantined_count: 0,
+        blocked_compliance_count: 0,
+        sum_partitions: 25,
+        zero_duplicate_active_leases: true,
+        ok: true,
+      },
+      queue_depth: { vault_pending: 0, live_pending: 20, active_leases: 0, quarantined: 0 },
+      nodes: [
+        {
+          node_id: "PUB-03",
+          role: "publisher",
+          capabilities: ["publisher"],
+          status: "online",
+          last_seen_at: nowIso,
+          slots: {
+            publish_busy: 1,
+            publish_profiles: 3,
+            active_tasks: [
+              {
+                account_id: "acct-alpha",
+                dispatch_state: "editing_live_parallel:demo_ser/02_sample_clip",
+                action_kind: "swap_video",
+                series_id: "demo_ser",
+                episode_title: "02_sample_clip",
+                started_at: nowIso,
+                busy: true,
+              },
+            ],
+            accounts_runtime: {
+              "acct-alpha": { dispatch_state: "editing_live_parallel:demo_ser/02_sample_clip", live_edits_verified_in_session: 12, logged_in_verified: true },
+              "acct-beta": { dispatch_state: "warmup_silent_seed_until_2026-12-23", live_edits_verified_in_session: 0, logged_in_verified: true },
+            },
+          },
+        },
+        {
+          node_id: "PUB-03",
+          role: "render-worker",
+          capabilities: ["render"],
+          status: "online",
+          last_seen_at: nowIso,
+          slots: { render_ok: true, render_busy: 0, render_total: 2, render_jobs_completed: 47, render_encoder: "h264_videotoolbox" },
+        },
+      ],
+      bottlenecks: [
+        {
+          code: "slow_build_video",
+          stage: "build_video",
+          level: "warn",
+          title: "build_video avg latency high (109.6s/item)",
+          title_en: "build_video avg latency high (109.6s/item)",
+          detail: "Throughput reference only",
+          detail_en: "Throughput reference only",
+          metric_value: 109.6,
+        },
+        {
+          code: "fail_build_audio",
+          stage: "build_audio",
+          level: "warn",
+          title: "build_audio had 2 failure(s)",
+          title_en: "build_audio had 2 failure(s)",
+          detail: "Inspect retry queue",
+          detail_en: "Inspect retry queue",
+          metric_value: 2,
+        },
+      ],
+      schedules: {
+        premiere: [
+          {
+            day_key: "acct-beta:2026-12-23",
+            iso_date: "2026-12-23",
+            day_offset: 1,
+            account_id: "acct-beta",
+            account_label: "Beta Lab",
+            account_label_en: "Beta Lab EN",
+            episode_count: 5,
+            cumulative_after: 5,
+            account_total_queued: 5,
+            series_summary: "Beta Series",
+            series_breakdown: ["Beta Series × 5"],
+            first_episode_title: "Beta Ep 1",
+            last_episode_title: "Beta Ep 5",
+          },
+        ],
+      },
+      overview: {
+        accounts_meta: {
+          "acct-alpha": { account_id: "acct-alpha", display_name: "Alpha Studio", display_name_en: "Alpha Studio EN" },
+          "acct-beta": { account_id: "acct-beta", display_name: "Beta Lab", display_name_en: "Beta Lab EN" },
+        },
+        series: [
+          {
+            account_id: "acct-alpha",
+            series_id: "demo_ser",
+            display_name: "Demo Series Title",
+            planned_count: 2,
+            sealed_count: 2,
+            live_verified_count: 0,
+            live_outdated_count: 2,
+            staged_pending_count: 0,
+            local_only_count: 0,
+            episodes: [
+              { id: "01", n: 1, t: "Swap Video Ep", st: "live_outdated", act: "swap_video", nid: "n12345678" },
+              { id: "02", n: 2, t: "Swap Cover Ep", st: "live_outdated", act: "swap_cover", nid: "n87654321" },
+            ],
+          },
+        ],
+      },
+    };
+
+    await ingestRawAutoCastLiveFloorSnapshot(env, rawSnap, nowMs, target, { skipAlertDispatch: true });
+    const view = await buildAutoCastView(env, nowMs + 5_000, { sub: "99", email: "clarity@example.org" });
+    expect(view?.liveFloor?.nodes.length).toBe(1);
+    expect(view?.liveFloor?.nodes[0]?.accountsRuntime?.length).toBe(2);
+    expect(view?.liveFloor?.nodes[0]?.activeTaskSummary).toContain("47");
+
+    const pubStage = view?.liveFloor?.stages.find((s) => s.id === "publish");
+    expect(pubStage?.activeCount).toBe(1);
+    expect(pubStage?.queuedCount).toBe(20);
+
+    const videoStage = view?.liveFloor?.stages.find((s) => s.id === "video");
+    expect(videoStage?.activeCount).toBe(0);
+    expect(videoStage?.bottleneckKind).toBe("slow");
+    expect(videoStage?.bottleneckLabel).toBe("耗时偏高");
+
+    const audioStage = view?.liveFloor?.stages.find((s) => s.id === "audio");
+    expect(audioStage?.bottleneckKind).toBe("error");
+    expect(audioStage?.bottleneckLabel).toBe("有报错");
+
+    const root = { innerHTML: "", querySelector: () => null, querySelectorAll: () => [] } as unknown as HTMLElement;
+    setUiLocale("zh-CN");
+    renderAutoCastPage(
+      root,
+      { generatedAt: nowIso, autoCast: view! },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory", expandedPendingSeriesKey: "acct-alpha::demo_ser" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).not.toContain("20 集运行中");
+    expect(root.innerHTML).toContain("待处理 20 集");
+    expect(root.innerHTML).toContain("1 集运行中");
+    expect(root.innerHTML).toContain("耗时偏高");
+    expect(root.innerHTML).not.toContain(">满载<");
+    expect(root.innerHTML).toContain("is-perf");
+    expect(root.innerHTML).toContain("is-error");
+    expect(root.innerHTML).toContain("异常报错");
+    expect(root.innerHTML).not.toContain("build_video");
+    expect(root.innerHTML).not.toContain("editing_live_parallel");
+    expect(root.innerHTML).toContain("Alpha Studio");
+    expect(root.innerHTML).toContain("Beta Lab (5)");
+    expect(root.innerHTML).toContain("Demo Series Title");
+    expect(root.innerHTML).toContain("Swap Video Ep");
+    expect(root.innerHTML).toContain("Swap Cover Ep");
+    expect(root.innerHTML).toContain("养号至 12-23");
     setUiLocale("zh-CN");
   });
 });
