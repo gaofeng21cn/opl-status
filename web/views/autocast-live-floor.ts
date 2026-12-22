@@ -529,7 +529,9 @@ export function buildAutoCastLiveFloorHtml(
         <span class="ac-arch-chip ${g.online ? "is-healthy" : "is-warn"} tabular">
           ${esc(
             g.online
-              ? tr(`自动续跑守护 · ${fmtUptime(g.uptimeSeconds)}`, `Auto-Resume · ${fmtUptime(g.uptimeSeconds)}`)
+              ? g.uptimeSeconds > 0
+                ? tr(`自动续跑守护 · ${fmtUptime(g.uptimeSeconds)}`, `Auto-Resume · ${fmtUptime(g.uptimeSeconds)}`)
+                : tr("V3 状态中枢在线", "V3 State Hub Online")
               : tr("守护待启动", "Guardian Standby"),
           )}
           ${g.online ? infoTipHtml(tr("后台守护运行状态", "Auto-Resume Guardian"), guardianTipLines) : ""}
@@ -562,7 +564,19 @@ export function buildAutoCastLiveFloorHtml(
   const v3PanelHtml = buildV3StatePlanePanelHtml(lf.v3Snapshot);
 
   // Proactive Milestone & Anomaly Alert Center (Zone 1)
-  const alertsList: AutoCastLiveFloorAlert[] = lf.alerts ?? [];
+  const v3FallbackAlerts: AutoCastLiveFloorAlert[] =
+    Array.isArray(lf.v3Snapshot?.alerts) && lf.v3Snapshot!.alerts!.length > 0
+      ? lf.v3Snapshot!.alerts!.map((a) => ({
+          id: a.code,
+          level: a.level === "critical" ? "critical" : a.level === "warn" ? "warn" : "ok",
+          title: a.title,
+          ...(a.title_en ? { titleEn: a.title_en } : {}),
+          detail: a.detail,
+          ...(a.detail_en ? { detailEn: a.detail_en } : {}),
+        }))
+      : [];
+  const alertsList: AutoCastLiveFloorAlert[] =
+    lf.alerts && lf.alerts.length > 0 ? lf.alerts : v3FallbackAlerts;
   const alertsOn = Boolean(state.liveAlertsEnabled);
   const alertSectionHtml = `
     <section class="ac-lf-alert-bar" aria-label="${esc(tr("完工播报与发布异常主动提醒", "Completion Milestones & Publish Health Alerts"))}">

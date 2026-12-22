@@ -1,8 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { normalizeV3SnapshotToLiveFloor } from "../src/routes/autocast.ts";
-import type { AutoCastV3DashboardSnapshot, AutoCastView } from "../src/types.ts";
+import {
+  buildAutoCastView,
+  clearAutoCastNavSummary,
+  evaluateAutoCastDeadman,
+  ingestRawAutoCastLiveFloorSnapshot,
+  normalizeV3SnapshotToLiveFloor,
+  persistAutoCastProductionSnapshot,
+  persistAutoCastPublishSnapshot,
+  readAutoCastNavSummary,
+} from "../src/routes/autocast.ts";
+import { ensureTenantSpace, getTenantVaultEntry, setTenantVaultEntry } from "../src/tenant/vault.ts";
+import type { AutoCastDeadmanState, AutoCastView } from "../src/types.ts";
 import { setUiLocale } from "../web/shared/i18n.ts";
+import { renderAutoCastPage } from "../web/views/autocast.ts";
 import { buildAutoCastLiveFloorHtml } from "../web/views/autocast-live-floor.ts";
+import { createTestD1 } from "./d1-mock.ts";
+import { makeEnv } from "./helpers.ts";
 
 function buildSampleV3Snapshot(): Record<string, unknown> {
   return {
@@ -194,6 +207,358 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(htmlEn).toContain("Throughput 42 ep/h (60m commits 18 · acks 24)");
     expect(htmlEn).toContain("Launch Reserve 32/32 (2026-12-23)");
     expect(htmlEn).not.toMatch(/[\u4e00-\u9fff]/);
+    setUiLocale("zh-CN");
+  });
+
+  it("purges legacy prod/pub zombie keys on V3 ingest, auto-recovers stale job_stalled deadman, and discovers pure-V3 nav summary", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      TENANT_VAULT_KEY: "test-v3-cutover-vault-key-32-bytes!!",
+    });
+    const baseMs = Date.parse("2026-12-22T09:00:00Z");
+    const staleMs = baseMs - 115 * 60_000;
+    const staleIso = new Date(staleMs).toISOString();
+    const nowIso = new Date(baseMs).toISOString();
+    const space = await ensureTenantSpace(
+      env,
+      { tenantSub: "42", tenantEmail: "ops@example.org" },
+      staleIso,
+    );
+    const target = { tenantSub: "42", tenantEmail: "ops@example.org", space };
+
+    await persistAutoCastProductionSnapshot(
+      env,
+      {
+        collectorHost: "legacy-prod",
+        collectedAt: staleIso,
+        summary: {
+          totalSeries: 1,
+          totalPlannedEpisodes: 10,
+          totalSealedEpisodes: 10,
+          papercutSeries: 1,
+          papercutEpisodes: 10,
+          t1VividEpisodes: 0,
+          collageEpisodes: 0,
+          catalogCheckOk: true,
+          qualityDebtCount: 0,
+        },
+        series: [],
+      },
+      staleMs,
+      target,
+    );
+    await persistAutoCastPublishSnapshot(
+      env,
+      {
+        collectorHost: "legacy-pub",
+        collectedAt: staleIso,
+        account: { accountId: "default", name: "Demo", uid: "u-demo", inventoryTotal: 10 },
+        runner: { state: "running", batchLabel: "old-batch", lastActivityAt: staleIso, logTail: [] },
+        gates: {
+          screenLocked: true,
+          caffeinateActive: true,
+          opencliDaemonActive: true,
+          batchLockHeld: true,
+          queuePaused: false,
+          diskFreeGib: 120,
+          diskUsedPct: 40,
+          load1: 0.8,
+        },
+        queues: {
+          pendingFirstPublishCount: 0,
+          pendingFirstPublishAuthorized: false,
+          pendingUpdatesCount: 0,
+          pendingFirstPublishItems: [],
+          pendingUpdatesItems: [],
+        },
+        ledgerSummary: {
+          totalLiveRows: 10,
+          verifiedRows: 10,
+          papercutLiveRows: 10,
+          collageLiveRows: 0,
+          dupNotes: 0,
+          dupEpisodes: 0,
+          unresolvedTasks: 0,
+          failedTasksRecent: 0,
+        },
+        ledgerEntries: [],
+      },
+      staleMs,
+      { target, skipAlertDispatch: true },
+    );
+    await setTenantVaultEntry(
+      env,
+      "42",
+      "autocast:deadman",
+      {
+        status: "alerting",
+        reason: "job_stalled",
+        alertSince: staleIso,
+        lastAlertAt: staleIso,
+        lastRecoveryAt: null,
+        recentEvents: [],
+      } satisfies AutoCastDeadmanState,
+      86_400,
+      staleMs,
+    );
+
+    // Before V3 ingest: legacy running snapshot is 115m stale -> outage without screen-lock blame.
+    const beforeView = await buildAutoCastView(env, baseMs, { sub: "42", email: "ops@example.org" });
+    expect(beforeView?.overallState).toBe("outage");
+    expect(beforeView?.subheadline).not.toContain("屏幕处于锁定状态");
+
+    // Ingest authoritative healthy V3 snapshot via shared mirror/HTTP entrypoint.
+    const rawV3 = {
+      ...buildSampleV3Snapshot(),
+      generated_at: nowIso,
+      health: {
+        state: "operational",
+        headline: "V3 状态中枢运行平稳 · 近 60 分钟落盘 18 / 发布回执 24（42 集/小时）",
+        headline_en: "V3 State Hub healthy · 18 commits / 24 publish acks in 60m (42 ep/h)",
+        subheadline: "守恒恒等 60/100 已对齐 · 库待算 15 · 平台待同步 25 · 隔离 0",
+        subheadline_en: "Conserved 60/100 aligned · Vault pending 15 · Live pending 25 · Quarantined 0",
+        reasons: [],
+      },
+      alerts: [],
+      activity: {
+        last_committed_at: nowIso,
+        last_published_ack_at: nowIso,
+        publisher_online: true,
+        publisher_last_seen_at: nowIso,
+        publisher_node_count: 1,
+      },
+    };
+    const ingestRes = await ingestRawAutoCastLiveFloorSnapshot(env, rawV3, baseMs, target, {
+      skipAlertDispatch: true,
+    });
+    expect(ingestRes.ok).toBe(true);
+
+    // Legacy zombie keys must be physically purged.
+    expect(await getTenantVaultEntry(env, "42", "autocast:prod", nowIso)).toBeNull();
+    expect(await getTenantVaultEntry(env, "42", "autocast:pub", nowIso)).toBeNull();
+
+    // Deadman must auto-recover to ok.
+    const deadmanAfter = await getTenantVaultEntry<AutoCastDeadmanState>(env, "42", "autocast:deadman", nowIso);
+    expect(deadmanAfter?.status).toBe("ok");
+    expect(deadmanAfter?.reason).toBeNull();
+
+    // Pure V3 projection returns operational without legacy prod/pub.
+    const afterView = await buildAutoCastView(env, baseMs + 5_000, { sub: "42", email: "ops@example.org" });
+    expect(afterView?.overallState).toBe("operational");
+    expect(afterView?.production).toBeNull();
+    expect(afterView?.publish).toBeNull();
+    expect(afterView?.prodSyncMinutes).toBeNull();
+    expect(afterView?.pubSyncMinutes).toBeNull();
+    expect(afterView?.liveFloorSyncSeconds).toBe(5);
+    expect(afterView?.headline).not.toContain("停滞");
+    expect(afterView?.subheadline).not.toContain("锁定");
+
+    // Nav summary remains discoverable from pure-V3 row even after clearing cached summary.
+    await clearAutoCastNavSummary(env, "42");
+    const nav = await readAutoCastNavSummary(env, baseMs + 5_000, { sub: "42", email: "ops@example.org" }, { onlyIfActive: true });
+    expect(nav).toBeDefined();
+    expect(nav?.overallState).toBe("operational");
+    expect(nav?.accountCount).toBe(2);
+    expect(nav?.sealedEpisodes).toBe(85);
+  });
+
+  it("evaluates V3 deadman solely on telemetry disconnect and authoritative V3 outage", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      TENANT_VAULT_KEY: "test-v3-deadman-vault-key-32-bytes!!",
+    });
+    const t0 = Date.parse("2026-12-22T09:00:00Z");
+    const t0Iso = new Date(t0).toISOString();
+    const space = await ensureTenantSpace(
+      env,
+      { tenantSub: "55", tenantEmail: "dm@example.org" },
+      t0Iso,
+    );
+    const target = { tenantSub: "55", tenantEmail: "dm@example.org", space };
+
+    await ingestRawAutoCastLiveFloorSnapshot(
+      env,
+      {
+        ...buildSampleV3Snapshot(),
+        generated_at: t0Iso,
+        health: {
+          state: "operational",
+          headline: "V3 healthy",
+          headline_en: "V3 healthy",
+          subheadline: "All good",
+          subheadline_en: "All good",
+          reasons: [],
+        },
+        alerts: [],
+      },
+      t0,
+      target,
+      { skipAlertDispatch: true },
+    );
+
+    // 1) Fresh healthy V3 -> no alert.
+    await evaluateAutoCastDeadman(env, new Date(t0 + 2 * 60_000).toISOString());
+    let dm = await getTenantVaultEntry<AutoCastDeadmanState>(env, "55", "autocast:deadman", t0Iso);
+    expect(dm?.status ?? "ok").toBe("ok");
+
+    // 2) Stale telemetry (30m > default 20m) -> telemetry_disconnected.
+    await evaluateAutoCastDeadman(env, new Date(t0 + 30 * 60_000).toISOString());
+    dm = await getTenantVaultEntry<AutoCastDeadmanState>(env, "55", "autocast:deadman", new Date(t0 + 30 * 60_000).toISOString());
+    expect(dm?.status).toBe("alerting");
+    expect(dm?.reason).toBe("telemetry_disconnected");
+
+    // 3) Outage reported directly by V3 hub -> v3_health_outage (recovered first on healthy pulse).
+    const t1 = t0 + 35 * 60_000;
+    const t1Iso = new Date(t1).toISOString();
+    await ingestRawAutoCastLiveFloorSnapshot(
+      env,
+      {
+        ...buildSampleV3Snapshot(),
+        generated_at: t1Iso,
+        health: {
+          state: "operational",
+          headline: "ok",
+          headline_en: "ok",
+          subheadline: "ok",
+          subheadline_en: "ok",
+          reasons: [],
+        },
+        alerts: [],
+      },
+      t1,
+      target,
+      { skipAlertDispatch: true },
+    );
+    const t2 = t1 + 60_000;
+    const t2Iso = new Date(t2).toISOString();
+    await ingestRawAutoCastLiveFloorSnapshot(
+      env,
+      {
+        ...buildSampleV3Snapshot(),
+        generated_at: t2Iso,
+        health: {
+          state: "outage",
+          headline: "隔离区存在 1 集异常剧集待复核",
+          headline_en: "1 episode quarantined for review",
+          subheadline: "其余队列继续推进",
+          subheadline_en: "Remaining queues keep running",
+          reasons: ["quarantined_episodes"],
+        },
+        alerts: [
+          {
+            code: "quarantined_episodes",
+            level: "critical",
+            title: "隔离区存在 1 集异常剧集待复核",
+            title_en: "1 episode quarantined for review",
+            detail: "其余队列继续推进",
+            detail_en: "Remaining queues keep running",
+          },
+        ],
+      },
+      t2,
+      target,
+      { skipAlertDispatch: true },
+    );
+    await evaluateAutoCastDeadman(env, new Date(t2 + 30_000).toISOString());
+    dm = await getTenantVaultEntry<AutoCastDeadmanState>(env, "55", "autocast:deadman", new Date(t2 + 30_000).toISOString());
+    expect(dm?.status).toBe("alerting");
+    expect(dm?.reason).toBe("v3_health_outage");
+  });
+
+  it("renders pure-V3 overview & factory pages cleanly in zh-CN and en with V3 sync badge and zero CJK leaks", () => {
+    const raw = {
+      ...buildSampleV3Snapshot(),
+      health: {
+        state: "operational",
+        headline: "V3 状态中枢运行平稳 · 近 60 分钟落盘 18 / 发布回执 24（42 集/小时）",
+        headline_en: "V3 State Hub healthy · 18 commits / 24 publish acks in 60m (42 ep/h)",
+        subheadline: "守恒恒等 60/100 已对齐 · 库待算 15 · 平台待同步 25 · 隔离 0",
+        subheadline_en: "Conserved 60/100 aligned · Vault pending 15 · Live pending 25 · Quarantined 0",
+        reasons: [],
+      },
+      alerts: [],
+    };
+    const norm = normalizeV3SnapshotToLiveFloor(raw, "2026-12-22T07:00:05Z")!;
+    const acView: AutoCastView = {
+      ownerEmail: "owner@example.com",
+      overallState: "operational",
+      headline: "V3 状态中枢运行平稳 · 近 60 分钟落盘 18 / 发布回执 24（42 集/小时）",
+      headlineEn: "V3 State Hub healthy · 18 commits / 24 publish acks in 60m (42 ep/h)",
+      subheadline: "守恒恒等 60/100 已对齐 · 库待算 15 · 平台待同步 25 · 隔离 0",
+      subheadlineEn: "Conserved 60/100 aligned · Vault pending 15 · Live pending 25 · Quarantined 0",
+      staleRunningMinutes: 20,
+      prodSyncMinutes: null,
+      pubSyncMinutes: null,
+      liveFloorSyncSeconds: 12,
+      production: null,
+      publish: null,
+      liveFloor: { ...norm, receivedAt: "2026-12-22T07:00:05Z" },
+      funnel: {
+        totalSeries: 10,
+        graduatedSeriesCount: 0,
+        plannedEpisodes: 100,
+        sealedEpisodes: 85,
+        papercutSealedEpisodes: 85,
+        papercutLiveEpisodes: 78,
+        stagedPendingPublishEpisodes: 7,
+        liveTotalEpisodes: 78,
+        liveAlignedEpisodes: 60,
+        liveOutdatedEpisodes: 18,
+        localOnlyEpisodes: 15,
+        planningSeriesCount: 0,
+        planningEpisodesCount: 0,
+      },
+      reconciledSeries: [],
+      upgradeCandidates: [],
+      history: [],
+      deadman: { status: "ok", reason: null, alertSince: null, lastAlertAt: null, lastRecoveryAt: null, recentEvents: [] },
+    };
+
+    const root = {
+      innerHTML: "",
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement;
+
+    setUiLocale("zh-CN");
+    renderAutoCastPage(
+      root,
+      { generatedAt: "2026-12-22T07:00:17Z", autoCast: acView },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "overview" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).toContain("V3 状态中枢：12s 前");
+    expect(root.innerHTML).not.toContain("发布工位：");
+    expect(root.innerHTML).not.toContain("生产车间：");
+    expect(root.innerHTML).toContain("V3 守恒恒等 · 60/100 已对齐");
+    expect(root.innerHTML).not.toContain("ac-alert-card");
+
+    renderAutoCastPage(
+      root,
+      { generatedAt: "2026-12-22T07:00:17Z", autoCast: acView },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).toContain("V3 状态中枢在线");
+    expect(root.innerHTML).not.toContain("自动续跑守护 · 1");
+
+    setUiLocale("en");
+    renderAutoCastPage(
+      root,
+      { generatedAt: "2026-12-22T07:00:17Z", autoCast: acView },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "overview" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).toContain("V3 State Hub: 12s ago");
+    expect(root.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
+    renderAutoCastPage(
+      root,
+      { generatedAt: "2026-12-22T07:00:17Z", autoCast: acView },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).toContain("V3 State Hub Online");
+    expect(root.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
     setUiLocale("zh-CN");
   });
 });

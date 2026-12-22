@@ -113,8 +113,8 @@ const DYNAMIC_EXACT_MAP: Readonly<Record<string, string>> = {
     "Production workbench and remote publish node will report sealed builds, live ledger, and traffic metrics once active",
   "请立即暂停远端批次并核查创作者后台与 content_ledger.json 单写者记录":
     "Pause remote batch immediately and verify creator console against single-writer content_ledger.json",
-  "检测到远端屏幕处于锁定状态，可能阻塞封面裁剪或浏览器前台会话":
-    "Remote screen is locked, which may block cover cropping or foreground browser automation",
+  "请检查远端发布守护进程、浏览器 CDP 标签页与发布执行日志":
+    "Inspect the remote publish daemon, browser CDP tabs, and dispatch logs",
   "请检查远端浏览器 CDP 标签页与发布执行日志":
     "Inspect remote browser CDP tabs and publish runner logs",
   "本机已封存交付包存在缺件待核查":
