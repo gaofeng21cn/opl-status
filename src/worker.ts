@@ -8,7 +8,7 @@ import {
   handleEdgeCapabilityRequest,
   purgeLocalEdgeStatusCache,
 } from "./edge/federation.ts";
-import { matchesIfNoneMatch } from "./routes/http.ts";
+import { FACTORY_3D_CSP, matchesIfNoneMatch } from "./routes/http.ts";
 import {
   ingestRawAutoCastLiveFloorSnapshot,
   persistAutoCastProductionSnapshot,
@@ -732,10 +732,8 @@ export async function handleWorkerFetch(
           isImmutable ? "public, max-age=31536000, immutable" : "no-cache, must-revalidate",
         );
         headers.set("X-Content-Type-Options", "nosniff");
-        headers.set(
-          "Content-Security-Policy",
-          "default-src 'self'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' blob: https://cloudflareinsights.com; frame-ancestors 'none'; base-uri 'self'",
-        );
+        headers.set("X-Frame-Options", "SAMEORIGIN");
+        headers.set("Content-Security-Policy", FACTORY_3D_CSP);
         return new Response(method === "HEAD" ? null : assetResp.body, {
           status: assetResp.status,
           headers,

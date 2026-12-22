@@ -81,6 +81,14 @@ function persistOplTheme(mode: ThemeMode) {
 export function App() {
   const searchParams = useMemo(() => new URLSearchParams(window.location.search), []);
   const demoEnabled = searchParams.get('demo') === '1';
+  const isEmbedded = useMemo(() => {
+    if (searchParams.get('embed') === '1') return true;
+    try {
+      return window.self !== window.top;
+    } catch {
+      return true;
+    }
+  }, [searchParams]);
 
   const [themeMode, setThemeMode] = useState<ThemeMode>(readOplTheme);
   const [activePreset, setActivePreset] = useState<PresetId>(demoEnabled ? 'full_sprint' : 'live');
@@ -91,6 +99,7 @@ export function App() {
   const [selectedStageId, setSelectedStageId] = useState<FactoryStageId | null>(null);
   const [hoveredStageId, setHoveredStageId] = useState<FactoryStageId | null>(null);
   const [paused, setPaused] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [resetSignal, setResetSignal] = useState(0);
   const [reducedMotion, setReducedMotion] = useState(() =>
     window.matchMedia('(prefers-reduced-motion: reduce)').matches,
@@ -104,10 +113,33 @@ export function App() {
     });
   }, []);
 
+  const handleToggleFullscreen = useCallback(() => {
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+      return;
+    }
+    const el = document.documentElement;
+    if (typeof el.requestFullscreen === 'function') {
+      void el.requestFullscreen().catch(() => {
+        window.open(`/autocast/3d/${demoEnabled ? '?demo=1' : ''}`, '_blank', 'noopener');
+      });
+    } else {
+      window.open(`/autocast/3d/${demoEnabled ? '?demo=1' : ''}`, '_blank', 'noopener');
+    }
+  }, [demoEnabled]);
+
   useEffect(() => {
     const scheme = themeMode === 'night' ? 'dark' : 'light';
     document.documentElement.setAttribute('data-theme', scheme);
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+    if (meta) meta.content = scheme;
   }, [themeMode]);
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
 
   useEffect(() => {
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -124,7 +156,41 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // 实况模式下每 10s 读取同源 /api/tenant/autocast/live-floor（复用主站登录态）
+  // 同源 postMessage 零闪烁联动（父页面推送主题与实时 V3 快照）
+  useEffect(() => {
+    if (!isEmbedded) return;
+    const onMessage = (ev: MessageEvent) => {
+      if (ev.origin !== window.location.origin) return;
+      const msg = ev.data as {
+        type?: string;
+        theme?: string;
+        snapshot?: RawDashboardSnapshot | null;
+      } | null;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'opl-3d-theme') {
+        if (msg.theme === 'dark') setThemeMode('night');
+        else if (msg.theme === 'light') setThemeMode('day');
+      } else if (
+        msg.type === 'opl-3d-snapshot' &&
+        msg.snapshot &&
+        msg.snapshot.conservation_check &&
+        Array.isArray(msg.snapshot.nodes)
+      ) {
+        setLiveSnapshot(msg.snapshot);
+        setFeedState('live');
+        setLiveSourceLabel('实况同步');
+      }
+    };
+    window.addEventListener('message', onMessage);
+    try {
+      window.parent.postMessage({ type: 'opl-3d-ready' }, window.location.origin);
+    } catch {
+      // 忽略独立运行或跨源测试上下文
+    }
+    return () => window.removeEventListener('message', onMessage);
+  }, [isEmbedded]);
+
+  // 实况模式下每 10s 读取同源 /api/tenant/autocast/live-floor 兜底轮询
   useEffect(() => {
     if (activePreset !== 'live') return;
     let cancelled = false;
@@ -177,7 +243,7 @@ export function App() {
             setFeedState('live');
             setLiveSourceLabel('实况同步');
           } else {
-            setFeedState('empty');
+            setFeedState((prev) => (prev === 'live' ? prev : 'empty'));
           }
         }
       } catch {
@@ -234,11 +300,13 @@ export function App() {
     setResetSignal((n) => n + 1);
   };
 
-  const showOverlay = !demoEnabled && (feedState === 'unauthenticated' || feedState === 'empty' || feedState === 'error');
-  const loginHref = `/auth/login?returnTo=${encodeURIComponent('/autocast/3d/')}`;
+  const showMetrics = demoEnabled || (activePreset === 'live' && feedState === 'live' && liveSnapshot !== null);
+  const showOverlay =
+    !demoEnabled && (feedState === 'unauthenticated' || feedState === 'empty' || feedState === 'error');
+  const loginHref = `/auth/login?returnTo=${encodeURIComponent(isEmbedded ? '/autocast?view=3d' : '/autocast/3d/')}`;
 
   return (
-    <div className={`app-shell theme-${themeMode}`}>
+    <div className={`app-shell theme-${themeMode}${isEmbedded ? ' is-embedded' : ''}`}>
       <div className="canvas-stage">
         <FactoryCanvas
           model={model}
@@ -257,16 +325,20 @@ export function App() {
         model={model}
         activePreset={activePreset}
         demoEnabled={demoEnabled}
+        isEmbedded={isEmbedded}
+        showMetrics={showMetrics}
         themeMode={themeMode}
         paused={paused}
+        isFullscreen={isFullscreen}
         onSelectPreset={handleSelectPreset}
         onToggleTheme={handleToggleTheme}
         onTogglePause={() => setPaused((p) => !p)}
         onResetView={handleResetView}
+        onToggleFullscreen={handleToggleFullscreen}
       />
 
       {model.bottleneckNote && !showOverlay && (
-        <div className="hint-strip" role="status">
+        <div className={`hint-strip${isEmbedded ? ' is-embedded' : ''}`} role="status">
           <span className="hint-dot" aria-hidden="true" />
           <span>{model.bottleneckNote}</span>
         </div>
@@ -281,8 +353,8 @@ export function App() {
                 三维工坊复用状态站登录会话，仅读取你当前空间的实时生产与发布快照。
               </p>
               <div className="overlay-actions">
-                <a className="overlay-cta" href={loginHref}>前往登录</a>
-                <a className="overlay-secondary" href="/">返回状态页</a>
+                <a className="overlay-cta" href={loginHref} target="_top">前往登录</a>
+                <a className="overlay-secondary" href="/" target="_top">返回状态页</a>
               </div>
             </>
           )}
@@ -292,9 +364,11 @@ export function App() {
               <p className="overlay-desc">
                 当前空间尚未上报实时制作与发布数据，请先在数据看板完成采集接入。
               </p>
-              <div className="overlay-actions">
-                <a className="overlay-cta" href="/autocast?view=factory">前往数据看板</a>
-              </div>
+              {!isEmbedded && (
+                <div className="overlay-actions">
+                  <a className="overlay-cta" href="/autocast?view=factory">前往数据看板</a>
+                </div>
+              )}
             </>
           )}
           {feedState === 'error' && (
@@ -303,9 +377,11 @@ export function App() {
               <p className="overlay-desc">
                 网络或上游快照服务暂不可达，稍后会自动重试。
               </p>
-              <div className="overlay-actions">
-                <a className="overlay-secondary" href="/autocast?view=factory">返回数据看板</a>
-              </div>
+              {!isEmbedded && (
+                <div className="overlay-actions">
+                  <a className="overlay-secondary" href="/autocast?view=factory">返回数据看板</a>
+                </div>
+              )}
             </>
           )}
         </div>

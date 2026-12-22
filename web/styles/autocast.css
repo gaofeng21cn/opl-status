@@ -1201,6 +1201,30 @@ a.ac-mode-tab {
   color: var(--bp-accent);
 }
 
+.ac-3d-stage-card {
+  padding: 0;
+  overflow: hidden;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-card);
+  background: var(--bg-page);
+  height: clamp(560px, calc(100dvh - 235px), 840px);
+}
+
+.ac-3d-iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--bg-page);
+}
+
+@media (max-width: 720px) {
+  .ac-3d-stage-card {
+    height: clamp(480px, calc(100dvh - 260px), 680px);
+  }
+}
+
 .ac-mode-badge {
   display: inline-flex;
   align-items: center;

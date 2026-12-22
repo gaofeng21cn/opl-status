@@ -261,9 +261,12 @@ let newSpaceFormNotice = "";
 let privateMenuOpen = false;
 let accountMenuOpen = false;
 
-function parseInitialAutoCastMode(): "overview" | "factory" {
+function parseInitialAutoCastMode(): "overview" | "factory" | "workshop3d" {
   try {
-    return new URLSearchParams(window.location.search).get("view") === "factory" ? "factory" : "overview";
+    const viewParam = new URLSearchParams(window.location.search).get("view");
+    if (viewParam === "factory") return "factory";
+    if (viewParam === "3d") return "workshop3d";
+    return "overview";
   } catch {
     return "overview";
   }
@@ -1671,7 +1674,56 @@ initOplLangToggle(langToggle, () => {
   if (currentData) renderDashboard(currentData, { preserveWindowScroll: true });
 });
 
+function resolveCurrentThemeFor3d(): "light" | "dark" {
+  const attr = document.documentElement.getAttribute("data-theme");
+  if (attr === "dark" || attr === "light") return attr;
+  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+function postToWorkshop3dIframe(message: Record<string, unknown>): void {
+  const iframe = appRoot.querySelector<HTMLIFrameElement>(".ac-3d-iframe");
+  if (!iframe?.contentWindow) return;
+  try {
+    iframe.contentWindow.postMessage(message, window.location.origin);
+  } catch {
+    // Ignore cross-context postMessage errors
+  }
+}
+
+function syncAllStateToWorkshop3d(): void {
+  postToWorkshop3dIframe({ type: "opl-3d-theme", theme: resolveCurrentThemeFor3d() });
+  const snap = currentData?.autoCast?.liveFloor?.v3Snapshot;
+  if (snap) {
+    postToWorkshop3dIframe({ type: "opl-3d-snapshot", snapshot: snap });
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("message", (ev: MessageEvent) => {
+    if (ev.origin !== window.location.origin) return;
+    const msg = ev.data as { type?: string } | null;
+    if (msg?.type === "opl-3d-ready") {
+      syncAllStateToWorkshop3d();
+    }
+  });
+}
+
 initThemeToggle(themeToggle);
+if (typeof MutationObserver !== "undefined") {
+  const themeObserver = new MutationObserver(() => {
+    if (currentView === "autocast" && autoCastState.viewMode === "workshop3d") {
+      postToWorkshop3dIframe({ type: "opl-3d-theme", theme: resolveCurrentThemeFor3d() });
+    }
+  });
+  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+}
+if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+  window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+    if (currentView === "autocast" && autoCastState.viewMode === "workshop3d") {
+      postToWorkshop3dIframe({ type: "opl-3d-theme", theme: resolveCurrentThemeFor3d() });
+    }
+  });
+}
 if (INSTANCE_CONFIG.brand.enableOplSwitcher && CAPABILITIES_CONFIG.extensions.suiteSwitcher.enabled) {
   initOplAppSwitcher(document, {
     current: CAPABILITIES_CONFIG.extensions.suiteSwitcher.currentAppId as Parameters<
@@ -1932,6 +1984,16 @@ function applyIncomingLiveFloor(
   if (!changed || currentView !== "autocast" || document.hidden) return;
   const activeTag = document.activeElement?.tagName ?? "";
   if (activeTag === "INPUT" || activeTag === "TEXTAREA") return;
+  if (autoCastState.viewMode === "workshop3d") {
+    const snap =
+      "v3Snapshot" in incoming && incoming.v3Snapshot
+        ? incoming.v3Snapshot
+        : currentData.autoCast.liveFloor?.v3Snapshot;
+    if (snap) {
+      postToWorkshop3dIframe({ type: "opl-3d-snapshot", snapshot: snap });
+    }
+    return;
+  }
   if (autoCastState.viewMode === "factory") {
     const prevY = window.scrollY;
     renderAutoCastDedicatedView(currentData);
