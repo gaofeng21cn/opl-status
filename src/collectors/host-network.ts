@@ -9,6 +9,7 @@ const RETRANS_WARN_PCT = 6.0;
 const RETRANS_MIN_OUT_SEGS = 100;
 const RETRANS_ALERT_MIN_OUT_SEGS = 5000;
 const SENDQ_WARN_BYTES = 262_144; // 256 KiB
+const DEFAULT_SENDQ_MIN_CONGESTED = 2;
 const STREAK_REQUIRED = 2;
 const RETRANS_STREAK_REQUIRED = 3;
 const SEVERE_RETRANS_PCT = 20.0;
@@ -43,6 +44,7 @@ export interface HostTrafficState {
   retransStreak: number;
   sendqStreak: number;
   burstStreak: number;
+  resolveStreak?: number;
   activeNetAlerts: Record<string, string>;
   activeNetAlertSeverity?: "major" | "minor";
 }
@@ -188,8 +190,11 @@ export async function processHostNetworkTelemetry(
   let retransStreak = prev?.retransStreak ?? 0;
   let sendqStreak = prev?.sendqStreak ?? 0;
   let burstStreak = prev?.burstStreak ?? 0;
+  let resolveStreak = prev?.resolveStreak ?? 0;
   const activeNetAlerts: Record<string, string> = {};
   const hostSpec = HOST_MAP.get(hostId);
+  const prevNetAlerts = prev?.activeNetAlerts ?? {};
+  const hadAlert = Object.keys(prevNetAlerts).length > 0;
   const prevSeverity: "major" | "minor" = prev?.activeNetAlertSeverity ?? "major";
   let nextSeverity: "major" | "minor" | undefined = prev?.activeNetAlertSeverity;
   let curSeverity: "major" | "minor" = "minor";
@@ -200,6 +205,8 @@ export async function processHostNetworkTelemetry(
     const retransStreakRequired = hostSpec?.thresholds.retransStreakRequired ?? RETRANS_STREAK_REQUIRED;
     const sendqWarnBytes = hostSpec?.thresholds.sendqWarnBytes ?? SENDQ_WARN_BYTES;
     const sendqStreakRequired = hostSpec?.thresholds.sendqStreakRequired ?? STREAK_REQUIRED;
+    const sendqMinCongested = hostSpec?.thresholds.sendqMinCongestedSockets ?? DEFAULT_SENDQ_MIN_CONGESTED;
+    const resolveStreakRequired = Math.max(1, Math.floor(hostSpec?.thresholds.resolveStreakRequired ?? 1));
 
     const highRetrans =
       typeof tcpRetransPct === "number" &&
@@ -208,7 +215,9 @@ export async function processHostNetworkTelemetry(
     retransStreak = highRetrans ? retransStreak + 1 : 0;
 
     const maxSendQ = safeNonNegCounter(rawNet.maxSendQBytes) ?? 0;
-    sendqStreak = maxSendQ >= sendqWarnBytes ? sendqStreak + 1 : 0;
+    const rawCongested = safeNonNegCounter(rawNet.congestedSockets);
+    const sendqCongestedOk = rawCongested === null ? true : rawCongested >= sendqMinCongested;
+    sendqStreak = maxSendQ >= sendqWarnBytes && sendqCongestedOk ? sendqStreak + 1 : 0;
 
     const burstMbpsLimit = hostSpec?.thresholds.burstTotalMbps;
     const burstHourGibLimit = hostSpec?.thresholds.burstHourGib;
@@ -218,19 +227,20 @@ export async function processHostNetworkTelemetry(
       (typeof burstHourGibLimit === "number" && hourTotalGib >= burstHourGibLimit);
     burstStreak = isBurst ? burstStreak + 1 : 0;
 
+    const evaluatedNetAlerts: Record<string, string> = {};
     if (retransStreak >= retransStreakRequired) {
-      activeNetAlerts["net:tcp_retrans"] = `TCP 重传率 ${tcpRetransPct}% 连续 ${retransStreak} 次 >= ${retransWarnPct}%`;
+      evaluatedNetAlerts["net:tcp_retrans"] = `TCP 重传率 ${tcpRetransPct}% 连续 ${retransStreak} 次 >= ${retransWarnPct}%`;
     }
     if (sendqStreak >= sendqStreakRequired) {
-      activeNetAlerts["net:sendq_backlog"] = `内核发送队列积压 ${Math.round(maxSendQ / 1024)} KiB 连续 ${sendqStreak} 次 >= ${Math.round(sendqWarnBytes / 1024)} KiB`;
+      evaluatedNetAlerts["net:sendq_backlog"] = `内核发送队列积压 ${Math.round(maxSendQ / 1024)} KiB 连续 ${sendqStreak} 次 >= ${Math.round(sendqWarnBytes / 1024)} KiB`;
     }
     if (burstStreak >= STREAK_REQUIRED) {
       const titleLabel = hostSpec?.title ?? hostId;
       const alertKey = hostId === "opl-hub-hk" ? "net:hk_traffic_burst" : `net:${hostId}_traffic_burst`;
-      activeNetAlerts[alertKey] = `${titleLabel}流量异常升高 (${roundTo(totalMbps, 1)} Mbps / 近1h ${hourTotalGib.toFixed(2)} GiB)`;
+      evaluatedNetAlerts[alertKey] = `${titleLabel}流量异常升高 (${roundTo(totalMbps, 1)} Mbps / 近1h ${hourTotalGib.toFixed(2)} GiB)`;
     }
 
-    const congestedSockets = safeNonNegCounter(rawNet.congestedSockets) ?? 0;
+    const congestedSockets = rawCongested ?? 0;
     const severeRetrans =
       retransStreak >= Math.max(retransStreakRequired, SEVERE_RETRANS_STREAK) &&
       typeof tcpRetransPct === "number" &&
@@ -244,13 +254,26 @@ export async function processHostNetworkTelemetry(
       ((typeof burstMbpsLimit === "number" && totalMbps >= burstMbpsLimit * SEVERE_BURST_MULTIPLIER) ||
         (typeof burstHourGibLimit === "number" && hourTotalGib >= burstHourGibLimit * SEVERE_BURST_MULTIPLIER));
     curSeverity = severeRetrans || severeSendq || severeBurst ? "major" : "minor";
+
+    if (Object.keys(evaluatedNetAlerts).length > 0) {
+      resolveStreak = 0;
+      Object.assign(activeNetAlerts, evaluatedNetAlerts);
+    } else if (hadAlert) {
+      resolveStreak += 1;
+      if (resolveStreak < resolveStreakRequired) {
+        Object.assign(activeNetAlerts, prevNetAlerts);
+        curSeverity = prevSeverity;
+      } else {
+        resolveStreak = 0;
+      }
+    } else {
+      resolveStreak = 0;
+    }
   } else if (prev?.activeNetAlerts) {
     Object.assign(activeNetAlerts, prev.activeNetAlerts);
     curSeverity = prevSeverity;
   }
 
-  const prevNetAlerts = prev?.activeNetAlerts ?? {};
-  const hadAlert = Object.keys(prevNetAlerts).length > 0;
   const hasAlert = Object.keys(activeNetAlerts).length > 0;
 
   const transitions: IncidentTransition[] = [];
@@ -474,6 +497,7 @@ export async function processHostNetworkTelemetry(
         retransStreak,
         sendqStreak,
         burstStreak,
+        resolveStreak,
         activeNetAlerts,
         ...(nextSeverity ? { activeNetAlertSeverity: nextSeverity } : {}),
       }

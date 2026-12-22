@@ -8,7 +8,7 @@ import {
   probeEdgeCapabilities,
 } from "../edge/federation.ts";
 import { pemPrivateKeyToDer } from "../collectors/gcp.ts";
-import { getKvCache, setKvCache } from "../storage.ts";
+import { deleteKvCache, getKvCache, setKvCache } from "../storage.ts";
 import type {
   AlertChannelStatus,
   AlertDeliveryRecord,
@@ -22,6 +22,7 @@ import type {
 import { decodeBase64Flexible, encodeBase64UrlNoPad, sealOplLinkPush } from "./hpke.ts";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const NOTIFIED_INCIDENT_TTL_SEC = 30 * 86_400;
 
 export function defaultAlertSettings(env: Env): AlertSettings {
   return {
@@ -426,43 +427,84 @@ export interface AlertMessageContent {
   subject: string;
   bodyText: string;
   bodyHtml: string;
+  replyTo?: string;
+  headers?: Record<string, string>;
 }
 
-function buildAlertContent(transition: IncidentTransition, appOrigin = deployConfig.appOrigin): AlertMessageContent {
+function wrapTransactionalEmailHtml(title: string, innerHtml: string): string {
+  return [
+    "<!DOCTYPE html>",
+    '<html lang="zh-CN">',
+    "<head>",
+    '<meta charset="utf-8" />',
+    '<meta name="viewport" content="width=device-width,initial-scale=1" />',
+    `<title>${escapeHtml(title)}</title>`,
+    "</head>",
+    '<body style="margin:0;padding:16px;background:#ffffff;color:#0f172a">',
+    innerHtml,
+    "</body>",
+    "</html>",
+  ].join("");
+}
+
+function buildAlertContent(
+  transition: IncidentTransition,
+  appOrigin = deployConfig.appOrigin,
+  opts?: {
+    fromAddress?: string;
+    threadRef?: string;
+    uniqueEventRef?: string;
+  },
+): AlertMessageContent {
   const dashboardUrl = `${(appOrigin.trim() || deployConfig.appOrigin).replace(/\/$/, "")}/`;
   const isOpen = transition.eventType === "incident_open";
   const tierTag = transition.tier.toUpperCase();
-  const statusTag = isOpen ? "异常中断" : "已恢复";
-  const prefix = isOpen ? "[告警]" : "[恢复]";
   const bindLabel = CAPABILITIES_CONFIG.alertChannels.encryptedPush.bindLabel;
-  const subject = `${prefix} [${tierTag}] ${transition.serviceName} ${statusTag} - ${bindLabel}`;
+  const subject = isOpen
+    ? `${bindLabel} 状态通知：${transition.serviceName} (${tierTag}) 服务中断`
+    : `Re: ${bindLabel} 状态通知：${transition.serviceName} (${tierTag}) 服务已恢复`;
   const title = isOpen
-    ? `${transition.serviceName} (${tierTag}) 服务异常`
-    : `${transition.serviceName} (${tierTag}) 已恢复正常`;
+    ? `${transition.serviceName} (${tierTag}) 服务中断`
+    : `${transition.serviceName} (${tierTag}) 服务已恢复`;
   const bodyText = [
     `${title}`,
     `时间：${transition.occurredAt}`,
     `区域：${transition.region.toUpperCase()} · 优先级：${tierTag}`,
     `详情：${transition.summary}`,
-    `状态码：${transition.statusCode || "无响应"} · 耗时：${transition.latencyMs}ms`,
-    `看板：${dashboardUrl}`,
+    `探测状态：${transition.statusCode || "无响应"} (${transition.latencyMs} ms)`,
+    `状态看板：${dashboardUrl}`,
   ].join("\n");
 
   const accent = isOpen ? "#dc2626" : "#10b981";
-  const bodyHtml = `
-    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#0f172a">
-      <div style="border-left:4px solid ${accent};padding:8px 14px;background:#f8fafc;border-radius:6px">
-        <h2 style="margin:0 0 6px;font-size:16px">${escapeHtml(title)}</h2>
-        <p style="margin:0;color:#475569;font-size:13px">${escapeHtml(transition.summary)}</p>
+  const cardHtml = `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:560px;margin:0 auto;padding:20px;color:#0f172a;border:1px solid #e2e8f0;border-radius:10px">
+      <div style="border-left:4px solid ${accent};padding:10px 14px;background:#f8fafc;border-radius:6px">
+        <h2 style="margin:0 0 6px;font-size:16px;line-height:1.4">${escapeHtml(title)}</h2>
+        <p style="margin:0;color:#475569;font-size:13px;line-height:1.5">${escapeHtml(transition.summary)}</p>
       </div>
       <ul style="margin:14px 0;padding-left:18px;font-size:13px;color:#334155;line-height:1.7">
         <li>优先级：<strong>${tierTag}</strong> · 区域：${escapeHtml(transition.region.toUpperCase())}</li>
-        <li>触发时间：${escapeHtml(transition.occurredAt)}</li>
-        <li>探测状态：${transition.statusCode || "超时/异常"} (${transition.latencyMs} ms)</li>
+        <li>记录时间：${escapeHtml(transition.occurredAt)}</li>
+        <li>探测状态：${transition.statusCode || "无响应"} (${transition.latencyMs} ms)</li>
       </ul>
-      <p style="font-size:12px;color:#64748b">查看实时大屏：<a href="${escapeHtml(dashboardUrl)}">${escapeHtml(dashboardUrl)}</a></p>
+      <p style="margin:12px 0 0;font-size:12px;color:#64748b">查看服务状态看板：<a href="${escapeHtml(dashboardUrl)}" style="color:#0f62fe;text-decoration:none">${escapeHtml(dashboardUrl)}</a></p>
     </div>
   `.trim();
+
+  const headers: Record<string, string> = {};
+  if (opts?.uniqueEventRef) {
+    headers["X-Entity-Ref-ID"] = opts.uniqueEventRef;
+  }
+  if (opts?.threadRef) {
+    headers["References"] = opts.threadRef;
+    if (!isOpen) {
+      headers["In-Reply-To"] = opts.threadRef;
+    }
+  }
+  const replyTo =
+    opts?.fromAddress && EMAIL_PATTERN.test(opts.fromAddress.trim())
+      ? opts.fromAddress.trim()
+      : undefined;
 
   return {
     eventType: transition.eventType,
@@ -470,7 +512,9 @@ function buildAlertContent(transition: IncidentTransition, appOrigin = deployCon
     title,
     subject,
     bodyText,
-    bodyHtml,
+    bodyHtml: wrapTransactionalEmailHtml(title, cardHtml),
+    ...(replyTo ? { replyTo } : {}),
+    ...(Object.keys(headers).length > 0 ? { headers } : {}),
   };
 }
 
@@ -533,6 +577,10 @@ async function sendViaResendOne(
         subject: content.subject,
         text: content.bodyText,
         html: content.bodyHtml,
+        ...(EMAIL_PATTERN.test(content.replyTo || settings.email.fromAddress)
+          ? { reply_to: content.replyTo || settings.email.fromAddress }
+          : {}),
+        ...(content.headers && Object.keys(content.headers).length > 0 ? { headers: content.headers } : {}),
       }),
       signal: AbortSignal.timeout(6000),
     });
@@ -556,7 +604,53 @@ export async function deliverLocalEmailChannel(
   }
 
   const resendKey = env.ALERT_EMAIL_API_KEY?.trim() ?? "";
-  if (env.ALERT_EMAIL && typeof env.ALERT_EMAIL.send === "function") {
+  const hasCfBinding = Boolean(env.ALERT_EMAIL && typeof env.ALERT_EMAIL.send === "function");
+
+  if (resendKey) {
+    const perRecipient = await Promise.all(
+      recipients.map(async (rcpt) => {
+        const primary = await sendViaResendOne(resendKey, settings, rcpt, content);
+        if (primary.ok) {
+          return { rcpt, ok: true, viaFallback: false, detail: primary.detail };
+        }
+        if (hasCfBinding) {
+          try {
+            await env.ALERT_EMAIL!.send({
+              from: { name: settings.email.fromName, email: settings.email.fromAddress },
+              to: rcpt,
+              subject: content.subject,
+              text: content.bodyText,
+              html: content.bodyHtml,
+            });
+            return { rcpt, ok: true, viaFallback: true, detail: "已通过 Cloudflare 回退投递" };
+          } catch (err) {
+            const rawErr = err instanceof Error ? err.message : "send_email binding failed";
+            return {
+              rcpt,
+              ok: false,
+              viaFallback: true,
+              detail: `${primary.detail}；${formatEmailDeliveryError(rawErr)}`,
+            };
+          }
+        }
+        return { rcpt, ok: false, viaFallback: false, detail: primary.detail };
+      }),
+    );
+    const okCount = perRecipient.filter((r) => r.ok).length;
+    if (okCount === perRecipient.length) {
+      const usedCfFallback = perRecipient.some((r) => r.viaFallback);
+      return {
+        status: "sent",
+        detail: usedCfFallback
+          ? `已全部送达（含 Cloudflare 回退）：${perRecipient.map((r) => `${r.rcpt}: ${r.detail}`).join("; ")}`
+          : `Resend API 已投递至 ${recipients.join(", ")}`,
+      };
+    }
+    const summary = perRecipient.map((r) => `${r.rcpt}: ${r.detail}`).join("; ");
+    return { status: okCount > 0 ? "partial" : "failed", detail: okCount > 0 ? `部分送达 (${summary})` : summary };
+  }
+
+  if (hasCfBinding) {
     const perRecipient = await Promise.all(
       recipients.map(async (rcpt) => {
         try {
@@ -570,25 +664,15 @@ export async function deliverLocalEmailChannel(
           return { rcpt, ok: true, detail: "已投递" };
         } catch (err) {
           const rawErr = err instanceof Error ? err.message : "send_email binding failed";
-          if (resendKey) {
-            const fallback = await sendViaResendOne(resendKey, settings, rcpt, content);
-            if (fallback.ok) {
-              return { rcpt, ok: true, detail: "已通过 Resend 回退投递" };
-            }
-            return { rcpt, ok: false, detail: `${formatEmailDeliveryError(rawErr)}；${fallback.detail}` };
-          }
           return { rcpt, ok: false, detail: formatEmailDeliveryError(rawErr) };
         }
       }),
     );
     const okCount = perRecipient.filter((r) => r.ok).length;
     if (okCount === perRecipient.length) {
-      const hasFallback = perRecipient.some((r) => r.detail.includes("Resend"));
       return {
         status: "sent",
-        detail: hasFallback
-          ? `已全部送达（含 Resend 回退）：${perRecipient.map((r) => `${r.rcpt}: ${r.detail}`).join("; ")}`
-          : `Cloudflare Email Service 已投递至 ${recipients.join(", ")}`,
+        detail: `Cloudflare Email Service 已投递至 ${recipients.join(", ")}`,
       };
     }
     const summary = perRecipient.map((r) => `${r.rcpt}: ${r.detail}`).join("; ");
@@ -596,21 +680,6 @@ export async function deliverLocalEmailChannel(
       return { status: "partial", detail: `部分送达 (${summary})` };
     }
     return { status: "failed", detail: summary };
-  }
-
-  if (resendKey) {
-    const perRecipient = await Promise.all(
-      recipients.map(async (rcpt) => ({
-        rcpt,
-        ...(await sendViaResendOne(resendKey, settings, rcpt, content)),
-      })),
-    );
-    const okCount = perRecipient.filter((r) => r.ok).length;
-    if (okCount === perRecipient.length) {
-      return { status: "sent", detail: `Resend API 已投递至 ${recipients.join(", ")}` };
-    }
-    const summary = perRecipient.map((r) => `${r.rcpt}: ${r.detail}`).join("; ");
-    return { status: okCount > 0 ? "partial" : "failed", detail: okCount > 0 ? `部分送达 (${summary})` : summary };
   }
 
   return { status: "skipped", detail: "未绑定 Cloudflare Email Service 或 Resend API Key" };
@@ -963,7 +1032,12 @@ export async function dispatchIncidentTransitions(
   if (!settings.enabled) return;
 
   const minRank = tierRank(settings.minTier);
-  const nowMs = Date.parse(nowIso);
+  const parsedNowMs = Date.parse(nowIso);
+  const nowMs = Number.isFinite(parsedNowMs) ? parsedNowMs : Date.now();
+  const fromDomain =
+    settings.email.fromAddress.split("@")[1] ||
+    INSTANCE_CONFIG.brand.defaultAlertFromAddress.split("@")[1] ||
+    "example.com";
 
   for (const tr of transitions) {
     if (tierRank(tr.tier) > minRank) continue;
@@ -975,11 +1049,33 @@ export async function dispatchIncidentTransitions(
       continue;
     }
 
-    const cooldownKey = `alert:cooldown:${tr.serviceId}:${tr.eventType}`;
-    const cooled = await getKvCache<{ sentAt: string }>(env.DB, cooldownKey, nowIso);
-    if (cooled) continue;
+    const notifiedKey = `alert:notified:${tr.serviceId}`;
+    const openCooldownKey = `alert:cooldown:${tr.serviceId}:incident_open`;
+    const safeSvc = tr.serviceId.replace(/[^a-zA-Z0-9._-]/g, "-");
+    let threadRef: string;
 
-    const content = buildAlertContent(tr, env.APP_ORIGIN);
+    if (tr.eventType === "incident_resolved") {
+      const prevNotified = await getKvCache<{
+        sentAt: string;
+        severity?: "major" | "minor";
+        threadRef?: string;
+      }>(env.DB, notifiedKey, nowIso);
+      if (!prevNotified) {
+        continue;
+      }
+      threadRef = prevNotified.threadRef || `<opl-incident-${safeSvc}@${fromDomain}>`;
+    } else {
+      const cooled = await getKvCache<{ sentAt: string }>(env.DB, openCooldownKey, nowIso);
+      if (cooled) continue;
+      threadRef = `<opl-incident-${safeSvc}-${Math.floor(nowMs / 1000)}@${fromDomain}>`;
+    }
+
+    const eventEpochMs = Number.isFinite(Date.parse(tr.occurredAt)) ? Date.parse(tr.occurredAt) : nowMs;
+    const content = buildAlertContent(tr, env.APP_ORIGIN, {
+      fromAddress: settings.email.fromAddress,
+      threadRef,
+      uniqueEventRef: `opl-status-${safeSvc}-${tr.eventType}-${eventEpochMs}`,
+    });
     const jobs: Array<Promise<"sent" | "partial" | "failed" | "skipped">> = [];
 
     if (settings.email.enabled) {
@@ -1038,7 +1134,20 @@ export async function dispatchIncidentTransitions(
       (o) => o.status === "fulfilled" && (o.value === "sent" || o.value === "partial"),
     );
     if (deliveredAny) {
-      await setKvCache(env.DB, cooldownKey, { sentAt: nowIso }, settings.cooldownMinutes * 60, nowMs);
+      if (tr.eventType === "incident_open") {
+        await Promise.all([
+          setKvCache(env.DB, openCooldownKey, { sentAt: nowIso }, settings.cooldownMinutes * 60, nowMs),
+          setKvCache(
+            env.DB,
+            notifiedKey,
+            { sentAt: nowIso, severity: tr.severity, threadRef },
+            NOTIFIED_INCIDENT_TTL_SEC,
+            nowMs,
+          ),
+        ]);
+      } else {
+        await deleteKvCache(env.DB, notifiedKey);
+      }
     }
   }
 }
@@ -1052,21 +1161,28 @@ export async function sendTestAlert(
   const settings = await getAlertSettings(env);
   const sampleService = SERVICES[0];
   const bindLabel = CAPABILITIES_CONFIG.alertChannels.encryptedPush.bindLabel;
-  const content = buildAlertContent({
-    eventType: "incident_open",
-    serviceId: sampleService?.id ?? "core-service",
-    serviceName: `${sampleService?.name ?? INSTANCE_CONFIG.brand.parentName} (演练测试)`,
-    tier: "p0",
-    region: sampleService?.region ?? "sv",
-    visibility: "public",
-    severity: "major",
-    statusCode: 200,
-    latencyMs: 42,
-    summary: `由管理员 ${actorEmail} 触发的告警通道连通性测试（非真实故障）。`,
-    occurredAt: nowIso,
-  }, env.APP_ORIGIN);
+  const content = buildAlertContent(
+    {
+      eventType: "incident_open",
+      serviceId: sampleService?.id ?? "core-service",
+      serviceName: `${sampleService?.name ?? INSTANCE_CONFIG.brand.parentName} (演练测试)`,
+      tier: "p0",
+      region: sampleService?.region ?? "sv",
+      visibility: "public",
+      severity: "major",
+      statusCode: 200,
+      latencyMs: 42,
+      summary: `由管理员 ${actorEmail} 触发的告警通道连通性测试（非真实故障）。`,
+      occurredAt: nowIso,
+    },
+    env.APP_ORIGIN,
+    {
+      fromAddress: settings.email.fromAddress,
+      uniqueEventRef: `opl-status-test-${Date.parse(nowIso) || Date.now()}`,
+    },
+  );
   content.eventType = "test";
-  content.subject = `[测试] ${bindLabel} 异常告警通道验证`;
+  content.subject = `${bindLabel} 状态通知：告警通道连通性验证`;
   content.title = `${bindLabel} 告警通道验证`;
 
   const results: Array<{ channel: string; status: string; detail: string }> = [];

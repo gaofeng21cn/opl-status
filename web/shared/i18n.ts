@@ -72,6 +72,7 @@ const DYNAMIC_EXACT_MAP: Readonly<Record<string, string>> = {
   "已通过 Resend 投递": "Delivered via Resend",
   "已投递": "Delivered",
   "已通过 Resend 回退投递": "Delivered via Resend fallback",
+  "已通过 Cloudflare 回退投递": "Delivered via Cloudflare fallback",
   "未设置收件邮箱": "No recipient email configured",
   "未绑定 Cloudflare Email Service 或 Resend API Key":
     "Cloudflare Email Service or Resend API Key not configured",
@@ -296,12 +297,14 @@ export function localizeDynamicText(raw: string | null | undefined, serviceNameE
   if (resendSentMatch) {
     return `Delivered via Resend API to ${resendSentMatch[1]}`;
   }
-  const allDeliveredMatch = /^已全部送达（含 Resend 回退）：(.+)$/.exec(text);
+  const allDeliveredMatch = /^已全部送达（含 (?:Resend|Cloudflare) 回退）：(.+)$/.exec(text);
   if (allDeliveredMatch) {
     const body = allDeliveredMatch[1]!
       .replace(/已通过 Resend 回退投递/g, "Resend fallback")
+      .replace(/已通过 Cloudflare 回退投递/g, "Cloudflare fallback")
+      .replace(/已通过 Resend 投递/g, "Delivered via Resend")
       .replace(/已投递/g, "Delivered");
-    return `All delivered (with Resend fallback): ${body}`;
+    return `All delivered (with fallback): ${body}`;
   }
   const partialMatch = /^部分送达\s*\((.+)\)$/.exec(text);
   if (partialMatch) {

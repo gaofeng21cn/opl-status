@@ -459,6 +459,16 @@ export async function handleEdgeCapabilityRequest(request: Request, env: Env): P
         ? rawEmail.fromName.trim().slice(0, 80)
         : INSTANCE_CONFIG.brand.defaultAlertFromName;
 
+    const replyToRaw = typeof rawContent.replyTo === "string" ? rawContent.replyTo.trim() : "";
+    const sanitizedHeaders: Record<string, string> = {};
+    if (rawContent.headers && typeof rawContent.headers === "object") {
+      for (const [hk, hv] of Object.entries(rawContent.headers)) {
+        if (/^[A-Za-z0-9-]+$/.test(hk) && typeof hv === "string" && hv.trim() && !/[\r\n]/.test(hv)) {
+          sanitizedHeaders[hk] = hv.trim().slice(0, 240);
+        }
+      }
+    }
+
     const content: AlertMessageContent = {
       eventType:
         rawContent.eventType === "incident_open" ||
@@ -471,6 +481,8 @@ export async function handleEdgeCapabilityRequest(request: Request, env: Env): P
       subject: rawContent.subject,
       bodyText: rawContent.bodyText,
       bodyHtml: rawContent.bodyHtml,
+      ...(EMAIL_ADDR_RE.test(replyToRaw) ? { replyTo: replyToRaw } : {}),
+      ...(Object.keys(sanitizedHeaders).length > 0 ? { headers: sanitizedHeaders } : {}),
     };
 
     const delivery = await deliverLocalEmailChannel(
