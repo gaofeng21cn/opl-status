@@ -1421,6 +1421,10 @@ export interface AutoCastReconciledSeries {
   topicDomainLabelEn?: string;
   vaultBytes?: number;
   styleId: AutoCastStyleId;
+  editionLabel?: string | null;
+  editionLabelEn?: string | null;
+  firstPublishedAt?: string | null;
+  scheduledPremiereDate?: string | null;
   plannedCount: number;
   sealedCount: number;
   liveVerifiedCount: number;
@@ -1677,6 +1681,15 @@ export interface AutoCastLiveFloorStage {
   queuedCount?: number;
   queuedBreakdown?: Array<{ key: string; label: string; labelEn?: string; count: number }>;
   avgDurationSec?: number | null;
+  liveSyncing?: boolean;
+  ratePerHour?: number | null;
+  etaLabel?: string | null;
+  etaLabelEn?: string | null;
+  progressPct?: number | null;
+  lastActivityLabel?: string | null;
+  lastActivityLabelEn?: string | null;
+  syncProgressLabel?: string | null;
+  syncProgressLabelEn?: string | null;
   completedToday: number;
   completedWindowLabel?: string | null;
   completedWindowLabelEn?: string | null;
@@ -1974,6 +1987,10 @@ export interface AutoCastV3OverviewSeriesItem {
   account_id: string;
   series_id: string;
   display_name: string;
+  edition_label?: string | null;
+  edition_label_en?: string | null;
+  first_published_at?: string | null;
+  scheduled_premiere_date?: string | null;
   style_id?: string;
   engine_id?: string;
   media_kind?: AutoCastMediaKind;
@@ -2184,6 +2201,25 @@ export interface AutoCastV3DashboardSnapshot {
     published_acks: number;
     ep_per_hour: number;
     by_action: Record<string, { committed?: number; failed?: number; published_ack?: number; avg_duration_ms?: number | null }>;
+    live_publish?: {
+      real_acks_15m?: number;
+      real_acks_60m?: number;
+      burst_acks_60m?: number;
+      rate_per_hour?: number | null;
+      median_sec_per_item?: number | null;
+      is_actively_syncing?: boolean;
+      last_ack_at?: string | null;
+      last_ack_age_sec?: number | null;
+      last_ack_title?: string | null;
+      last_ack_account_id?: string | null;
+      last_ack_account_label?: string | null;
+      last_ack_action_kind?: string | null;
+      last_ack_action_label?: string | null;
+      eta_hours?: number | null;
+      synced_count?: number;
+      total_count?: number;
+      pending_count?: number;
+    };
   };
   quarantined_top: Array<{
     episode_key: string;

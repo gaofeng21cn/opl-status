@@ -1785,6 +1785,10 @@ function projectV3AutoCastView(
       topicDomainLabel: s.topic_domain_label || "综合科普专题",
       topicDomainLabelEn: s.topic_domain_label_en || "General Content",
       styleId: (s.style_id || "papercut_theatre") as AutoCastStyleId,
+      editionLabel: s.edition_label || null,
+      editionLabelEn: s.edition_label_en || null,
+      firstPublishedAt: s.first_published_at || null,
+      scheduledPremiereDate: s.scheduled_premiere_date || null,
       plannedCount: s.planned_count,
       sealedCount: s.sealed_count,
       liveVerifiedCount: s.live_verified_count,
@@ -3102,8 +3106,16 @@ export function normalizeV3SnapshotToLiveFloor(
   const scriptQueued = Number(ppScript?.queued_count ?? cc.blocked_compliance_count);
   const scriptBlocked = Number(ppScript?.blocked_count ?? cc.blocked_compliance_count);
   const scriptEpsReady = Number(ppScript?.episodes_ready ?? Math.max(0, cc.total_active - cc.blocked_compliance_count));
-  const scriptSummaryZh = ppScript?.summary || `脚本与合规就绪 ${scriptEpsReady} / ${cc.total_active} 集`;
-  const scriptSummaryEn = ppScript?.summary_en || `${scriptEpsReady} / ${cc.total_active} scripts & compliance ready`;
+  const scriptSummaryZh =
+    ppScript?.summary ||
+    (cc.blocked_compliance_count === 0
+      ? `在制脚本与分镜 ${cc.total_active}/${cc.total_active} 已就绪 · 合规全过`
+      : `脚本与分镜就绪 ${scriptEpsReady}/${cc.total_active} · 合规待修 ${cc.blocked_compliance_count} 集`);
+  const scriptSummaryEn =
+    ppScript?.summary_en ||
+    (cc.blocked_compliance_count === 0
+      ? `${cc.total_active}/${cc.total_active} scripts & storyboards ready · Compliance OK`
+      : `${scriptEpsReady}/${cc.total_active} ready · ${cc.blocked_compliance_count} compliance blocked`);
 
   const assetsActive = Number(ppAssets?.active_count || 0);
   const assetsQueued = Number(ppAssets?.queued_count || 0);
@@ -3111,10 +3123,53 @@ export function normalizeV3SnapshotToLiveFloor(
   const assetsCuratedTotal = Number(ppAssets?.curated_assets_total || 0);
   const assetsSummaryZh =
     ppAssets?.summary ||
-    (assetsCuratedTotal > 0 ? `已策展素材 ${assetsCuratedTotal} 件` : "角色与场景剪纸素材已就绪");
+    (assetsCuratedTotal > 0 ? `剪纸素材 ${assetsCuratedTotal} 件` : "角色与场景剪纸素材已就绪");
   const assetsSummaryEn =
     ppAssets?.summary_en ||
-    (assetsCuratedTotal > 0 ? `${assetsCuratedTotal} curated assets` : "Character & scene cutout assets ready");
+    (assetsCuratedTotal > 0 ? `${assetsCuratedTotal} cutouts ready` : "Character & scene cutout assets ready");
+
+  const lp = tp.live_publish;
+  const pubLiveSyncing = Boolean(lp?.is_actively_syncing) || pubActiveCount > 0;
+  const pubRatePerHr = typeof lp?.rate_per_hour === "number" && lp.rate_per_hour > 0 ? lp.rate_per_hour : null;
+  const pubMedianSec =
+    typeof lp?.median_sec_per_item === "number" && lp.median_sec_per_item > 0
+      ? Math.round(lp.median_sec_per_item)
+      : pubAvg;
+  const pubProgressPct =
+    cc.total_active > 0
+      ? Math.min(100, Math.round((cc.aligned_count / cc.total_active) * 1000) / 10)
+      : 0;
+  const pubEtaLabelZh =
+    typeof lp?.eta_hours === "number" && lp.eta_hours > 0 ? `预计 ${lp.eta_hours}h` : null;
+  const pubEtaLabelEn =
+    typeof lp?.eta_hours === "number" && lp.eta_hours > 0 ? `~${lp.eta_hours}h left` : null;
+  const pubLastTitle = lp?.last_ack_title ? String(lp.last_ack_title).trim() : "";
+  const pubLastActLabelZh = pubLastTitle ? `刚完成：${pubLastTitle}` : null;
+  const pubLastActLabelEn = pubLastTitle ? `Last: ${pubLastTitle}` : null;
+  const pubSyncProgressZh = `已同步 ${cc.aligned_count}/${cc.total_active} · 待同步 ${cc.live_pending_count}`;
+  const pubSyncProgressEn = `${cc.aligned_count}/${cc.total_active} synced · ${cc.live_pending_count} pending`;
+  const pubReal15m = typeof lp?.real_acks_15m === "number" ? lp.real_acks_15m : null;
+  const pubReal60m = typeof lp?.real_acks_60m === "number" ? lp.real_acks_60m : null;
+  const pubWinLabelZh =
+    pubReal15m !== null && pubReal60m !== null
+      ? `近15m ${pubReal15m}篇 · 近60m ${pubReal60m}篇`
+      : `近 ${winMin}m 回执 ${pubDone} 笔`;
+  const pubWinLabelEn =
+    pubReal15m !== null && pubReal60m !== null
+      ? `${pubReal15m} in 15m · ${pubReal60m} in 60m`
+      : `${pubDone} acks in ${winMin}m`;
+  const pubDetailPartsZh = [
+    pubMedianSec ? `均约 ${pubMedianSec}s/篇` : null,
+    pubEtaLabelZh,
+    pubLastActLabelZh,
+  ].filter(Boolean);
+  const pubDetailPartsEn = [
+    pubMedianSec ? `~${pubMedianSec}s/item` : null,
+    pubEtaLabelEn,
+    pubLastActLabelEn,
+  ].filter(Boolean);
+  const pubBacklogSummaryZh = `待同步 ${cc.live_pending_count} 集 · 换视频 ${totalSwapVideo} · 换封面 ${totalSwapCover} · 首发 ${totalPublishNew}`;
+  const pubBacklogSummaryEn = `${cc.live_pending_count} queued · Video ${totalSwapVideo} · Cover ${totalSwapCover} · Premiere ${totalPublishNew}`;
 
   const preprodTasks = Array.isArray(pp?.tasks)
     ? pp!.tasks!.map((t) => {
@@ -3331,14 +3386,23 @@ export function normalizeV3SnapshotToLiveFloor(
         activeCount: pubActiveCount,
         queuedCount: cc.live_pending_count,
         queuedBreakdown: pubBreakdown,
-        avgDurationSec: pubAvg,
-        completedToday: pubDone,
-        completedWindowLabel: `近 ${winMin}m 回执 ${pubDone} 笔`,
-        completedWindowLabelEn: `${pubDone} acks in ${winMin}m`,
+        avgDurationSec: pubMedianSec,
+        liveSyncing: pubLiveSyncing,
+        ratePerHour: pubRatePerHr,
+        etaLabel: pubEtaLabelZh,
+        etaLabelEn: pubEtaLabelEn,
+        progressPct: pubProgressPct,
+        lastActivityLabel: pubLastActLabelZh,
+        lastActivityLabelEn: pubLastActLabelEn,
+        syncProgressLabel: pubSyncProgressZh,
+        syncProgressLabelEn: pubSyncProgressEn,
+        completedToday: pubReal60m ?? pubDone,
+        completedWindowLabel: pubWinLabelZh,
+        completedWindowLabelEn: pubWinLabelEn,
         capacitySlots: totalPubCap,
         ...pubDiag,
-        detail: `待同步 ${cc.live_pending_count} 集 · 换视频 ${totalSwapVideo} · 换封面 ${totalSwapCover} · 首发 ${totalPublishNew}`,
-        detailEn: `${cc.live_pending_count} queued · Video ${totalSwapVideo} · Cover ${totalSwapCover} · Premiere ${totalPublishNew}`,
+        detail: pubDetailPartsZh.length > 0 ? `${pubDetailPartsZh.join(" · ")} | ${pubBacklogSummaryZh}` : pubBacklogSummaryZh,
+        detailEn: pubDetailPartsEn.length > 0 ? `${pubDetailPartsEn.join(" · ")} | ${pubBacklogSummaryEn}` : pubBacklogSummaryEn,
         ...(pubSampleNames.length > 0 ? { sampleEpisodes: pubSampleNames, sampleEpisodesEn: pubSampleNames } : {}),
       },
     ],

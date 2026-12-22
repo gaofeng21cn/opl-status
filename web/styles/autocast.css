@@ -1743,6 +1743,46 @@
   background: color-mix(in srgb, var(--ok) 80%, transparent);
 }
 
+@keyframes ac-lf-bar-stream {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 36px 0;
+  }
+}
+
+.ac-lf-stage-bar-fill.is-streaming {
+  background-image: linear-gradient(
+    -45deg,
+    var(--ok) 0%,
+    var(--ok) 38%,
+    color-mix(in srgb, var(--ok) 58%, #ffffff) 50%,
+    var(--ok) 62%,
+    var(--ok) 100%
+  );
+  background-size: 36px 100%;
+  animation: ac-lf-bar-stream 1.6s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ac-lf-stage-bar-fill.is-streaming {
+    animation: none;
+  }
+}
+
+.ac-lf-stage-live-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 650;
+  white-space: nowrap;
+  flex-shrink: 0;
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 10%, var(--bg-card));
+  border: 1px solid color-mix(in srgb, var(--ok) 30%, var(--border));
+}
+
 .ac-lf-preprod-list {
   display: flex;
   flex-direction: column;
@@ -2982,9 +3022,51 @@
 .ac-lf-queue-series-main {
   display: flex;
   align-items: center;
-  gap: 7px;
+  flex-wrap: wrap;
+  gap: 6px 7px;
   min-width: 0;
   flex: 1;
+}
+
+.ac-lf-edition-tag {
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  flex-shrink: 0;
+  color: var(--bp-accent-strong);
+  background: var(--bp-accent-soft);
+  border: 1px solid var(--bp-accent-border);
+}
+
+.ac-lf-date-tag {
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-muted);
+}
+
+.ac-lf-date-tag.is-pub {
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 8%, var(--bg-card));
+  border-color: color-mix(in srgb, var(--ok) 28%, var(--border));
+}
+
+.ac-lf-date-tag.is-sched {
+  color: var(--warn-ink);
+  background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn) 38%, var(--border));
+}
+
+.ac-lf-date-tag.is-unsched {
+  color: var(--text-muted);
+  background: var(--bg-subtle);
 }
 
 .ac-lf-queue-series-name {

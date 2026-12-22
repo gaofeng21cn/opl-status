@@ -760,6 +760,10 @@ function buildV3StatePlanePanelHtml(
 interface PendingEpisodeRow {
   seriesKey: string;
   seriesName: string;
+  editionLabel: string | null;
+  editionLabelEn: string | null;
+  firstPublishedAt: string | null;
+  scheduledPremiereDate: string | null;
   accountId: string;
   accountLabel: string;
   episode: AutoCastReconciledEpisode;
@@ -802,13 +806,17 @@ function buildPendingQueueDrilldownHtml(
       countsByAction.set(actKey, (countsByAction.get(actKey) || 0) + 1);
       if (activeAct && actKey !== activeAct) continue;
       if (searchLower) {
-        const hay = `${s.displayName} ${ep.title} ${acctDisp} ${ep.noteId || ""}`.toLowerCase();
+        const hay = `${s.displayName} ${s.editionLabel || ""} ${s.editionLabelEn || ""} ${s.firstPublishedAt || ""} ${s.scheduledPremiereDate || ""} ${ep.title} ${acctDisp} ${ep.noteId || ""}`.toLowerCase();
         if (!hay.includes(searchLower)) continue;
       }
       const meta = getActionUiMeta(actKey);
       rows.push({
         seriesKey: `${aid}::${s.seriesId}`,
         seriesName: s.displayName || s.seriesId,
+        editionLabel: s.editionLabel || null,
+        editionLabelEn: s.editionLabelEn || null,
+        firstPublishedAt: s.firstPublishedAt || null,
+        scheduledPremiereDate: s.scheduledPremiereDate || null,
         accountId: aid,
         accountLabel: acctDisp,
         episode: ep,
@@ -828,6 +836,10 @@ function buildPendingQueueDrilldownHtml(
     {
       seriesKey: string;
       seriesName: string;
+      editionLabel: string | null;
+      editionLabelEn: string | null;
+      firstPublishedAt: string | null;
+      scheduledPremiereDate: string | null;
       accountId: string;
       accountLabel: string;
       items: PendingEpisodeRow[];
@@ -840,6 +852,10 @@ function buildPendingQueueDrilldownHtml(
       g = {
         seriesKey: r.seriesKey,
         seriesName: r.seriesName,
+        editionLabel: r.editionLabel,
+        editionLabelEn: r.editionLabelEn,
+        firstPublishedAt: r.firstPublishedAt,
+        scheduledPremiereDate: r.scheduledPremiereDate,
         accountId: r.accountId,
         accountLabel: r.accountLabel,
         items: [],
@@ -899,12 +915,22 @@ function buildPendingQueueDrilldownHtml(
                   })
                   .join("")}</div>`
               : "";
+            const editionTxt = g.editionLabel || g.editionLabelEn
+              ? enSafe(g.editionLabel, g.editionLabelEn, "")
+              : "";
+            const dateBadgeHtml = g.firstPublishedAt
+              ? `<span class="ac-lf-date-tag is-pub tabular">${esc(tr(`首发 ${g.firstPublishedAt}`, `First ${g.firstPublishedAt}`))}</span>`
+              : g.scheduledPremiereDate
+                ? `<span class="ac-lf-date-tag is-sched tabular">${esc(tr(`排期 ${g.scheduledPremiereDate}`, `Sched ${g.scheduledPremiereDate}`))}</span>`
+                : `<span class="ac-lf-date-tag is-unsched">${esc(tr("待排期", "Unscheduled"))}</span>`;
             return `
               <div class="ac-lf-queue-series-wrap ${isExp ? "is-expanded" : ""}">
                 <button type="button" class="ac-lf-queue-series-row" data-lf-pend-series="${esc(g.seriesKey)}" aria-expanded="${isExp ? "true" : "false"}">
                   <div class="ac-lf-queue-series-main">
                     <span class="ac-mini-tag">${esc(g.accountLabel)}</span>
+                    ${editionTxt ? `<span class="ac-lf-edition-tag">${esc(editionTxt)}</span>` : ""}
                     <strong class="ac-lf-queue-series-name">${esc(g.seriesName)}</strong>
+                    ${dateBadgeHtml}
                   </div>
                   <div class="ac-lf-queue-series-right">
                     <div class="ac-lf-queue-series-acts">${actSummary}</div>
@@ -929,7 +955,7 @@ function buildPendingQueueDrilldownHtml(
           ])}
         </h2>
         <div class="ac-lf-queue-search-wrap">
-          <input type="search" id="ac-lf-pending-search" class="ac-lf-queue-search" placeholder="${esc(tr("搜专题名 / 剧集标题 / 笔记 ID…", "Search series / title / note ID…"))}" value="${esc(searchRaw)}" aria-label="${esc(tr("筛选待处理队列", "Filter pending queue"))}" />
+          <input type="search" id="ac-lf-pending-search" class="ac-lf-queue-search" placeholder="${esc(tr("搜专题名 / 版本 / 首发日期 / 笔记 ID…", "Search series / edition / date / note ID…"))}" value="${esc(searchRaw)}" aria-label="${esc(tr("筛选待处理队列", "Filter pending queue"))}" />
         </div>
       </div>
       <div class="ac-lf-queue-toolbar" role="group" aria-label="${esc(tr("按待执行动作筛选", "Filter by pending action"))}">
@@ -1290,6 +1316,10 @@ export function buildAutoCastLiveFloorHtml(
     const isSel = activeStage === st.id;
     const isPreprod = st.phase === "preprod";
     const isBusy = st.activeCount > 0;
+    const isStreaming = !isPreprod && Boolean(st.liveSyncing);
+    const isActiveLike = isBusy || isStreaming;
+    const hasRate = typeof st.ratePerHour === "number" && st.ratePerHour > 0;
+    const rateRounded = hasRate ? Math.round(st.ratePerHour!) : 0;
     const queuedCnt = Math.max(0, Number(st.queuedCount ?? 0));
     const hasQueue = queuedCnt > 0;
     const bnKind = st.bottleneckKind ?? (st.bottleneck ? "capacity" : null);
@@ -1297,9 +1327,11 @@ export function buildAutoCastLiveFloorHtml(
     const cap = Math.max(st.capacitySlots, st.activeCount, 1);
     const fillPct = isReady
       ? 100
-      : isPreprod && isBusy
-        ? Math.max(12, Math.min(100, Math.round((st.activeCount / cap) * 100)))
-        : Math.min(100, Math.round((st.activeCount / cap) * 100));
+      : isStreaming && typeof st.progressPct === "number"
+        ? Math.max(4, Math.min(100, Math.round(st.progressPct)))
+        : isPreprod && isBusy
+          ? Math.max(12, Math.min(100, Math.round((st.activeCount / cap) * 100)))
+          : Math.min(100, Math.round((st.activeCount / cap) * 100));
     const stName = friendlyStageName(st.index, st.name, st.nameEn, lf.stages);
     const stDetail = humanizeInternalTerms(enSafe(st.detail, st.detailEn, stName));
     const samples =
@@ -1319,7 +1351,7 @@ export function buildAutoCastLiveFloorHtml(
             ? enSafe(st.bottleneckLabel, st.bottleneckLabelEn, tr("满载", "FULL"))
             : "";
     const cardStateCls = [
-      isReady ? "is-ready" : isBusy ? "is-busy" : hasQueue ? "is-queued" : "",
+      isReady ? "is-ready" : isActiveLike ? "is-busy" : hasQueue ? "is-queued" : "",
       bnKind === "error" ? "is-error" : bnKind === "slow" ? "is-slow" : bnKind === "capacity" ? "is-bottleneck" : "",
       isSel ? "is-selected" : "",
     ]
@@ -1333,26 +1365,55 @@ export function buildAutoCastLiveFloorHtml(
           : isReady
             ? `<span class="ac-lf-stage-ready-text">${esc(tr("已就绪 ✓", "Ready ✓"))}</span>`
             : `<small>${esc(tr("待核查", "Check"))}</small>`
-      : isBusy
-        ? `<i class="ac-lf-pulse-dot"></i>${esc(tr(`${st.activeCount} 集运行中`, `${st.activeCount} active`))}`
-        : hasQueue
-          ? `<span class="ac-lf-stage-queued-text">${esc(tr(`待处理 ${queuedCnt} 集`, `${queuedCnt} queued`))}</span>`
-          : `<small>${esc(tr("空闲", "Idle"))}</small>`;
+      : isStreaming && hasRate
+        ? `<i class="ac-lf-pulse-dot"></i>${esc(tr(`同步中 · ${rateRounded} 篇/时`, `Syncing · ${rateRounded}/h`))}`
+        : isStreaming
+          ? `<i class="ac-lf-pulse-dot"></i>${esc(tr("实时同步中", "Syncing Live"))}`
+          : isBusy && hasRate
+            ? `<i class="ac-lf-pulse-dot"></i>${esc(tr(`${st.activeCount} 集运行 · ${rateRounded}/时`, `${st.activeCount} active · ${rateRounded}/h`))}`
+            : isBusy
+              ? `<i class="ac-lf-pulse-dot"></i>${esc(tr(`${st.activeCount} 集运行中`, `${st.activeCount} active`))}`
+              : hasQueue
+                ? `<span class="ac-lf-stage-queued-text">${esc(tr(`待处理 ${queuedCnt} 集`, `${queuedCnt} queued`))}</span>`
+                : `<small>${esc(tr("空闲", "Idle"))}</small>`;
+    const etaTxt = st.etaLabel || st.etaLabelEn ? enSafe(st.etaLabel, st.etaLabelEn, "") : "";
+    const lastActTxt =
+      st.lastActivityLabel || st.lastActivityLabelEn
+        ? enSafe(st.lastActivityLabel, st.lastActivityLabelEn, "")
+        : "";
+    const livePaceMid =
+      !isPreprod && (hasRate || lastActTxt)
+        ? [
+            st.avgDurationSec ? tr(`约 ${st.avgDurationSec}s/篇`, `~${st.avgDurationSec}s/item`) : "",
+            etaTxt,
+            lastActTxt,
+          ]
+            .filter(Boolean)
+            .join(" · ")
+        : "";
     const midText = isPreprod
       ? stDetail
-      : sampleLine && hasQueue && isBusy
-        ? `${sampleLine} · ${tr(`待处理 ${queuedCnt} 集`, `${queuedCnt} queued`)}`
-        : sampleLine ||
-          bdParts ||
-          (isBusy
-            ? stDetail
-            : st.avgDurationSec
-              ? tr(`均耗 ${st.avgDurationSec}s/集`, `Avg ${st.avgDurationSec}s/item`)
-              : tr(`容量 ${cap} 工位`, `${cap} slot capacity`));
-    const midIsMuted = !isPreprod && !sampleLine && !bdParts && !isBusy;
-    const footLeft = st.completedWindowLabel || st.completedWindowLabelEn
-      ? enSafe(st.completedWindowLabel, st.completedWindowLabelEn, tr(`完成 ${st.completedToday} 集`, `${st.completedToday} done`))
-      : tr(`今日 ${st.completedToday} 集`, `Today ${st.completedToday}`);
+      : livePaceMid ||
+        (sampleLine && hasQueue && isBusy
+          ? `${sampleLine} · ${tr(`待处理 ${queuedCnt} 集`, `${queuedCnt} queued`)}`
+          : sampleLine ||
+            bdParts ||
+            (isBusy
+              ? stDetail
+              : st.avgDurationSec
+                ? tr(`均耗 ${st.avgDurationSec}s/集`, `Avg ${st.avgDurationSec}s/item`)
+                : tr(`容量 ${cap} 工位`, `${cap} slot capacity`)));
+    const midIsMuted = !isPreprod && !livePaceMid && !sampleLine && !bdParts && !isBusy;
+    const footLeftRaw =
+      !isPreprod && (st.syncProgressLabel || st.syncProgressLabelEn)
+        ? enSafe(st.syncProgressLabel, st.syncProgressLabelEn, "")
+        : st.completedWindowLabel || st.completedWindowLabelEn
+          ? enSafe(st.completedWindowLabel, st.completedWindowLabelEn, tr(`完成 ${st.completedToday} 集`, `${st.completedToday} done`))
+          : tr(`今日 ${st.completedToday} 集`, `Today ${st.completedToday}`);
+    const footRightLiveTag =
+      !bnTagText && isStreaming && (st.completedWindowLabel || st.completedWindowLabelEn)
+        ? enSafe(st.completedWindowLabel, st.completedWindowLabelEn, "").split("·")[0]?.trim() || ""
+        : "";
     const tipBody = [
       stDetail,
       hasQueue
@@ -1369,24 +1430,26 @@ export function buildAutoCastLiveFloorHtml(
       ? isReady
         ? tr("筹备已全部就绪", "All pre-production ready")
         : tr(`筹备进度 ${st.activeCount}/${cap}`, `Prep ${st.activeCount}/${cap}`)
-      : tr(`工位占用 ${st.activeCount}/${cap}`, `Slots ${st.activeCount}/${cap}`);
+      : isStreaming && typeof st.progressPct === "number"
+        ? tr(`全库同步进度 ${st.progressPct}%`, `Sync progress ${st.progressPct}%`)
+        : tr(`工位占用 ${st.activeCount}/${cap}`, `Slots ${st.activeCount}/${cap}`);
 
     return `
       <button type="button" class="ac-lf-stage-card ${cardStateCls}" data-lf-stage="${esc(st.id)}" aria-pressed="${isSel ? "true" : "false"}" data-tip-title="${esc(stName)}" data-tip-body="${esc(tipBody)}">
         <div class="ac-lf-stage-top">
           <span class="ac-lf-stage-code">${esc(tr(`第 ${st.index} 步`, `Step ${st.index}`))}</span>
-          <span class="ac-lf-stage-wip tabular ${isBusy ? "is-live" : ""}">
+          <span class="ac-lf-stage-wip tabular ${isActiveLike ? "is-live" : ""}">
             ${topRightHtml}
           </span>
         </div>
         <div class="ac-lf-stage-name">${esc(stName)}</div>
         <div class="ac-lf-stage-bar" title="${esc(barTitle)}">
-          <div class="ac-lf-stage-bar-fill ${isReady ? "is-ready" : bnKind === "slow" && !isBusy ? "is-slow" : ""}" style="width:${fillPct}%"></div>
+          <div class="ac-lf-stage-bar-fill ${isReady ? "is-ready" : isStreaming ? "is-streaming" : bnKind === "slow" && !isBusy ? "is-slow" : ""}" style="width:${fillPct}%"></div>
         </div>
         <div class="ac-lf-stage-sample ${midIsMuted ? "is-muted" : ""}">${esc(midText)}</div>
         <div class="ac-lf-stage-foot">
-          <span class="tabular">${esc(footLeft)}</span>
-          ${bnTagText ? `<span class="ac-lf-bneck-tag is-${esc(bnKind || "capacity")}">${esc(bnTagText)}</span>` : ""}
+          <span class="tabular">${esc(footLeftRaw)}</span>
+          ${bnTagText ? `<span class="ac-lf-bneck-tag is-${esc(bnKind || "capacity")}">${esc(bnTagText)}</span>` : footRightLiveTag ? `<span class="ac-lf-stage-live-tag tabular">${esc(footRightLiveTag)}</span>` : ""}
         </div>
       </button>
     `;
