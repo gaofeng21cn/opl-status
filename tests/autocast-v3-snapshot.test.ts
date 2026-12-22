@@ -845,6 +845,7 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(root.innerHTML).not.toContain("build_srt avg latency high");
     expect(root.innerHTML).toContain("is-perf");
     expect(root.innerHTML).toContain("性能提示");
+    expect(root.innerHTML).not.toContain("ac-lf-alert-badge is-perf");
     expect(root.innerHTML).toContain("Alpha Channel");
     expect(root.innerHTML).toContain("Pro Channel");
     expect(root.innerHTML).toContain("Sample Live Swap Episode");
@@ -872,7 +873,8 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
       { onStateChange: () => {}, onTestAlert: async () => {} },
     );
     expect(root.innerHTML).toContain("Subtitle Alignment");
-    expect(root.innerHTML).toContain("PERF HINT");
+    expect(root.innerHTML).not.toContain("PERF HINT");
+    expect((view?.liveFloor?.alerts ?? []).some((a) => a.level === "perf")).toBe(false);
     expect(root.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
     setUiLocale("zh-CN");
   });
@@ -1049,8 +1051,9 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
 
     const videoStage = view?.liveFloor?.stages.find((s) => s.id === "video");
     expect(videoStage?.activeCount).toBe(0);
-    expect(videoStage?.bottleneckKind).toBe("slow");
-    expect(videoStage?.bottleneckLabel).toBe("耗时偏高");
+    // Idle stage with no queued/active work suppresses stale slow_* performance badges
+    expect(videoStage?.bottleneckKind).toBeNull();
+    expect(videoStage?.bottleneckLabel).toBeNull();
 
     const audioStage = view?.liveFloor?.stages.find((s) => s.id === "audio");
     expect(audioStage?.bottleneckKind).toBe("error");
@@ -1067,9 +1070,9 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(root.innerHTML).not.toContain("20 集运行中");
     expect(root.innerHTML).toContain("待处理 20 集");
     expect(root.innerHTML).toContain("实时同步中");
-    expect(root.innerHTML).toContain("耗时偏高");
+    expect(root.innerHTML).not.toContain(">耗时偏高<");
     expect(root.innerHTML).not.toContain(">满载<");
-    expect(root.innerHTML).toContain("is-perf");
+    expect(root.innerHTML).not.toContain("is-perf");
     expect(root.innerHTML).toContain("is-error");
     expect(root.innerHTML).toContain("异常报错");
     expect(root.innerHTML).not.toContain("build_video");
@@ -1080,6 +1083,54 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(root.innerHTML).toContain("Swap Video Ep");
     expect(root.innerHTML).toContain("Swap Cover Ep");
     expect(root.innerHTML).toContain("养号至 12-23");
+
+    // When video stage HAS pending work + avg_rtf is reported, show RTF silently and slow badge only on stage/conservation chip (never in top alerts)
+    const baseTp = buildSampleV3Snapshot().throughput as Record<string, unknown>;
+    const baseByAction = (baseTp?.by_action ?? {}) as Record<string, unknown>;
+    const activeSlowSnap = {
+      ...rawSnap,
+      accounts: {
+        ...rawSnap.accounts,
+        "acct-alpha": {
+          ...rawSnap.accounts["acct-alpha"],
+          total_active: 23,
+          vault_pending_count: 3,
+          action_breakdown: { ...rawSnap.accounts["acct-alpha"].action_breakdown, build_video: 3 },
+        },
+      },
+      conservation_check: {
+        ...rawSnap.conservation_check,
+        total_active: 28,
+        vault_pending_count: 3,
+        sum_partitions: 28,
+      },
+      throughput: {
+        ...baseTp,
+        by_action: {
+          ...baseByAction,
+          build_video: { committed: 4, failed: 0, published_ack: 0, avg_duration_ms: 175800, avg_media_duration_ms: 206800, avg_rtf: 0.85, sampled_count: 4 },
+        },
+      },
+    };
+    await ingestRawAutoCastLiveFloorSnapshot(env, activeSlowSnap, nowMs + 10_000, target, { skipAlertDispatch: true });
+    const slowView = await buildAutoCastView(env, nowMs + 15_000, { sub: "99", email: "clarity@example.org" });
+    expect((slowView?.liveFloor?.alerts ?? []).some((a) => a.level === "perf")).toBe(false);
+    const activeVideoStage = slowView?.liveFloor?.stages.find((s) => s.id === "video");
+    expect(activeVideoStage?.bottleneckKind).toBe("slow");
+    expect(activeVideoStage?.bottleneckLabel).toBe("耗时偏高");
+    expect(activeVideoStage?.detail).toContain("0.85×实时");
+    expect(activeVideoStage?.detailEn).toContain("0.85x RT");
+    setUiLocale("zh-CN");
+    renderAutoCastPage(
+      root,
+      { generatedAt: new Date(nowMs + 15_000).toISOString(), autoCast: slowView! },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).toContain(">耗时偏高<");
+    expect(root.innerHTML).toContain("0.85×实时");
+    expect(root.innerHTML).toContain("is-perf");
+    expect(root.innerHTML).not.toContain("ac-lf-alert-badge is-perf");
     setUiLocale("zh-CN");
   });
 

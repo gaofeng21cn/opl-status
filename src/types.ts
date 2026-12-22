@@ -1880,6 +1880,7 @@ export interface AutoCastV3AccountBreakdown {
   total_planned?: number;
   total_retired?: number;
   live_published_count?: number;
+  unpublished_build_pending_count?: number;
   aligned_count: number;
   vault_pending_count: number;
   live_pending_count: number;
@@ -1936,6 +1937,7 @@ export interface AutoCastV3RecentEvent {
   duration_ms?: number | null;
   qa_score?: number | null;
   note_id?: string | null;
+  live_state?: string | null;
   created_at: string;
 }
 
@@ -1951,6 +1953,9 @@ export interface AutoCastV3Bottleneck {
   detail: string;
   detail_en?: string;
   metric_value?: number | null;
+  avg_rtf?: number | null;
+  pending_count?: number;
+  action_hint?: string;
 }
 
 export interface AutoCastV3Schedules {
@@ -2203,7 +2208,18 @@ export interface AutoCastV3DashboardSnapshot {
     committed_stages: number;
     published_acks: number;
     ep_per_hour: number;
-    by_action: Record<string, { committed?: number; failed?: number; published_ack?: number; avg_duration_ms?: number | null }>;
+    by_action: Record<
+      string,
+      {
+        committed?: number;
+        failed?: number;
+        published_ack?: number;
+        avg_duration_ms?: number | null;
+        avg_media_duration_ms?: number | null;
+        avg_rtf?: number | null;
+        sampled_count?: number;
+      }
+    >;
     live_publish?: {
       real_acks_15m?: number;
       real_acks_60m?: number;

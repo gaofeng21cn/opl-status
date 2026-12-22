@@ -1370,12 +1370,30 @@ const V3_STAGE_WORD_REPLACEMENTS: Array<[RegExp, string, string]> = [
   [/\brepublish_deleted\b/gi, "重发修复", "Republish Repair"],
 ];
 
-function mapV3ActionToStageMeta(actionKind: string): { stageId: string; stageIndex: number; label: string; labelEn: string; cat: AutoCastLiveFloorCategory } {
+function mapV3ActionToStageMeta(
+  actionKind: string,
+  opts?: { liveState?: string | null; noteId?: string | null },
+): { stageId: string; stageIndex: number; label: string; labelEn: string; cat: AutoCastLiveFloorCategory } {
   const hit = V3_ACTION_LABELS[actionKind];
+  const isUnpublishedBuild =
+    actionKind.startsWith("build_") &&
+    (opts?.liveState === "unpublished" || (!opts?.liveState && opts?.noteId === null));
   if (hit) {
-    return { stageId: hit.stageId, stageIndex: hit.stageIndex, label: hit.zh, labelEn: hit.en, cat: hit.cat };
+    return {
+      stageId: hit.stageId,
+      stageIndex: hit.stageIndex,
+      label: hit.zh,
+      labelEn: hit.en,
+      cat: isUnpublishedBuild ? "new_prod" : hit.cat,
+    };
   }
-  return { stageId: "video", stageIndex: 6, label: actionKind || "处理中", labelEn: actionKind || "Processing", cat: "remake" };
+  return {
+    stageId: "video",
+    stageIndex: 6,
+    label: actionKind || "处理中",
+    labelEn: actionKind || "Processing",
+    cat: isUnpublishedBuild ? "new_prod" : "remake",
+  };
 }
 
 function resolveV3AccountLabels(
@@ -1966,17 +1984,23 @@ function projectV3AutoCastView(
     avgViewTimeSec: typeof t.avg_view_time_sec === "number" ? t.avg_view_time_sec : null,
   }));
 
-  const v3Nodes = v3.nodes || [];
-  const computeNodes = v3Nodes.filter((n) => !String(n.role || "").toLowerCase().includes("publisher") || String(n.role || "").toLowerCase().includes("render"));
-  const pubNode = v3Nodes.find((n) => String(n.role || "").toLowerCase().includes("publisher"));
+  const v3Nodes = mergeCanonicalV3Nodes(v3.nodes || []);
+  const computeNodes = v3Nodes.filter(
+    (n) =>
+      String(n.node_id || "").toUpperCase() !== "PUB-03" &&
+      (!String(n.role || "").toLowerCase().includes("publisher") || String(n.role || "").toLowerCase().includes("render")),
+  );
+  const onlineComputeNodes = computeNodes.filter((n) => n.status === "online");
+  const capComputeNodes = onlineComputeNodes.length > 0 ? onlineComputeNodes : computeNodes;
+  const pubNode = v3Nodes.find((n) => String(n.node_id || "").toUpperCase() === "PUB-03" || String(n.role || "").toLowerCase().includes("publisher"));
   const hubNode = v3Nodes.find((n) => String(n.role || "").toLowerCase().includes("state-hub")) || v3Nodes.find((n) => typeof (n.slots as Record<string, unknown> | undefined)?.host_disk_free_gib === "number");
   const hubSlots = (hubNode?.slots || {}) as Record<string, unknown>;
   const pubSlots = (pubNode?.slots || {}) as Record<string, unknown>;
-  const busyRenderSlots = computeNodes.reduce((acc, n) => acc + Number((n.slots as Record<string, unknown> | undefined)?.render_busy || 0), 0);
-  const totalRenderSlots = computeNodes.reduce((acc, n) => acc + Number((n.slots as Record<string, unknown> | undefined)?.render_total || 0), 0);
-  const busyVoiceSlots = computeNodes.reduce((acc, n) => acc + Number((n.slots as Record<string, unknown> | undefined)?.tts_busy || 0), 0);
-  const totalVoiceSlots = computeNodes.reduce((acc, n) => acc + Number((n.slots as Record<string, unknown> | undefined)?.tts_total || 0), 0);
-  const onlineComputeCount = computeNodes.filter((n) => n.status === "online").length;
+  const busyRenderSlots = onlineComputeNodes.reduce((acc, n) => acc + Number((n.slots as Record<string, unknown> | undefined)?.render_busy || 0), 0);
+  const totalRenderSlots = capComputeNodes.reduce((acc, n) => acc + Number((n.slots as Record<string, unknown> | undefined)?.render_total || 0), 0);
+  const busyVoiceSlots = onlineComputeNodes.reduce((acc, n) => acc + Number((n.slots as Record<string, unknown> | undefined)?.tts_busy || 0), 0);
+  const totalVoiceSlots = capComputeNodes.reduce((acc, n) => acc + Number((n.slots as Record<string, unknown> | undefined)?.tts_total || 0), 0);
+  const onlineComputeCount = onlineComputeNodes.length;
   const qaScores = (v3.recent_events || []).map((e) => e.qa_score).filter((x): x is number => typeof x === "number" && x > 0);
   const qaAvg = qaScores.length > 0 ? Math.round((qaScores.reduce((a, b) => a + b, 0) / qaScores.length) * 10) / 10 : null;
   const pubActiveTasks = Array.isArray(pubSlots.active_tasks) ? (pubSlots.active_tasks as Array<Record<string, unknown>>) : [];
@@ -2542,15 +2566,18 @@ export function normalizeV3SnapshotToLiveFloor(
       ...(a.detail_en ? { detailEn: replaceInternalActionTerms(a.detail_en, "en") } : {}),
       timestamp: snap.generated_at || nowIso,
     })),
-    ...bnList.slice(0, 8).map((b) => ({
-      id: String(b.code || "v3_bn"),
-      level: (b.kind === "performance" ? "perf" : b.level === "critical" ? "critical" : "warn") as AutoCastLiveFloorAlert["level"],
-      title: b.title,
-      titleEn: b.title_en,
-      detail: b.detail,
-      detailEn: b.detail_en,
-      timestamp: snap.generated_at || nowIso,
-    })),
+    ...bnList
+      .filter((b) => b.kind !== "performance")
+      .slice(0, 8)
+      .map((b) => ({
+        id: String(b.code || "v3_bn"),
+        level: (b.level === "critical" ? "critical" : "warn") as AutoCastLiveFloorAlert["level"],
+        title: b.title,
+        titleEn: b.title_en,
+        detail: b.detail,
+        detailEn: b.detail_en,
+        timestamp: snap.generated_at || nowIso,
+      })),
   ].slice(0, 12);
 
   const leasesByNode = new Map<string, Array<Record<string, unknown>>>();
@@ -2643,7 +2670,10 @@ export function normalizeV3SnapshotToLiveFloor(
         };
       }),
       ...nodeLeases.map((l, idx) => {
-        const meta = mapV3ActionToStageMeta(String(l.action_kind || ""));
+        const meta = mapV3ActionToStageMeta(String(l.action_kind || ""), {
+          liveState: typeof l.live_state === "string" ? l.live_state : null,
+          noteId: l.note_id === null ? null : typeof l.note_id === "string" ? l.note_id : undefined,
+        });
         const epKey = String(l.episode_key || "");
         const parts = epKey.split(":");
         const aid = String(l.account_id || parts[0] || "");
@@ -2725,13 +2755,16 @@ export function normalizeV3SnapshotToLiveFloor(
     };
   });
 
+  const nonPubLiveNodes = liveNodes.filter((n) => n.nodeId !== "PUB-03");
+  const onlineNonPubLiveNodes = nonPubLiveNodes.filter((n) => n.online);
+  const capLiveNodes = onlineNonPubLiveNodes.length > 0 ? onlineNonPubLiveNodes : nonPubLiveNodes;
   const totalTtsCap = Math.max(
     1,
-    liveNodes.reduce((acc, n) => acc + (n.voiceTotal || 0), 0) || 4,
+    capLiveNodes.reduce((acc, n) => acc + (n.voiceTotal || 0), 0) || 4,
   );
   const totalRenderCap = Math.max(
     1,
-    liveNodes.filter((n) => n.nodeId !== "PUB-03").reduce((acc, n) => acc + n.totalSlots, 0) || 14,
+    capLiveNodes.reduce((acc, n) => acc + n.totalSlots, 0) || 7,
   );
   const totalPubCap = Math.max(
     1,
@@ -2746,7 +2779,10 @@ export function normalizeV3SnapshotToLiveFloor(
       const acctLbl = resolveV3AccountLabels(aid, snap);
       const serTitle = String(l.series_display_name || (parts[1] ? resolveV3SeriesTitle(parts[1], snap) : epKey));
       const epTitle = String(l.title || (parts[2] ? parseEpisodeSlugLabel(parts[2]) : epKey));
-      const meta = mapV3ActionToStageMeta(String(l.action_kind || ""));
+      const meta = mapV3ActionToStageMeta(String(l.action_kind || ""), {
+        liveState: typeof l.live_state === "string" ? l.live_state : null,
+        noteId: l.note_id === null ? null : typeof l.note_id === "string" ? l.note_id : undefined,
+      });
       return {
         key: `lease:${String(l.lease_id || epKey)}`,
         accountId: aid,
@@ -2791,7 +2827,7 @@ export function normalizeV3SnapshotToLiveFloor(
             episodeTitleEn: si.episodeTitleEn || si.episodeTitle,
             category: (si.actionLabelEn === "Premiere" ? "new_publish" : "in_place_update") as AutoCastLiveFloorCategory,
             nodeId: n.nodeId,
-            stageIndex: 5,
+            stageIndex: 8,
             stageId: "publish",
             stepLabel: si.actionLabel,
             stepLabelEn: si.actionLabelEn || si.actionLabel,
@@ -2805,7 +2841,10 @@ export function normalizeV3SnapshotToLiveFloor(
   ];
 
   const recentFinished: AutoCastLiveFloorEpisode[] = (snap.recent_events || []).map((ev) => {
-    const meta = mapV3ActionToStageMeta(ev.action_kind);
+    const meta = mapV3ActionToStageMeta(ev.action_kind, {
+      liveState: ev.live_state,
+      noteId: ev.note_id,
+    });
     const acctLbl = resolveV3AccountLabels(ev.account_id, snap);
     const durStr = typeof ev.duration_ms === "number" ? `${(ev.duration_ms / 1000).toFixed(1)}s` : "";
     const detailZh = [meta.label, durStr, ev.note_id ? `笔记 ${ev.note_id.slice(0, 8)}` : ""].filter(Boolean).join(" · ");
@@ -2852,12 +2891,14 @@ export function normalizeV3SnapshotToLiveFloor(
         Number(ab.build_video || 0) > 0 ? `Render ${ab.build_video}` : "",
         Number(ab.build_cover || 0) > 0 ? `Cover ${ab.build_cover}` : "",
       ].filter(Boolean);
+      const unpubBuild = Number(a.unpublished_build_pending_count || 0);
+      const isNewProdPool = buildRem > 0 && unpubBuild >= Math.ceil(buildRem / 2);
       out.push({
         poolId: `${a.account_id}-vault`,
-        label: `${acctLbl.displayName} · 片库生产`,
-        labelEn: `${acctLbl.displayNameEn} · Vault Production`,
+        label: `${acctLbl.displayName} · ${isNewProdPool ? "新片排产" : "片库生产"}`,
+        labelEn: `${acctLbl.displayNameEn} · ${isNewProdPool ? "New Production" : "Vault Production"}`,
         nodeId: "WS-M5",
-        category: "remake",
+        category: isNewProdPool ? "new_prod" : "remake",
         state: buildRem > 0 ? "running" : "completed",
         workers: liveNodes.filter((n) => n.online && n.nodeId !== "PUB-03").length || 1,
         completedCount: Math.max(0, a.total_active - a.vault_pending_count),
@@ -2958,7 +2999,7 @@ export function normalizeV3SnapshotToLiveFloor(
   const videoActive = Math.max(leasesByStage.get("video") || 0, Math.max(0, sumOnlineRenderBusy - srtActive - coverActive));
   const pubActiveCount = Math.max(leasesByStage.get("publish") || 0, sumPubActiveTasks);
 
-  const stageDiag = (stageId: string, activeCnt: number, capSlots: number): {
+  const stageDiag = (stageId: string, activeCnt: number, capSlots: number, queuedCnt = 0): {
     bottleneck: boolean;
     bottleneckKind: "capacity" | "slow" | "error" | null;
     bottleneckLabel: string | null;
@@ -2971,7 +3012,7 @@ export function normalizeV3SnapshotToLiveFloor(
     if (activeCnt > 0 && activeCnt >= capSlots) {
       return { bottleneck: true, bottleneckKind: "capacity", bottleneckLabel: "满载", bottleneckLabelEn: "FULL" };
     }
-    if (items.some((x) => x.kind === "performance")) {
+    if ((activeCnt > 0 || queuedCnt > 0) && items.some((x) => x.kind === "performance")) {
       return { bottleneck: true, bottleneckKind: "slow", bottleneckLabel: "耗时偏高", bottleneckLabelEn: "SLOW AVG" };
     }
     return { bottleneck: false, bottleneckKind: null, bottleneckLabel: null, bottleneckLabelEn: null };
@@ -2989,6 +3030,18 @@ export function normalizeV3SnapshotToLiveFloor(
     return best;
   };
 
+  const avgRtfFor = (keys: string[]): number | null => {
+    let best: number | null = null;
+    for (const k of keys) {
+      const rtf = tp.by_action?.[k]?.avg_rtf;
+      if (typeof rtf === "number" && Number.isFinite(rtf) && rtf > 0) {
+        const r = Math.round(rtf * 100) / 100;
+        if (best === null || r > best) best = r;
+      }
+    }
+    return best;
+  };
+
   const winMin = tp.window_min || 60;
   const audioDone = Number(tp.by_action?.build_audio?.committed || 0);
   const srtDone = Number(tp.by_action?.build_srt?.committed || 0);
@@ -2997,16 +3050,18 @@ export function normalizeV3SnapshotToLiveFloor(
   const pubDone = Number(tp.published_acks || 0);
 
   const audioAvg = avgSecFor(["build_audio"]);
+  const audioRtf = avgRtfFor(["build_audio"]);
   const srtAvg = avgSecFor(["build_srt"]);
   const videoAvg = avgSecFor(["build_video"]);
+  const videoRtf = avgRtfFor(["build_video"]);
   const coverAvg = avgSecFor(["build_cover"]);
   const pubAvg = avgSecFor(["swap_video", "swap_cover", "publish_new"]);
 
-  const audioDiag = stageDiag("audio", audioActive, totalTtsCap);
-  const srtDiag = stageDiag("srt", srtActive, totalRenderCap);
-  const videoDiag = stageDiag("video", videoActive, totalRenderCap);
-  const coverDiag = stageDiag("cover", coverActive, totalRenderCap);
-  const pubDiag = stageDiag("publish", pubActiveCount, totalPubCap);
+  const audioDiag = stageDiag("audio", audioActive, totalTtsCap, totalBuildAudio);
+  const srtDiag = stageDiag("srt", srtActive, totalRenderCap, totalBuildSrt);
+  const videoDiag = stageDiag("video", videoActive, totalRenderCap, totalBuildVideo);
+  const coverDiag = stageDiag("cover", coverActive, totalRenderCap, totalBuildCover);
+  const pubDiag = stageDiag("publish", pubActiveCount, totalPubCap, cc.live_pending_count);
 
   const pubBreakdown = [
     totalSwapVideo > 0 ? { key: "swap_video", label: "换视频", labelEn: "Video swap", count: totalSwapVideo } : null,
@@ -3323,8 +3378,16 @@ export function normalizeV3SnapshotToLiveFloor(
         completedWindowLabelEn: `${audioDone} in ${winMin}m`,
         capacitySlots: totalTtsCap,
         ...audioDiag,
-        detail: audioAvg ? `均耗 ${audioAvg}s/集` : `待合成 ${totalBuildAudio} 集`,
-        detailEn: audioAvg ? `Avg ${audioAvg}s/item` : `${totalBuildAudio} queued`,
+        detail: audioAvg
+          ? audioRtf !== null
+            ? `均耗 ${audioAvg}s/集 · ${audioRtf.toFixed(2)}×实时`
+            : `均耗 ${audioAvg}s/集`
+          : `待合成 ${totalBuildAudio} 集`,
+        detailEn: audioAvg
+          ? audioRtf !== null
+            ? `Avg ${audioAvg}s/item · ${audioRtf.toFixed(2)}x RT`
+            : `Avg ${audioAvg}s/item`
+          : `${totalBuildAudio} queued`,
       },
       {
         id: "srt",
@@ -3357,8 +3420,16 @@ export function normalizeV3SnapshotToLiveFloor(
         completedWindowLabelEn: `${videoDone} in ${winMin}m`,
         capacitySlots: totalRenderCap,
         ...videoDiag,
-        detail: videoAvg ? `均耗 ${videoAvg}s/集` : `待渲染 ${totalBuildVideo} 集`,
-        detailEn: videoAvg ? `Avg ${videoAvg}s/item` : `${totalBuildVideo} queued`,
+        detail: videoAvg
+          ? videoRtf !== null
+            ? `均耗 ${videoAvg}s/集 · ${videoRtf.toFixed(2)}×实时`
+            : `均耗 ${videoAvg}s/集`
+          : `待渲染 ${totalBuildVideo} 集`,
+        detailEn: videoAvg
+          ? videoRtf !== null
+            ? `Avg ${videoAvg}s/item · ${videoRtf.toFixed(2)}x RT`
+            : `Avg ${videoAvg}s/item`
+          : `${totalBuildVideo} queued`,
       },
       {
         id: "cover",
@@ -3460,6 +3531,7 @@ export async function persistAutoCastLiveFloorSnapshot(
     premiereSchedule: Array.isArray(body.premiereSchedule) ? body.premiereSchedule.slice(0, 32) : undefined,
     inPlaceSchedule: Array.isArray(body.inPlaceSchedule) ? body.inPlaceSchedule.slice(0, 16) : undefined,
     alerts: Array.isArray(body.alerts) ? body.alerts.slice(0, 12) : undefined,
+    preprodTasks: Array.isArray(body.preprodTasks) ? body.preprodTasks.slice(0, 180) : undefined,
     v3Snapshot: body.v3Snapshot,
     receivedAt: nowIso,
   };
