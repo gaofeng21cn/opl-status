@@ -5,7 +5,9 @@ import {
   defaultAlertSettings,
   deliverLocalApnsSealedBatch,
   deliverLocalEmailChannel,
+  dispatchIncidentTransitions,
   getAlertChannelStatus,
+  saveAlertSettings,
   sendApnsViaNodeHttp2,
   sendOplLinkPushChannel,
 } from "../src/alerts/dispatcher.ts";
@@ -516,14 +518,143 @@ describe("Dual-Cloud Active-Passive Failover, Edge Federation, Email Fallback & 
     const s3 = await processHostNetworkTelemetry(db, "opl-hub-hk", "hk", makePayload("2026-12-18T10:45:00Z", outSegs, retransSegs), "2026-12-18T10:45:00Z");
     expect(s3.transitions).toHaveLength(1);
     expect(s3.transitions[0]?.eventType).toBe("incident_open");
+    expect(s3.transitions[0]?.severity).toBe("minor");
     expect(s3.payload.alerts?.["net:tcp_retrans"]).toContain("连续 3 次 >= 6%");
 
-    // 4. Recovery emits incident_resolved
+    // 4. Recovery emits incident_resolved paired with openedSeverity="minor"
     outSegs += 10_000;
     retransSegs += 50;
     const rec = await processHostNetworkTelemetry(db, "opl-hub-hk", "hk", makePayload("2026-12-18T10:50:00Z", outSegs, retransSegs), "2026-12-18T10:50:00Z");
     expect(rec.transitions).toHaveLength(1);
     expect(rec.transitions[0]?.eventType).toBe("incident_resolved");
+    expect(rec.transitions[0]?.openedSeverity).toBe("minor");
+
+    // 5. Severe sustained retrans (>=20% for 6 windows) escalates minor -> major and resolves with openedSeverity="major"
+    let severeOpen: Awaited<ReturnType<typeof processHostNetworkTelemetry>> | null = null;
+    let escalatedMajor: Awaited<ReturnType<typeof processHostNetworkTelemetry>> | null = null;
+    for (let i = 1; i <= 6; i += 1) {
+      outSegs += 10_000;
+      retransSegs += 2_200; // 22%
+      const ts = `2026-12-18T11:${String(i * 5).padStart(2, "0")}:00Z`;
+      const r = await processHostNetworkTelemetry(db, "opl-hub-hk", "hk", makePayload(ts, outSegs, retransSegs), ts);
+      if (i === 3) severeOpen = r;
+      if (i === 6) escalatedMajor = r;
+    }
+    expect(severeOpen?.transitions[0]?.eventType).toBe("incident_open");
+    expect(severeOpen?.transitions[0]?.severity).toBe("minor");
+    expect(escalatedMajor?.transitions).toHaveLength(1);
+    expect(escalatedMajor?.transitions[0]?.eventType).toBe("incident_open");
+    expect(escalatedMajor?.transitions[0]?.severity).toBe("major");
+
+    outSegs += 10_000;
+    retransSegs += 50;
+    const severeRec = await processHostNetworkTelemetry(
+      db,
+      "opl-hub-hk",
+      "hk",
+      makePayload("2026-12-18T11:35:00Z", outSegs, retransSegs),
+      "2026-12-18T11:35:00Z",
+    );
+    expect(severeRec.transitions).toHaveLength(1);
+    expect(severeRec.transitions[0]?.eventType).toBe("incident_resolved");
+    expect(severeRec.transitions[0]?.openedSeverity).toBe("major");
+  });
+
+  it("suppresses both minor open and paired minor recovery notifications when notifyOnDegraded is false while keeping major alerts active", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      ALERT_EMAIL_API_KEY: "test-resend-key",
+    });
+    const sentSubjects: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { subject?: string };
+        if (body.subject) sentSubjects.push(body.subject);
+        return new Response(JSON.stringify({ id: "msg_1" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+
+    const settings = defaultAlertSettings(env);
+    settings.enabled = true;
+    settings.notifyOnDegraded = false;
+    settings.notifyOnRecovery = true;
+    settings.email.enabled = true;
+    settings.email.recipients = ["ops@example.com"];
+    await saveAlertSettings(env, settings, "ops@example.com", "2026-12-22T01:00:00Z");
+
+    await dispatchIncidentTransitions(
+      env,
+      [
+        {
+          eventType: "incident_open",
+          serviceId: "host-net:opl-hub-hk",
+          serviceName: "香港边缘中继主机 链路与网络性能",
+          tier: "p1",
+          region: "hk",
+          visibility: "private",
+          severity: "minor",
+          statusCode: 0,
+          latencyMs: 0,
+          summary: "TCP 重传率 8.2% 连续 3 次 >= 6%",
+          occurredAt: "2026-12-22T01:05:00Z",
+        },
+        {
+          eventType: "incident_resolved",
+          serviceId: "host-net:opl-hub-hk",
+          serviceName: "香港边缘中继主机 链路与网络性能",
+          tier: "p1",
+          region: "hk",
+          visibility: "private",
+          severity: "minor",
+          openedSeverity: "minor",
+          statusCode: 200,
+          latencyMs: 0,
+          summary: "已恢复正常",
+          occurredAt: "2026-12-22T01:10:00Z",
+        },
+      ],
+      "2026-12-22T01:10:00Z",
+    );
+    expect(sentSubjects).toEqual([]);
+
+    await dispatchIncidentTransitions(
+      env,
+      [
+        {
+          eventType: "incident_open",
+          serviceId: "host-net:opl-hub-hk",
+          serviceName: "香港边缘中继主机 链路与网络性能",
+          tier: "p1",
+          region: "hk",
+          visibility: "private",
+          severity: "major",
+          statusCode: 0,
+          latencyMs: 0,
+          summary: "TCP 重传率 24% 连续 6 次 >= 15%",
+          occurredAt: "2026-12-22T01:15:00Z",
+        },
+        {
+          eventType: "incident_resolved",
+          serviceId: "host-net:opl-hub-hk",
+          serviceName: "香港边缘中继主机 链路与网络性能",
+          tier: "p1",
+          region: "hk",
+          visibility: "private",
+          severity: "minor",
+          openedSeverity: "major",
+          statusCode: 200,
+          latencyMs: 0,
+          summary: "已恢复正常",
+          occurredAt: "2026-12-22T01:20:00Z",
+        },
+      ],
+      "2026-12-22T01:20:00Z",
+    );
+    expect(sentSubjects).toHaveLength(2);
   });
 
   it("derives accurate Tencent balance via live bill deltas when finance:trade is withheld, supports cross-month rollover, and prioritizes newer manual snapshot anchors", async () => {

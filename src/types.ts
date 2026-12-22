@@ -55,6 +55,11 @@ export interface MonitoredHostSpec {
     swapWarnMib?: number;
     burstTotalMbps?: number;
     burstHourGib?: number;
+    retransWarnPct?: number;
+    retransMinOutSegs?: number;
+    retransStreakRequired?: number;
+    sendqWarnBytes?: number;
+    sendqStreakRequired?: number;
   };
   showSwapAndCertDetails?: boolean;
   showDlCacheDetails?: boolean;
@@ -621,6 +626,7 @@ export interface IncidentTransition {
   region: RegionId;
   visibility: ServiceVisibility;
   severity: "major" | "minor";
+  openedSeverity?: "major" | "minor";
   statusCode: number;
   latencyMs: number;
   summary: string;
