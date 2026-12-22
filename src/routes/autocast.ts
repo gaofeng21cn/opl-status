@@ -20,6 +20,7 @@ import type {
   AutoCastEpisodeStage,
   AutoCastHistoryDay,
   AutoCastLedgerEntry,
+  AutoCastLiveFloorAlert,
   AutoCastLiveFloorPayload,
   AutoCastV3DashboardSnapshot,
   AutoCastMatrixAccountConfig,
@@ -1098,9 +1099,7 @@ function reconcileAutoCastSnapshots(
         subheadline = "请立即暂停远端批次并核查创作者后台与 content_ledger.json 单写者记录";
       } else {
         headline = `远端发布批次疑似停滞（已超 ${Math.round(runAgeMin ?? staleRunningMinutes)} 分钟无新进度）`;
-        subheadline = pub?.gates.screenLocked
-          ? "检测到远端屏幕处于锁定状态，可能阻塞封面裁剪或浏览器前台会话"
-          : "请检查远端浏览器 CDP 标签页与发布执行日志";
+        subheadline = "请检查远端发布守护进程、浏览器 CDP 标签页与发布执行日志";
       }
     } else if (
       catalogBad ||
@@ -1109,7 +1108,6 @@ function reconcileAutoCastSnapshots(
       (pub?.ledgerSummary.unresolvedTasks ?? 0) > 0 ||
       (stagedPendingPublishEpisodes > 0 &&
         runnerState === "idle" &&
-        (pub?.gates.screenLocked ?? false) &&
         !(pub?.gates.opencliDaemonActive ?? false))
     ) {
       overallState = "degraded";
@@ -1260,6 +1258,207 @@ async function resolveFallbackSingleTenant(
   return { tenantSub, tenantEmail: ownerEmail, space };
 }
 
+function resolveV3Health(v3: AutoCastV3DashboardSnapshot): {
+  state: HealthState;
+  headline: string;
+  headlineEn: string;
+  subheadline: string;
+  subheadlineEn: string;
+  reasons: string[];
+} {
+  if (v3.health) {
+    const rawState: string = v3.health.state;
+    const state: HealthState =
+      rawState === "operational"
+        ? "operational"
+        : rawState === "degraded"
+          ? "degraded"
+          : rawState === "outage"
+            ? "outage"
+            : "unknown";
+    if (state !== "unknown") {
+      return {
+        state,
+        headline: v3.health.headline,
+        headlineEn: v3.health.headline_en || v3.health.headline,
+        subheadline: v3.health.subheadline,
+        subheadlineEn: v3.health.subheadline_en || v3.health.subheadline,
+        reasons: Array.isArray(v3.health.reasons) ? v3.health.reasons : [],
+      };
+    }
+  }
+  const cc = v3.conservation_check;
+  if (!v3.invariants_ok) {
+    return {
+      state: "outage",
+      headline: "V3 状态守恒不变量异常",
+      headlineEn: "V3 conservation invariant drift detected",
+      subheadline: `分区合计 ${cc.sum_partitions} 与活跃集数 ${cc.total_active} 不一致或存在重复租约`,
+      subheadlineEn: `Partition sum ${cc.sum_partitions} differs from active episodes ${cc.total_active} or duplicate leases exist`,
+      reasons: ["invariant_drift"],
+    };
+  }
+  if (cc.quarantined_count > 0) {
+    return {
+      state: "outage",
+      headline: `隔离区存在 ${cc.quarantined_count} 集异常剧集待复核`,
+      headlineEn: `${cc.quarantined_count} episode(s) quarantined for review`,
+      subheadline: "其余产线队列继续推进，请排查隔离条目",
+      subheadlineEn: "Remaining queues keep running; inspect quarantined episodes",
+      reasons: ["quarantined_episodes"],
+    };
+  }
+  if (cc.blocked_compliance_count > 0) {
+    return {
+      state: "outage",
+      headline: `合规闸门拦截 ${cc.blocked_compliance_count} 集待修`,
+      headlineEn: `${cc.blocked_compliance_count} episode(s) blocked by compliance gate`,
+      subheadline: "对应剧集已阻断进入发布队列",
+      subheadlineEn: "Blocked episodes are held back from publish queues",
+      reasons: ["compliance_blocked"],
+    };
+  }
+  const tp = v3.throughput;
+  return {
+    state: "operational",
+    headline: `V3 状态中枢运行平稳 · 近 ${tp.window_min} 分钟落盘 ${tp.committed_stages} / 发布回执 ${tp.published_acks}（${tp.ep_per_hour} 集/小时）`,
+    headlineEn: `V3 State Hub healthy · ${tp.committed_stages} commits / ${tp.published_acks} publish acks in ${tp.window_min}m (${tp.ep_per_hour} ep/h)`,
+    subheadline: `守恒恒等 ${cc.aligned_count}/${cc.total_active} 已对齐 · 库待算 ${cc.vault_pending_count} · 平台待同步 ${cc.live_pending_count} · 隔离 ${cc.quarantined_count}`,
+    subheadlineEn: `Conserved ${cc.aligned_count}/${cc.total_active} aligned · Vault pending ${cc.vault_pending_count} · Live pending ${cc.live_pending_count} · Quarantined ${cc.quarantined_count}`,
+    reasons: [],
+  };
+}
+
+function deriveV3RunnerState(v3: AutoCastV3DashboardSnapshot): "idle" | "running" | "stalled" | "paused" {
+  const health = resolveV3Health(v3);
+  if (health.reasons.includes("publisher_offline")) return "stalled";
+  if ((v3.queue_depth?.active_leases ?? 0) > 0 || (v3.activity?.publisher_online && (v3.throughput?.published_acks ?? 0) > 0)) {
+    return "running";
+  }
+  return "idle";
+}
+
+function projectV3AutoCastView(
+  target: { tenantSub: string; tenantEmail: string },
+  liveFloor: AutoCastStoredLiveFloorSnapshot,
+  v3: AutoCastV3DashboardSnapshot,
+  history: AutoCastHistoryDay[],
+  deadman: AutoCastDeadmanState,
+  staleRunningMinutes: number,
+  nowMs: number,
+): AutoCastView {
+  const health = resolveV3Health(v3);
+  const cc = v3.conservation_check;
+  const acctEntries = Object.values(v3.accounts || {});
+  const totalSeries = acctEntries.reduce((acc, a) => acc + Number(a.series_count || 0), 0);
+  const totalPublishNew = acctEntries.reduce((acc, a) => acc + Number(a.action_breakdown?.publish_new || 0), 0);
+  const totalSwap = acctEntries.reduce(
+    (acc, a) => acc + Number(a.action_breakdown?.swap_video || 0) + Number(a.action_breakdown?.swap_cover || 0),
+    0,
+  );
+  const liveTotalEpisodes = acctEntries.reduce(
+    (acc, a) =>
+      acc +
+      Number(
+        a.live_published_count ??
+          a.aligned_count +
+            Number(a.action_breakdown?.swap_video || 0) +
+            Number(a.action_breakdown?.swap_cover || 0),
+      ),
+    0,
+  );
+  const sealedEpisodes = Math.max(0, cc.total_active - cc.vault_pending_count);
+  const runnerState = deriveV3RunnerState(v3);
+  const accounts: AutoCastAccountSummary[] = acctEntries.map((a) => {
+    const acctSealed = Math.max(0, a.vault_ready_count ?? a.total_active - a.vault_pending_count);
+    const swapCnt = Number(a.action_breakdown?.swap_video || 0) + Number(a.action_breakdown?.swap_cover || 0);
+    const pubNewCnt = Number(a.action_breakdown?.publish_new || 0);
+    const livePub = Number(a.live_published_count ?? a.aligned_count + swapCnt);
+    const warmupSilent = a.warmup_daily_cap === 0;
+    return {
+      accountId: a.account_id,
+      displayName: a.display_name || a.account_id,
+      displayNameEn: a.display_name || a.account_id,
+      status: warmupSilent ? "paused" : "active",
+      statusLabel: warmupSilent ? "养号静默期" : "运行中",
+      statusLabelEn: warmupSilent ? "Warmup Silent" : "Active",
+      primaryPlatform: "xiaohongshu",
+      secondaryPlatforms: [],
+      engines: ["opl-autocast"],
+      mediaKinds: ["video"],
+      topicDomainCount: 0,
+      topicCount: Number(a.series_count || 0),
+      deliveredSeriesCount: Number(a.series_count || 0),
+      planningSeriesCount: 0,
+      plannedEpisodes: a.total_active,
+      sealedEpisodes: acctSealed,
+      graduatedSeriesCount: 0,
+      liveVerifiedEpisodes: a.aligned_count,
+      liveOutdatedEpisodes: swapCnt,
+      stagedPendingEpisodes: pubNewCnt,
+      localOnlyEpisodes: a.vault_pending_count,
+      accountInventoryTotal: livePub,
+      vaultGib: 0,
+      runnerState: warmupSilent ? "paused" : runnerState,
+      batchLabel: null,
+      totalViews: 0,
+      totalCollects: 0,
+      totalLikes: 0,
+      totalComments: 0,
+      totalShares: 0,
+      totalRiseFans: 0,
+      saveRatePct: 0,
+    };
+  });
+
+  const matrix: AutoCastMatrixView = {
+    matrixId: "content-matrix-v3",
+    registeredEngines: ["opl-autocast"],
+    vault: null,
+    accounts,
+    topicDomains: [],
+    totalTopicCount: totalSeries,
+  };
+
+  return {
+    tenantSub: target.tenantSub,
+    ownerEmail: target.tenantEmail,
+    overallState: health.state,
+    headline: health.headline,
+    headlineEn: health.headlineEn,
+    subheadline: health.subheadline,
+    subheadlineEn: health.subheadlineEn,
+    staleRunningMinutes,
+    prodSyncMinutes: null,
+    pubSyncMinutes: null,
+    liveFloorSyncSeconds: computeSecondsSince(liveFloor.receivedAt, nowMs),
+    funnel: {
+      totalSeries,
+      planningSeriesCount: 0,
+      planningEpisodesCount: 0,
+      plannedEpisodes: cc.total_active,
+      sealedEpisodes,
+      liveTotalEpisodes,
+      prototypeNotesCount: 0,
+      liveAlignedEpisodes: cc.aligned_count,
+      liveOutdatedEpisodes: totalSwap,
+      stagedPendingPublishEpisodes: totalPublishNew,
+      localOnlyEpisodes: cc.vault_pending_count,
+      papercutSealedEpisodes: sealedEpisodes,
+      papercutLiveEpisodes: liveTotalEpisodes,
+      graduatedSeriesCount: 0,
+    },
+    matrix,
+    production: null,
+    publish: null,
+    liveFloor,
+    reconciledSeries: [],
+    upgradeCandidates: [],
+    history,
+    deadman,
+  };
+}
+
 export async function buildAutoCastView(
   env: Env,
   nowMs: number,
@@ -1283,6 +1482,18 @@ export async function buildAutoCastView(
   }
 
   const staleRunningMinutes = target.space.autocastStaleMinutes || DEFAULT_AUTOCAST_STALE_MINUTES;
+  const v3Snap = bundle.liveFloor?.v3Snapshot;
+  if (bundle.liveFloor && v3Snap) {
+    return projectV3AutoCastView(
+      target,
+      bundle.liveFloor,
+      v3Snap,
+      bundle.history,
+      bundle.deadman,
+      staleRunningMinutes,
+      nowMs,
+    );
+  }
   const rec = reconcileAutoCastSnapshots(bundle.production, bundle.publish, nowMs, staleRunningMinutes);
 
   return {
@@ -1339,7 +1550,7 @@ export async function readAutoCastNavSummary(
   try {
     const row = await env.DB.prepare(
       `SELECT 1 AS ok FROM tenant_vault_entries
-       WHERE tenant_sub = ?1 AND entry_key IN ('autocast:prod', 'autocast:pub') AND expires_at > ?2
+       WHERE tenant_sub = ?1 AND entry_key IN ('autocast:prod', 'autocast:pub', 'autocast:live_floor') AND expires_at > ?2
        LIMIT 1`,
     )
       .bind(target.tenantSub, nowIso)
@@ -1373,7 +1584,9 @@ export async function readAutoCastNavSummary(
     fullView.matrix?.accounts.length ?? 0,
     fullView.funnel.liveTotalEpisodes,
     fullView.funnel.sealedEpisodes,
-    fullView.publish?.runner.state ?? "idle",
+    fullView.liveFloor?.v3Snapshot
+      ? deriveV3RunnerState(fullView.liveFloor.v3Snapshot)
+      : (fullView.publish?.runner.state ?? "idle"),
   );
   cacheMap.set(target.tenantSub, { value: summary, cachedUntilMs: nowMs + AUTOCAST_NAV_CACHE_TTL_MS });
   return summary;
@@ -1686,6 +1899,18 @@ export function normalizeV3SnapshotToLiveFloor(
   );
   const onlineNodes = (snap.nodes || []).filter((n) => n.status === "online");
 
+  const mappedAlerts: AutoCastLiveFloorAlert[] | undefined = Array.isArray(snap.alerts)
+    ? snap.alerts.slice(0, 12).map((a) => ({
+        id: String(a.code || "v3_alert"),
+        level: a.level === "critical" ? "critical" : a.level === "warn" ? "warn" : "ok",
+        title: String(a.title || a.code || "Status"),
+        ...(a.title_en ? { titleEn: a.title_en } : {}),
+        detail: String(a.detail || ""),
+        ...(a.detail_en ? { detailEn: a.detail_en } : {}),
+        timestamp: snap.generated_at || nowIso,
+      }))
+    : undefined;
+
   return {
     schema: "opl.autocast.dashboard_snapshot.v3",
     collectorHost: (typeof snap.collectorHost === "string" && snap.collectorHost.trim()) || "OPL-V3-STATE-HUB",
@@ -1694,7 +1919,7 @@ export function normalizeV3SnapshotToLiveFloor(
     guardian: {
       online: Boolean(snap.invariants_ok),
       vaultMounted: true,
-      uptimeSeconds: 3600,
+      uptimeSeconds: 0,
       managedPoolsTotal: Math.max(1, (snap.nodes || []).length),
       poolsRunning: onlineNodes.length,
       poolsCompleted: cc.aligned_count,
@@ -1809,6 +2034,7 @@ export function normalizeV3SnapshotToLiveFloor(
     })),
     workerPools: [],
     activeEpisodes: [],
+    ...(mappedAlerts ? { alerts: mappedAlerts } : {}),
     v3Snapshot: snap,
   };
 }
@@ -1818,6 +2044,7 @@ export async function persistAutoCastLiveFloorSnapshot(
   body: AutoCastLiveFloorPayload,
   nowMs = Date.now(),
   explicitTarget?: { tenantSub: string; tenantEmail: string; space: TenantSpaceRecord },
+  opts: { skipAlertDispatch?: boolean } = {},
 ): Promise<{
   stored: AutoCastStoredLiveFloorSnapshot;
   ignoredStale: boolean;
@@ -1867,12 +2094,125 @@ export async function persistAutoCastLiveFloorSnapshot(
     AUTOCAST_SNAPSHOT_TTL_SEC,
     nowMs,
   );
+
+  // V3 single-source cutover: physically purge retired legacy prod/pub zombie keys, refresh nav summary,
+  // and clear stale deadman alerts whenever the authoritative V3 state plane reports operational.
+  if (stored.v3Snapshot) {
+    const v3 = stored.v3Snapshot;
+    const health = resolveV3Health(v3);
+    const projected = projectV3AutoCastView(
+      target,
+      stored,
+      v3,
+      [],
+      defaultAutoCastDeadman(),
+      target.space.autocastStaleMinutes || DEFAULT_AUTOCAST_STALE_MINUTES,
+      nowMs,
+    );
+    const navSummary = toAutoCastNavSummary(
+      health.state,
+      projected.matrix?.accounts.length ?? 0,
+      projected.funnel.liveTotalEpisodes,
+      projected.funnel.sealedEpisodes,
+      deriveV3RunnerState(v3),
+    );
+    const cleanupTasks: Promise<unknown>[] = [
+      deleteTenantVaultEntry(env.DB, target.tenantSub, VAULT_PROD_KEY),
+      deleteTenantVaultEntry(env.DB, target.tenantSub, VAULT_PUB_KEY),
+      setTenantVaultEntry(env, target.tenantSub, VAULT_SUMMARY_KEY, navSummary, AUTOCAST_SNAPSHOT_TTL_SEC, nowMs),
+    ];
+    await Promise.all(cleanupTasks);
+    getAutoCastNavCacheMap(env.DB).set(target.tenantSub, {
+      value: navSummary,
+      cachedUntilMs: nowMs + AUTOCAST_NAV_CACHE_TTL_MS,
+    });
+
+    const curDeadman =
+      (await getTenantVaultEntry<AutoCastDeadmanState>(env, target.tenantSub, VAULT_DEADMAN_KEY, nowIso)) ??
+      defaultAutoCastDeadman();
+    if (health.state === "operational" && curDeadman.status === "alerting") {
+      let alertRes: { status: "sent" | "partial" | "failed" | "skipped"; detail: string } = {
+        status: "skipped",
+        detail: "恢复通知未投递",
+      };
+      if (!opts.skipAlertDispatch && target.space.alertsEnabled) {
+        try {
+          alertRes = await sendOwnerOnlyHomeInfraAlert(env, target.tenantEmail, {
+            kind: "recovered",
+            subject: "[恢复] 内容矩阵 V3 状态中枢恢复正常 - OPL Status",
+            title: "内容矩阵产线告警解除",
+            summary: `V3 状态中枢已恢复正常（${health.headline}）。`,
+            details: [
+              `原告警起点：${curDeadman.alertSince ?? "未知"}`,
+              `恢复时间：${nowIso}`,
+              health.subheadline,
+            ],
+            occurredAt: nowIso,
+          });
+        } catch {
+          alertRes = { status: "failed", detail: "恢复通知发送异常" };
+        }
+      }
+      const nextDeadman: AutoCastDeadmanState = {
+        status: "ok",
+        reason: null,
+        alertSince: null,
+        lastAlertAt: curDeadman.lastAlertAt,
+        lastRecoveryAt: nowIso,
+        recentEvents: appendDeadmanEvent(curDeadman.recentEvents, {
+          at: nowIso,
+          kind: "recovered",
+          status: alertRes.status,
+          summary: "V3 状态中枢恢复正常，旧告警已清除",
+          detail: alertRes.detail,
+        }),
+      };
+      await setTenantVaultEntry(env, target.tenantSub, VAULT_DEADMAN_KEY, nextDeadman, AUTOCAST_HISTORY_TTL_SEC, nowMs);
+    }
+  }
+
   invalidateStatusCache(env.DB);
   return {
     stored,
     ignoredStale: false,
     storageMode: mode,
   };
+}
+
+export async function ingestRawAutoCastLiveFloorSnapshot(
+  env: Env,
+  rawJson: Record<string, unknown>,
+  nowMs: number,
+  auth: { tenantSub: string; tenantEmail: string; space: TenantSpaceRecord },
+  opts: { skipAlertDispatch?: boolean } = {},
+): Promise<
+  | {
+      ok: true;
+      stored: AutoCastStoredLiveFloorSnapshot;
+      ignoredStale: boolean;
+      storageMode: "d1" | "memory_fallback";
+    }
+  | { ok: false; error: "missing_required_fields" }
+> {
+  const nowIso = new Date(nowMs).toISOString();
+  const normalizedV3 =
+    rawJson && typeof rawJson === "object" ? normalizeV3SnapshotToLiveFloor(rawJson, nowIso) : null;
+  const body: AutoCastLiveFloorPayload = normalizedV3 ?? (rawJson as unknown as AutoCastLiveFloorPayload);
+  if (
+    !body ||
+    typeof body.collectorHost !== "string" ||
+    !body.collectorHost.trim() ||
+    !body.guardian ||
+    !body.workloads ||
+    !Array.isArray(body.stages) ||
+    !Array.isArray(body.nodes) ||
+    !Array.isArray(body.workerPools) ||
+    !Array.isArray(body.activeEpisodes)
+  ) {
+    return { ok: false, error: "missing_required_fields" };
+  }
+  const res = await persistAutoCastLiveFloorSnapshot(env, body, nowMs, auth, opts);
+  return { ok: true, ...res };
 }
 
 export async function handleIngestAutoCastLiveFloor(request: Request, env: Env): Promise<Response> {
@@ -1889,23 +2229,10 @@ export async function handleIngestAutoCastLiveFloor(request: Request, env: Env):
   } catch {
     return jsonResponse({ error: "invalid_json" }, 400);
   }
-  const normalizedV3 = rawJson && typeof rawJson === "object" ? normalizeV3SnapshotToLiveFloor(rawJson, nowIso) : null;
-  const body: AutoCastLiveFloorPayload = normalizedV3 ?? (rawJson as unknown as AutoCastLiveFloorPayload);
-  if (
-    !body ||
-    typeof body.collectorHost !== "string" ||
-    !body.collectorHost.trim() ||
-    !body.guardian ||
-    !body.workloads ||
-    !Array.isArray(body.stages) ||
-    !Array.isArray(body.nodes) ||
-    !Array.isArray(body.workerPools) ||
-    !Array.isArray(body.activeEpisodes)
-  ) {
-    return jsonResponse({ error: "missing_required_fields" }, 400);
+  const res = await ingestRawAutoCastLiveFloorSnapshot(env, rawJson, nowMs, auth);
+  if (!res.ok) {
+    return jsonResponse({ error: res.error }, 400);
   }
-
-  const res = await persistAutoCastLiveFloorSnapshot(env, body, nowMs, auth);
   return jsonResponse({
     ok: true,
     tenantSub: auth.tenantSub,
@@ -1951,6 +2278,97 @@ async function evaluateSingleTenantAutoCastDeadman(
   nowIso: string,
 ): Promise<void> {
   const bundle = await readTenantAutoCastBundle(env, space.tenantSub, nowIso);
+  const staleThreshold = space.autocastStaleMinutes || DEFAULT_AUTOCAST_STALE_MINUTES;
+
+  // V3 single-source deadman: edge only checks telemetry disconnection and forwards authoritative V3 outages.
+  if (bundle.liveFloor?.v3Snapshot) {
+    const v3 = bundle.liveFloor.v3Snapshot;
+    const syncAgeMin = computeMinutesSince(bundle.liveFloor.receivedAt, nowMs);
+    const isDisconnected = syncAgeMin !== null && syncAgeMin >= staleThreshold;
+    const health = resolveV3Health(v3);
+    const isV3Outage = health.state === "outage";
+
+    if (!isDisconnected && !isV3Outage) {
+      if (bundle.deadman.status === "alerting") {
+        const nextDeadman: AutoCastDeadmanState = {
+          status: "ok",
+          reason: null,
+          alertSince: null,
+          lastAlertAt: bundle.deadman.lastAlertAt,
+          lastRecoveryAt: nowIso,
+          recentEvents: appendDeadmanEvent(bundle.deadman.recentEvents, {
+            at: nowIso,
+            kind: "recovered",
+            status: "skipped",
+            summary: "V3 状态中枢遥测与健康态已恢复正常",
+            detail: health.subheadline,
+          }),
+        };
+        await setTenantVaultEntry(env, space.tenantSub, VAULT_DEADMAN_KEY, nextDeadman, AUTOCAST_HISTORY_TTL_SEC, nowMs);
+        invalidateStatusCache(env.DB);
+      }
+      return;
+    }
+
+    if (bundle.deadman.status === "alerting") return;
+
+    const reason = isDisconnected ? "telemetry_disconnected" : "v3_health_outage";
+    const subject = isDisconnected
+      ? `[遥测中断] V3 状态中枢超过 ${Math.round(syncAgeMin ?? staleThreshold)} 分钟未上报 - OPL Status`
+      : `[红线告警] ${health.headline} - OPL Status`;
+    const title = isDisconnected ? "V3 状态中枢遥测同步中断" : health.headline;
+    const summaryText = isDisconnected
+      ? `已超过 ${Math.round(syncAgeMin ?? staleThreshold)} 分钟未收到 V3 状态中枢快照（最后接收：${bundle.liveFloor.receivedAt}）。`
+      : health.subheadline;
+    const details = isDisconnected
+      ? [
+          `最后接收时间：${bundle.liveFloor.receivedAt}`,
+          `阈值：${staleThreshold} 分钟`,
+        ]
+      : [
+          `触发原因：${health.reasons.join(", ") || "v3_outage"}`,
+          `快照时间：${v3.generated_at}`,
+        ];
+
+    let alertRes: { status: "sent" | "partial" | "failed" | "skipped"; detail: string } = {
+      status: "skipped",
+      detail: space.alertsEnabled ? "告警通道未启用" : "租户已关闭产线告警",
+    };
+    if (space.alertsEnabled) {
+      try {
+        alertRes = await sendOwnerOnlyHomeInfraAlert(env, space.tenantEmail, {
+          kind: "stale_alert",
+          subject,
+          title,
+          summary: summaryText,
+          details,
+          occurredAt: nowIso,
+        });
+      } catch {
+        alertRes = { status: "failed", detail: "V3 告警发送异常" };
+      }
+    }
+
+    const deliveryFailed = space.alertsEnabled && alertRes.status === "failed";
+    const nextDeadman: AutoCastDeadmanState = {
+      status: deliveryFailed ? bundle.deadman.status : "alerting",
+      reason: deliveryFailed ? bundle.deadman.reason : reason,
+      alertSince: isDisconnected ? bundle.liveFloor.receivedAt : (v3.generated_at || nowIso),
+      lastAlertAt: deliveryFailed ? bundle.deadman.lastAlertAt : nowIso,
+      lastRecoveryAt: bundle.deadman.lastRecoveryAt,
+      recentEvents: appendDeadmanEvent(bundle.deadman.recentEvents, {
+        at: nowIso,
+        kind: "job_stalled",
+        status: alertRes.status,
+        summary: title,
+        detail: alertRes.detail,
+      }),
+    };
+    await setTenantVaultEntry(env, space.tenantSub, VAULT_DEADMAN_KEY, nextDeadman, AUTOCAST_HISTORY_TTL_SEC, nowMs);
+    invalidateStatusCache(env.DB);
+    return;
+  }
+
   const pub = bundle.publish;
   if (!pub) return;
 
@@ -1958,7 +2376,6 @@ async function evaluateSingleTenantAutoCastDeadman(
     return;
   }
 
-  const staleThreshold = space.autocastStaleMinutes || DEFAULT_AUTOCAST_STALE_MINUTES;
   const lastRef = pub.runner.lastActivityAt || pub.receivedAt;
   const ageMin = computeMinutesSince(lastRef, nowMs);
   const isStalled =
@@ -1968,8 +2385,7 @@ async function evaluateSingleTenantAutoCastDeadman(
 
   const batchInfo = pub.runner.batchLabel || pub.runner.activeScript || "发布批次";
   const stallMin = Math.round(ageMin ?? staleThreshold);
-  const lockHint = pub.gates.screenLocked ? "（当前检测到屏幕已锁定）" : "";
-  const summaryText = `${pub.collectorHost} 上的活跃发布任务「${batchInfo}」已超过 ${stallMin} 分钟无进度推进${lockHint}。`;
+  const summaryText = `${pub.collectorHost} 上的活跃发布任务「${batchInfo}」已超过 ${stallMin} 分钟无进度推进。`;
 
   let alertRes: { status: "sent" | "partial" | "failed" | "skipped"; detail: string } = {
     status: "skipped",
@@ -1986,7 +2402,7 @@ async function evaluateSingleTenantAutoCastDeadman(
           `发布主机：${pub.collectorHost}`,
           `活跃任务：${batchInfo}${pub.runner.currentItem ? ` · 当前条目 ${pub.runner.currentItem}` : ""}`,
           `最后活跃：${lastRef}`,
-          `门禁状态：锁屏=${pub.gates.screenLocked ? "是" : "否"} · caffeinate=${pub.gates.caffeinateActive ? "运行中" : "未运行"} · CDP守护=${pub.gates.opencliDaemonActive ? "在线" : "离线"}`,
+          `门禁状态：caffeinate=${pub.gates.caffeinateActive ? "运行中" : "未运行"} · CDP守护=${pub.gates.opencliDaemonActive ? "在线" : "离线"}`,
         ],
         occurredAt: nowIso,
       });
@@ -2038,7 +2454,21 @@ export async function handleTestAutoCastAlert(request: Request, env: Env): Promi
       : target.tenantEmail;
   const bundle = await readTenantAutoCastBundle(env, target.tenantSub, nowIso);
   const staleMin = target.space.autocastStaleMinutes || DEFAULT_AUTOCAST_STALE_MINUTES;
-  const rec = reconcileAutoCastSnapshots(bundle.production, bundle.publish, nowMs, staleMin);
+  const v3Proj =
+    bundle.liveFloor && bundle.liveFloor.v3Snapshot
+      ? projectV3AutoCastView(
+          target,
+          bundle.liveFloor,
+          bundle.liveFloor.v3Snapshot,
+          bundle.history,
+          bundle.deadman,
+          staleMin,
+          nowMs,
+        )
+      : null;
+  const rec = v3Proj ?? reconcileAutoCastSnapshots(bundle.production, bundle.publish, nowMs, staleMin);
+  const acctCount = rec.matrix?.accounts.length ?? 0;
+  const topicCount = rec.matrix?.topicDomains.length ?? 0;
 
   const result = await sendOwnerOnlyHomeInfraAlert(env, recipientEmail, {
     kind: "test",
@@ -2047,10 +2477,10 @@ export async function handleTestAutoCastAlert(request: Request, env: Env): Promi
     summary: `由租户 ${session.email} 触发的产线告警连通性验证（仅投递至你的专属邮件与 OPL Link HPKE 加密推送）。`,
     details: [
       `租户隔离：owner_sub=${target.tenantSub}（AES-256-GCM 密文金库）`,
-      `纳管账号：${rec.matrix.accounts.length} 个 · 主题域：${rec.matrix.topicDomains.length} 个`,
+      `纳管账号：${acctCount} 个 · 主题域：${topicCount} 个`,
       `正式已交付：${rec.funnel.totalSeries} 季 / ${rec.funnel.sealedEpisodes} 集`,
-      `线上已核验：${rec.funnel.liveTotalEpisodes} 集（SHA-256 对齐 ${rec.funnel.liveAlignedEpisodes} 集）`,
-      `智能静默策略：休眠空闲零打扰，仅在活跃发布批次停滞 ≥${staleMin} 分钟或触发重复红线时推送`,
+      `线上已核验：${rec.funnel.liveTotalEpisodes} 集（对齐 ${rec.funnel.liveAlignedEpisodes} 集）`,
+      `智能静默策略：仅在 V3 状态中枢遥测中断 ≥${staleMin} 分钟或中枢报告 outage 时推送`,
     ],
     occurredAt: nowIso,
   });

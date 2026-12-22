@@ -1832,6 +1832,10 @@ export interface AutoCastV3ConservationCheck {
 
 export interface AutoCastV3AccountBreakdown {
   account_id: string;
+  display_name?: string;
+  series_count?: number;
+  vault_ready_count?: number;
+  warmup_daily_cap?: number | null;
   total_active: number;
   total_planned?: number;
   total_retired?: number;
@@ -1845,12 +1849,41 @@ export interface AutoCastV3AccountBreakdown {
   action_breakdown: Record<string, number>;
 }
 
+export interface AutoCastV3Health {
+  state: "operational" | "degraded" | "outage" | (string & {});
+  headline: string;
+  headline_en?: string;
+  subheadline: string;
+  subheadline_en?: string;
+  reasons?: string[];
+}
+
+export interface AutoCastV3Alert {
+  code: string;
+  level: "critical" | "warn" | "info" | (string & {});
+  title: string;
+  title_en?: string;
+  detail: string;
+  detail_en?: string;
+}
+
+export interface AutoCastV3Activity {
+  last_committed_at?: string | null;
+  last_published_ack_at?: string | null;
+  publisher_online?: boolean;
+  publisher_last_seen_at?: string | null;
+  publisher_node_count?: number;
+}
+
 export interface AutoCastV3DashboardSnapshot {
   schema: "opl.autocast.dashboard_snapshot.v3" | (string & {});
   schema_version: string;
   generated_at: string;
   window_min: number;
   invariants_ok: boolean;
+  health?: AutoCastV3Health;
+  alerts?: AutoCastV3Alert[];
+  activity?: AutoCastV3Activity;
   conservation_check: AutoCastV3ConservationCheck;
   queue_depth: {
     vault_pending: number;
@@ -1921,7 +1954,9 @@ export interface AutoCastView {
   ownerEmail: string;
   overallState: HealthState;
   headline: string;
+  headlineEn?: string;
   subheadline: string;
+  subheadlineEn?: string;
   staleRunningMinutes: number;
   prodSyncMinutes: number | null;
   pubSyncMinutes: number | null;

@@ -10,7 +10,7 @@ import {
 } from "./edge/federation.ts";
 import { matchesIfNoneMatch } from "./routes/http.ts";
 import {
-  persistAutoCastLiveFloorSnapshot,
+  ingestRawAutoCastLiveFloorSnapshot,
   persistAutoCastProductionSnapshot,
   persistAutoCastPublishSnapshot,
 } from "./routes/autocast.ts";
@@ -181,7 +181,9 @@ async function mirrorTenantIngestToStandbyD1(
       target: auth,
     });
   } else if (path === "/api/ingest/autocast/live-floor") {
-    await persistAutoCastLiveFloorSnapshot(env, rawJson as AutoCastLiveFloorPayload, nowMs, auth);
+    await ingestRawAutoCastLiveFloorSnapshot(env, rawJson as Record<string, unknown>, nowMs, auth, {
+      skipAlertDispatch: true,
+    });
   }
 }
 

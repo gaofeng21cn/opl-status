@@ -463,12 +463,35 @@ export function renderAutoCastPage(
     pickLocale(dc?.panelTitle, dc?.panelTitleEn).trim() ||
     tr("多账号内容产线与分发总控", "Content Matrix Production & Dispatch Control");
 
+  const v3Snap = ac.liveFloor?.v3Snapshot;
+  const isV3Mode = Boolean(v3Snap);
   const matrixBadgeHtml =
-    prod || pub
+    prod || pub || isV3Mode
       ? `<span class="badge badge-neutral">${esc(tr(`${accounts.length} 账号 · ${Math.max(matrixView.topicDomains.length, 1)} 主题域`, `${accounts.length} Acct(s) · ${Math.max(matrixView.topicDomains.length, 1)} Domain(s)`))}</span>`
       : "";
 
-  const statusReasonTooltip = `${localizeDynamicText(ac.headline)} — ${localizeDynamicText(ac.subheadline)}`;
+  const displayHeadline = ac.headlineEn ? pickLocale(ac.headline, ac.headlineEn) : localizeDynamicText(ac.headline);
+  const displaySubheadline = ac.subheadlineEn
+    ? pickLocale(ac.subheadline, ac.subheadlineEn)
+    : localizeDynamicText(ac.subheadline);
+  const statusReasonTooltip = `${displayHeadline} — ${displaySubheadline}`;
+
+  const v3SyncBadgeHtml = (() => {
+    const syncSec = ac.liveFloorSyncSeconds ?? null;
+    if (syncSec === null) {
+      return `<span class="badge badge-neutral">${esc(tr("V3 状态中枢：待同步", "V3 State Hub: pending"))}</span>`;
+    }
+    const staleLimitSec = Math.max(60, (ac.staleRunningMinutes || 20) * 60);
+    const cls = syncSec >= staleLimitSec ? "badge-bad" : syncSec <= 120 ? "badge-ok" : "badge-neutral";
+    const ageText =
+      syncSec < 60
+        ? tr(`${syncSec}s 前`, `${syncSec}s ago`)
+        : syncSec < 3600
+          ? tr(`${Math.round(syncSec / 60)}m 前`, `${Math.round(syncSec / 60)}m ago`)
+          : tr(`${(syncSec / 3600).toFixed(1)}h 前（失联）`, `${(syncSec / 3600).toFixed(1)}h ago (stale)`);
+    return `<span class="badge ${cls}">${esc(tr(`V3 状态中枢：${ageText}`, `V3 State Hub: ${ageText}`))}</span>`;
+  })();
+
   const headerHtml = `
     <section class="home-page-head">
       <div class="home-page-title-block">
@@ -478,11 +501,15 @@ export function renderAutoCastPage(
           ${matrixBadgeHtml}
           <span class="badge ${badgeClassForState(ac.overallState)}" title="${esc(statusReasonTooltip)}">${esc(pipelineStateLabel(ac.overallState))}</span>
         </div>
-        <p class="region-subtitle">${esc(localizeDynamicText(ac.headline))} — ${esc(localizeDynamicText(ac.subheadline))}</p>
+        <p class="region-subtitle">${esc(displayHeadline)} — ${esc(displaySubheadline)}</p>
       </div>
       <div class="home-page-actions">
-        ${syncBadgeHtml(tr("生产车间", "Workshop"), ac.prodSyncMinutes, false)}
-        ${syncBadgeHtml(tr("发布工位", "Publish Ops"), ac.pubSyncMinutes, Boolean(runnerActive))}
+        ${
+          isV3Mode
+            ? v3SyncBadgeHtml
+            : `${syncBadgeHtml(tr("生产车间", "Workshop"), ac.prodSyncMinutes, false)}
+        ${syncBadgeHtml(tr("发布工位", "Publish Ops"), ac.pubSyncMinutes, Boolean(runnerActive))}`
+        }
         <button type="button" id="test-autocast-alert-btn" class="btn btn-sm">${esc(tr("测试产线告警", "Test Pipeline Alert"))}</button>
       </div>
     </section>
@@ -574,8 +601,21 @@ export function renderAutoCastPage(
       ? ((ac.funnel.liveAlignedEpisodes / ac.funnel.liveTotalEpisodes) * 100).toFixed(1)
       : "100.0";
   const ledgerHealthy = dupNotes === 0 && dupEps === 0 && unresolved === 0;
-  const redlineBannerHtml =
-    !ledgerHealthy || ac.overallState === "outage"
+  const redlineBannerHtml = isV3Mode
+    ? ac.overallState === "outage"
+      ? `
+      <section class="section-card ac-alert-card" style="margin-bottom:16px" role="alert">
+        <div class="section-head">
+          <div>
+            <h2>${esc(displayHeadline)}</h2>
+            <p class="region-subtitle" style="margin:2px 0 0">${esc(displaySubheadline)}</p>
+          </div>
+          <span class="badge badge-bad">${esc(tr("告警详情", "Alert Detail"))}</span>
+        </div>
+      </section>
+    `
+      : ""
+    : !ledgerHealthy || ac.overallState === "outage"
       ? `
       <section class="section-card ac-alert-card" style="margin-bottom:16px" role="alert">
         <div class="section-head">
@@ -583,7 +623,7 @@ export function renderAutoCastPage(
             <h2>${esc(
               !ledgerHealthy
                 ? tr("台账对账异常待核查", "Ledger Reconciliation Attention Required")
-                : localizeDynamicText(ac.headline),
+                : displayHeadline,
             )}</h2>
             <p class="region-subtitle" style="margin:2px 0 0">${esc(
               !ledgerHealthy
@@ -591,7 +631,7 @@ export function renderAutoCastPage(
                     `触发原因：重复笔记 ${dupNotes} · 重复剧集 ${dupEps} · 待复核任务 ${unresolved} · 当前 SHA 对齐率 ${alignRate}%`,
                     `Trigger: Duplicate notes ${dupNotes} · Duplicate episodes ${dupEps} · Unresolved tasks ${unresolved} · SHA parity ${alignRate}%`,
                   )
-                : localizeDynamicText(ac.subheadline),
+                : displaySubheadline,
             )}</p>
           </div>
           <span class="badge badge-bad">${esc(tr("告警详情", "Alert Detail"))}</span>
@@ -621,11 +661,20 @@ export function renderAutoCastPage(
   const quickNavHtml = (() => {
     const vaultLabel = formatVaultCapacityText(vault);
     const vaultPill = vaultLabel ? `<span class="ac-arch-chip tabular">${esc(vaultLabel)}</span>` : "";
-    const parityPill = `<span class="ac-arch-chip ${ledgerHealthy ? "is-healthy" : "is-warn"} tabular">${esc(
-      ledgerHealthy
-        ? tr(`三方 SHA 对账 ${alignRate}% · 零冲突`, `Tri-Party SHA ${alignRate}% · 0 Conflicts`)
-        : tr(`台账告警：重复 ${dupNotes + dupEps} · 待核 ${unresolved}`, `Ledger Alert: ${dupNotes + dupEps} Dup · ${unresolved} Open`),
-    )}</span>`;
+    const parityPill = isV3Mode && v3Snap
+      ? `<span class="ac-arch-chip ${v3Snap.invariants_ok ? "is-healthy" : "is-warn"} tabular">${esc(
+          v3Snap.invariants_ok
+            ? tr(
+                `V3 守恒恒等 · ${v3Snap.conservation_check.aligned_count}/${v3Snap.conservation_check.total_active} 已对齐`,
+                `V3 Conserved · ${v3Snap.conservation_check.aligned_count}/${v3Snap.conservation_check.total_active} Aligned`,
+              )
+            : tr("V3 守恒不变量异常", "V3 Invariant Drift"),
+        )}</span>`
+      : `<span class="ac-arch-chip ${ledgerHealthy ? "is-healthy" : "is-warn"} tabular">${esc(
+          ledgerHealthy
+            ? tr(`三方 SHA 对账 ${alignRate}% · 零冲突`, `Tri-Party SHA ${alignRate}% · 0 Conflicts`)
+            : tr(`台账告警：重复 ${dupNotes + dupEps} · 待核 ${unresolved}`, `Ledger Alert: ${dupNotes + dupEps} Dup · ${unresolved} Open`),
+        )}</span>`;
     return `
       <nav class="ac-nav-strip" aria-label="${esc(tr("大屏分区快速定位与基础设施水位", "Section Quick Jump & Infrastructure Summary"))}">
         <div class="ac-jump-links">
