@@ -9,6 +9,7 @@ import type {
   AutoCastLiveFloorStage,
   AutoCastLiveFloorWorkerPool,
   AutoCastStoredLiveFloorSnapshot,
+  AutoCastV3DashboardSnapshot,
   AutoCastView,
 } from "../../src/types.ts";
 import { esc, fmtLocalTime } from "../shared/format.ts";
@@ -421,6 +422,67 @@ function isVoiceSlotItem(si: AutoCastLiveFloorSlotItem): boolean {
   return zh.startsWith("\u914d\u97f3") || en.startsWith("voice");
 }
 
+function buildV3StatePlanePanelHtml(v3: AutoCastV3DashboardSnapshot | undefined): string {
+  if (!v3 || !v3.conservation_check) return "";
+  const cc = v3.conservation_check;
+  const tp = v3.throughput;
+  const warmupEntries = Object.entries(v3.warmup_status || {});
+  const primaryWarmup = warmupEntries[0]?.[1] ?? null;
+  const qCount = cc.quarantined_count;
+
+  const acctChips = Object.values(v3.accounts || {})
+    .map(
+      (a) =>
+        `<span class="ac-arch-chip ${a.conservation_ok ? "is-healthy" : "is-warn"} tabular">` +
+        `${esc(a.account_id)}: ${a.aligned_count}/${a.total_active} ${esc(tr("已对齐", "aligned"))}` +
+        ` (${esc(tr("库待算", "vault"))} ${a.vault_pending_count} · ${esc(tr("待同步", "live"))} ${a.live_pending_count})</span>`,
+    )
+    .join("");
+
+  return `
+    <section class="ac-lf-v3-conservation-card" aria-label="${esc(tr("V3 单一状态面守恒与吞吐遥测", "V3 Unified State Plane Conservation & Throughput"))}">
+      <div class="ac-lf-strip-left">
+        <span class="ac-arch-chip ${v3.invariants_ok ? "is-healthy" : "is-warn"} tabular">
+          ${esc(
+            v3.invariants_ok
+              ? tr(
+                  `V3 守恒恒等 · ${cc.aligned_count} 对齐 + ${cc.vault_pending_count} 库待算 + ${cc.live_pending_count} 平台待同步 + ${cc.quarantined_count} 隔离 = ${cc.total_active}`,
+                  `V3 Conserved · ${cc.aligned_count} aligned + ${cc.vault_pending_count} vault + ${cc.live_pending_count} live + ${cc.quarantined_count} quarantined = ${cc.total_active}`,
+                )
+              : tr("V3 守恒不变量异常!", "V3 Invariant Drift!"),
+          )}
+        </span>
+        <span class="ac-arch-chip is-healthy tabular">
+          ${esc(
+            tr(
+              `吞吐率 ${tp.ep_per_hour} 集/小时（近 ${tp.window_min}m 落盘 ${tp.committed_stages} · 发布回执 ${tp.published_acks}）`,
+              `Throughput ${tp.ep_per_hour} ep/h (${tp.window_min}m commits ${tp.committed_stages} · acks ${tp.published_acks})`,
+            ),
+          )}
+        </span>
+        <span class="ac-arch-chip ${qCount === 0 ? "is-healthy" : "is-warn"} tabular">
+          ${esc(qCount === 0 ? tr("隔离区 0 集", "Quarantine 0") : tr(`隔离区 ${qCount} 集`, `Quarantined ${qCount}`))}
+        </span>
+        ${
+          primaryWarmup
+            ? `<span class="ac-arch-chip ${primaryWarmup.ready_for_d3_unlock ? "is-healthy" : "is-warn"} tabular">
+                ${esc(
+                  tr(
+                    `首发储备 ${primaryWarmup.vault_sealed_ready}/${primaryWarmup.total_reserve} (${primaryWarmup.target_unlock_date || "D3"})`,
+                    `Launch Reserve ${primaryWarmup.vault_sealed_ready}/${primaryWarmup.total_reserve} (${primaryWarmup.target_unlock_date || "D3"})`,
+                  ),
+                )}
+              </span>`
+            : ""
+        }
+      </div>
+      <div class="ac-lf-strip-left" style="margin-top:6px;">
+        ${acctChips}
+      </div>
+    </section>
+  `;
+}
+
 export function buildAutoCastLiveFloorHtml(
   ac: AutoCastView,
   state: AutoCastPageState,
@@ -496,6 +558,8 @@ export function buildAutoCastLiveFloorHtml(
       </div>
     </section>
   `;
+
+  const v3PanelHtml = buildV3StatePlanePanelHtml(lf.v3Snapshot);
 
   // Proactive Milestone & Anomaly Alert Center (Zone 1)
   const alertsList: AutoCastLiveFloorAlert[] = lf.alerts ?? [];
@@ -1417,6 +1481,7 @@ export function buildAutoCastLiveFloorHtml(
 
   return [
     guardianStripHtml,
+    v3PanelHtml,
     alertSectionHtml,
     workloadsHtml,
     zoneWorkshopHtml,

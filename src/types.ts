@@ -1818,6 +1818,82 @@ export interface AutoCastLiveFloorAlert {
   timestamp?: string;
 }
 
+export interface AutoCastV3ConservationCheck {
+  total_active: number;
+  aligned_count: number;
+  vault_pending_count: number;
+  live_pending_count: number;
+  quarantined_count: number;
+  blocked_compliance_count: number;
+  sum_partitions: number;
+  zero_duplicate_active_leases: boolean;
+  ok: boolean;
+}
+
+export interface AutoCastV3AccountBreakdown {
+  account_id: string;
+  total_active: number;
+  total_planned?: number;
+  total_retired?: number;
+  live_published_count?: number;
+  aligned_count: number;
+  vault_pending_count: number;
+  live_pending_count: number;
+  quarantined_count: number;
+  blocked_compliance_count: number;
+  conservation_ok: boolean;
+  action_breakdown: Record<string, number>;
+}
+
+export interface AutoCastV3DashboardSnapshot {
+  schema: "opl.autocast.dashboard_snapshot.v3" | (string & {});
+  schema_version: string;
+  generated_at: string;
+  window_min: number;
+  invariants_ok: boolean;
+  conservation_check: AutoCastV3ConservationCheck;
+  queue_depth: {
+    vault_pending: number;
+    live_pending: number;
+    active_leases: number;
+    quarantined: number;
+  };
+  accounts: Record<string, AutoCastV3AccountBreakdown>;
+  active_leases?: Array<Record<string, unknown>>;
+  throughput: {
+    window_min: number;
+    committed_stages: number;
+    published_acks: number;
+    ep_per_hour: number;
+    by_action: Record<string, { committed?: number; failed?: number; published_ack?: number; avg_duration_ms?: number | null }>;
+  };
+  quarantined_top: Array<{
+    episode_key: string;
+    owner_account_id?: string;
+    stage: string;
+    fail_count: number;
+    last_error_code?: string | null;
+    updated_at?: string;
+  }>;
+  nodes: Array<{
+    node_id: string;
+    role: string;
+    capabilities?: string[];
+    slots?: Record<string, unknown>;
+    status: string;
+    last_seen_at?: string;
+  }>;
+  warmup_status?: Record<
+    string,
+    {
+      target_unlock_date?: string;
+      total_reserve: number;
+      vault_sealed_ready: number;
+      ready_for_d3_unlock?: boolean;
+    }
+  >;
+}
+
 export interface AutoCastLiveFloorPayload {
   schema?: string;
   collectorHost: string;
@@ -1833,6 +1909,7 @@ export interface AutoCastLiveFloorPayload {
   premiereSchedule?: AutoCastLiveFloorPremiereDay[];
   inPlaceSchedule?: AutoCastLiveFloorInPlaceWave[];
   alerts?: AutoCastLiveFloorAlert[];
+  v3Snapshot?: AutoCastV3DashboardSnapshot;
 }
 
 export interface AutoCastStoredLiveFloorSnapshot extends AutoCastLiveFloorPayload {
