@@ -1066,7 +1066,7 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     );
     expect(root.innerHTML).not.toContain("20 集运行中");
     expect(root.innerHTML).toContain("待处理 20 集");
-    expect(root.innerHTML).toContain("1 集运行中");
+    expect(root.innerHTML).toContain("实时同步中");
     expect(root.innerHTML).toContain("耗时偏高");
     expect(root.innerHTML).not.toContain(">满载<");
     expect(root.innerHTML).toContain("is-perf");
@@ -1272,6 +1272,142 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(root.innerHTML).toContain("Pre-Production &amp; Asset Registry (3)");
     expect(root.innerHTML).toContain("COMPLIANCE");
     expect(root.innerHTML).toContain("Registered in pre-production");
+    expect(root.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
+    setUiLocale("zh-CN");
+  });
+
+  it("renders step 8 live sync pace, streaming bar, edition tags, and first/scheduled dates in pending queue", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      TENANT_VAULT_KEY: "test-v35-live-pace-dates-vault-key!!",
+    });
+    const nowMs = Date.parse("2026-12-22T12:45:00Z");
+    const nowIso = new Date(nowMs).toISOString();
+    const space = await ensureTenantSpace(
+      env,
+      { tenantSub: "105", tenantEmail: "pace@example.org" },
+      nowIso,
+    );
+    const target = { tenantSub: "105", tenantEmail: "pace@example.org", space };
+
+    const rawSnap = {
+      ...buildSampleV3Snapshot(),
+      generated_at: nowIso,
+      window_min: 60,
+      invariants_ok: true,
+      conservation_check: {
+        total_active: 100,
+        aligned_count: 40,
+        vault_pending_count: 0,
+        live_pending_count: 60,
+        blocked_compliance_count: 0,
+        quarantined_count: 0,
+        sum_partitions: 100,
+        zero_duplicate_active_leases: true,
+        ok: true,
+      },
+      queue_depth: { vault_pending: 0, live_pending: 60, active_leases: 0, quarantined: 0 },
+      throughput: {
+        window_min: 60,
+        committed_stages: 0,
+        published_acks: 500,
+        ep_per_hour: 48,
+        by_action: { swap_video: { committed: 0, failed: 0, published_ack: 500, avg_duration_ms: null } },
+        live_publish: {
+          real_acks_15m: 12,
+          real_acks_60m: 48,
+          burst_acks_60m: 452,
+          rate_per_hour: 48.0,
+          median_sec_per_item: 75.0,
+          is_actively_syncing: true,
+          last_ack_at: nowIso,
+          last_ack_age_sec: 15,
+          last_ack_title: "Sample Completed Clip",
+          eta_hours: 1.3,
+          synced_count: 40,
+          total_count: 100,
+          pending_count: 60,
+        },
+      },
+      overview: {
+        accounts_meta: {
+          "acct-alpha": { account_id: "acct-alpha", display_name: "Alpha Studio", display_name_en: "Alpha Studio EN" },
+        },
+        series: [
+          {
+            account_id: "acct-alpha",
+            series_id: "ser_first_ed",
+            display_name: "Topic Alpha Overview",
+            edition_label: "平面初版",
+            edition_label_en: "Paper 1st Ed",
+            first_published_at: "2026-11-13",
+            scheduled_premiere_date: null,
+            planned_count: 2,
+            sealed_count: 2,
+            live_verified_count: 0,
+            live_outdated_count: 2,
+            staged_pending_count: 0,
+            local_only_count: 0,
+            episodes: [
+              { id: "01", n: 1, t: "First Ed Clip 1", st: "live_outdated", act: "swap_video", nid: "n111" },
+            ],
+          },
+          {
+            account_id: "acct-alpha",
+            series_id: "ser_cut_ed",
+            display_name: "Topic Alpha Advanced",
+            edition_label: "立体剪纸版",
+            edition_label_en: "3D Papercut",
+            first_published_at: null,
+            scheduled_premiere_date: "2026-12-24",
+            planned_count: 2,
+            sealed_count: 2,
+            live_verified_count: 0,
+            live_outdated_count: 0,
+            staged_pending_count: 2,
+            local_only_count: 0,
+            episodes: [
+              { id: "01", n: 1, t: "Cut Ed Clip 1", st: "staged_pending_publish", act: "publish_new" },
+            ],
+          },
+        ],
+      },
+    };
+
+    await ingestRawAutoCastLiveFloorSnapshot(env, rawSnap, nowMs, target, { skipAlertDispatch: true });
+    const view = await buildAutoCastView(env, nowMs + 5_000, { sub: "105", email: "pace@example.org" });
+    const root = { innerHTML: "", querySelector: () => null, querySelectorAll: () => [] } as unknown as HTMLElement;
+
+    setUiLocale("zh-CN");
+    renderAutoCastPage(
+      root,
+      { generatedAt: nowIso, autoCast: view! },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).toContain("同步中 · 48 篇/时");
+    expect(root.innerHTML).toContain("is-streaming");
+    expect(root.innerHTML).toContain("约 75s/篇");
+    expect(root.innerHTML).toContain("预计 1.3h");
+    expect(root.innerHTML).toContain("Sample Completed Clip");
+    expect(root.innerHTML).toContain("已同步 40/100 · 待同步 60");
+    expect(root.innerHTML).toContain("平面初版");
+    expect(root.innerHTML).toContain("立体剪纸版");
+    expect(root.innerHTML).toContain("首发 2026-11-13");
+    expect(root.innerHTML).toContain("排期 2026-12-24");
+
+    setUiLocale("en");
+    renderAutoCastPage(
+      root,
+      { generatedAt: nowIso, autoCast: view! },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).toContain("Syncing · 48/h");
+    expect(root.innerHTML).toContain("Paper 1st Ed");
+    expect(root.innerHTML).toContain("3D Papercut");
+    expect(root.innerHTML).toContain("First 2026-11-13");
+    expect(root.innerHTML).toContain("Sched 2026-12-24");
     expect(root.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
     setUiLocale("zh-CN");
   });
