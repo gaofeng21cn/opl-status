@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const SKIP_DIRS = new Set([".git", "node_modules", "dist", ".wrangler"]);
+const SKIP_DIRS = new Set([".git", "node_modules", "dist", ".wrangler", "__pycache__", ".pytest_cache", ".venv"]);
 const SKIP_FILES = new Set(["embedded-assets.generated.ts", "package-lock.json", "public-release-check.mjs"]);
 
 const pemTag = ["-----BEGIN", "PRIVATE", "KEY-----"].join(" ");
