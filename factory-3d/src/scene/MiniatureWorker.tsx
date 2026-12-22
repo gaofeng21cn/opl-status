@@ -1,12 +1,13 @@
 import { Suspense, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import type * as THREE from 'three';
-import type { StageStatus } from '../data/types.ts';
+import type { FactoryStageId, StageStatus } from '../data/types.ts';
 import { GlbWorker } from './models/GlbAssets.tsx';
 
 export interface MiniatureWorkerProps {
   position: [number, number, number];
   rotationY?: number;
+  role?: FactoryStageId;
   shirtColor: string;
   hairColor?: string;
   hasHeadset?: boolean;
@@ -14,6 +15,8 @@ export interface MiniatureWorkerProps {
   flowSpeed: number;
   paused: boolean;
   reducedMotion: boolean;
+  isNight?: boolean;
+  celebrateKey?: string | number | null;
   phaseOffset?: number;
 }
 

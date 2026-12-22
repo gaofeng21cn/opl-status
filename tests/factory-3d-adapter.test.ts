@@ -5,10 +5,16 @@ import { afterEach, describe, expect, it } from "vitest";
 import { adaptSnapshotToFactory, computeFlowSpeed } from "../factory-3d/src/data/adapter.ts";
 import { DEMO_BASE_SNAPSHOT } from "../factory-3d/src/data/fallbackSnapshot.ts";
 import { SCENE_PRESETS } from "../factory-3d/src/data/presets.ts";
+import {
+  CONVEYOR_TOTAL_LENGTH,
+  STATION_LAYOUTS,
+  STATION_PROCESS_STOPS,
+  sampleConveyorPoint,
+} from "../factory-3d/src/scene/layout.ts";
 import { tryServeFactory3dNodeAsset } from "../src/node/server.ts";
 import { securityHeaders } from "../src/routes/http.ts";
 
-describe("AutoCast 3D Workshop adapter & static asset routing", () => {
+describe("AutoCast 3D Workshop adapter, spline conveyor & static asset routing", () => {
   const tempDirs: string[] = [];
 
   afterEach(() => {
@@ -24,6 +30,52 @@ describe("AutoCast 3D Workshop adapter & static asset routing", () => {
     expect(computeFlowSpeed("idle", 1)).toBe(0);
     expect(computeFlowSpeed("active", 99)).toBe(1.75);
     expect(vm.globalFlowSpeed).toBeLessThanOrEqual(1.75);
+  });
+
+  it("samples smooth Catmull-Rom conveyor curve with U-turn banking, compliance gate pass, and process dwell stops", () => {
+    expect(CONVEYOR_TOTAL_LENGTH).toBeGreaterThan(28);
+    expect(STATION_LAYOUTS).toHaveLength(8);
+
+    const start = sampleConveyorPoint(0.01);
+    expect(start.stageIndex).toBe(0);
+    expect(Math.abs(start.bankAngle)).toBeLessThan(0.05);
+
+    const gateMid = sampleConveyorPoint(0.495);
+    expect(gateMid.nearGate).toBe(true);
+    expect(gateMid.dwellFactor).toBeGreaterThan(0.8);
+    // U-turn around x ≈ 8.35 exhibits non-zero inward centrifugal roll banking
+    expect(Math.abs(gateMid.bankAngle)).toBeGreaterThan(0.02);
+    expect(Math.abs(gateMid.bankAngle)).toBeLessThanOrEqual(0.201);
+
+    const end = sampleConveyorPoint(0.98);
+    expect(end.stageIndex).toBe(7);
+
+    for (const stopT of STATION_PROCESS_STOPS) {
+      const s = sampleConveyorPoint(stopT);
+      expect(s.dwellFactor).toBeCloseTo(1, 3);
+    }
+  });
+
+  it("ships all 9 articulated diorama & mascot GLB models with valid glTF binary headers", () => {
+    const modelsDir = path.resolve(import.meta.dirname, "../factory-3d/public/models");
+    const expectedModels = [
+      "worker.glb",
+      "papercut_theatre.glb",
+      "gpu_tower.glb",
+      "studio_mic.glb",
+      "desk_lamp.glb",
+      "bookshelf.glb",
+      "publish_terminal.glb",
+      "ledger_owl.glb",
+      "xunxun_rabbit.glb",
+    ];
+    for (const file of expectedModels) {
+      const fullPath = path.join(modelsDir, file);
+      expect(fs.existsSync(fullPath)).toBe(true);
+      const buf = fs.readFileSync(fullPath);
+      expect(buf.byteLength).toBeGreaterThan(15_000);
+      expect(buf.subarray(0, 4).toString("utf8")).toBe("glTF");
+    }
   });
 
   it("keeps step 6 idle with flowSpeed 0 when render_busy=0 and vault_pending=0 even if historical bottleneck exists", () => {
@@ -99,8 +151,6 @@ describe("AutoCast 3D Workshop adapter & static asset routing", () => {
     expect(glb?.headers.get("Content-Type")).toBe("model/gltf-binary");
     expect(glb?.headers.get("Cache-Control")).toContain("immutable");
 
-    // WHATWG URL normalizes raw %2e%2e segments before reaching the handler (safe null),
-    // while encoded backslash or nested traversal patterns are explicitly rejected with 403.
     const normalizedOut = tryServeFactory3dNodeAsset(
       new URL("https://status.example.com/autocast/3d/%2e%2e/%2e%2e/secret"),
       "GET",
