@@ -3070,10 +3070,17 @@ export function normalizeV3SnapshotToLiveFloor(
     totalRepublish > 0 ? { key: "republish_deleted", label: "重发", labelEn: "Republish", count: totalRepublish } : null,
   ].filter((x): x is { key: string; label: string; labelEn: string; count: number } => Boolean(x));
 
-  const pubSampleNames = runningEpisodes
-    .filter((e) => e.stageId === "publish")
-    .map((e) => e.episodeTitle)
-    .slice(0, 2);
+  const sampleNamesForStage = (stageId: string): string[] =>
+    runningEpisodes
+      .filter((e) => e.stageId === stageId)
+      .map((e) => e.episodeTitle)
+      .slice(0, 2);
+
+  const audioSampleNames = sampleNamesForStage("audio");
+  const srtSampleNames = sampleNamesForStage("srt");
+  const videoSampleNames = sampleNamesForStage("video");
+  const coverSampleNames = sampleNamesForStage("cover");
+  const pubSampleNames = sampleNamesForStage("publish");
 
   const vaultSubZh = accts.map((a) => {
     const lbl = resolveV3AccountLabels(a.account_id, snap);
@@ -3382,12 +3389,17 @@ export function normalizeV3SnapshotToLiveFloor(
           ? audioRtf !== null
             ? `均耗 ${audioAvg}s/集 · ${audioRtf.toFixed(2)}×实时`
             : `均耗 ${audioAvg}s/集`
-          : `待合成 ${totalBuildAudio} 集`,
+          : audioActive > 0 && totalBuildAudio === 0
+            ? `工位 ${audioActive}/${totalTtsCap} 占用 · 返修合成中`
+            : `待合成 ${totalBuildAudio} 集`,
         detailEn: audioAvg
           ? audioRtf !== null
             ? `Avg ${audioAvg}s/item · ${audioRtf.toFixed(2)}x RT`
             : `Avg ${audioAvg}s/item`
-          : `${totalBuildAudio} queued`,
+          : audioActive > 0 && totalBuildAudio === 0
+            ? `Slots ${audioActive}/${totalTtsCap} busy · Synthesizing`
+            : `${totalBuildAudio} queued`,
+        ...(audioSampleNames.length > 0 ? { sampleEpisodes: audioSampleNames, sampleEpisodesEn: audioSampleNames } : {}),
       },
       {
         id: "srt",
@@ -3403,8 +3415,17 @@ export function normalizeV3SnapshotToLiveFloor(
         completedWindowLabelEn: `${srtDone} in ${winMin}m`,
         capacitySlots: totalRenderCap,
         ...srtDiag,
-        detail: srtAvg ? `均耗 ${srtAvg}s/集` : `待对齐 ${totalBuildSrt} 集`,
-        detailEn: srtAvg ? `Avg ${srtAvg}s/item` : `${totalBuildSrt} queued`,
+        detail: srtAvg
+          ? `均耗 ${srtAvg}s/集`
+          : srtActive > 0 && totalBuildSrt === 0
+            ? `工位 ${srtActive}/${totalRenderCap} 占用 · 返修对齐中`
+            : `待对齐 ${totalBuildSrt} 集`,
+        detailEn: srtAvg
+          ? `Avg ${srtAvg}s/item`
+          : srtActive > 0 && totalBuildSrt === 0
+            ? `Slots ${srtActive}/${totalRenderCap} busy · Aligning`
+            : `${totalBuildSrt} queued`,
+        ...(srtSampleNames.length > 0 ? { sampleEpisodes: srtSampleNames, sampleEpisodesEn: srtSampleNames } : {}),
       },
       {
         id: "video",
@@ -3424,12 +3445,17 @@ export function normalizeV3SnapshotToLiveFloor(
           ? videoRtf !== null
             ? `均耗 ${videoAvg}s/集 · ${videoRtf.toFixed(2)}×实时`
             : `均耗 ${videoAvg}s/集`
-          : `待渲染 ${totalBuildVideo} 集`,
+          : videoActive > 0 && totalBuildVideo === 0
+            ? `工位 ${videoActive}/${totalRenderCap} 占用 · 返修重渲中`
+            : `待渲染 ${totalBuildVideo} 集`,
         detailEn: videoAvg
           ? videoRtf !== null
             ? `Avg ${videoAvg}s/item · ${videoRtf.toFixed(2)}x RT`
             : `Avg ${videoAvg}s/item`
-          : `${totalBuildVideo} queued`,
+          : videoActive > 0 && totalBuildVideo === 0
+            ? `Slots ${videoActive}/${totalRenderCap} busy · Re-rendering`
+            : `${totalBuildVideo} queued`,
+        ...(videoSampleNames.length > 0 ? { sampleEpisodes: videoSampleNames, sampleEpisodesEn: videoSampleNames } : {}),
       },
       {
         id: "cover",
@@ -3445,8 +3471,17 @@ export function normalizeV3SnapshotToLiveFloor(
         completedWindowLabelEn: `${coverDone} in ${winMin}m`,
         capacitySlots: totalRenderCap,
         ...coverDiag,
-        detail: coverAvg ? `均耗 ${coverAvg}s/集` : `待封面质检 ${totalBuildCover} 集`,
-        detailEn: coverAvg ? `Avg ${coverAvg}s/item` : `${totalBuildCover} queued`,
+        detail: coverAvg
+          ? `均耗 ${coverAvg}s/集`
+          : coverActive > 0 && totalBuildCover === 0
+            ? `工位 ${coverActive}/${totalRenderCap} 占用 · 质检封装中`
+            : `待封面质检 ${totalBuildCover} 集`,
+        detailEn: coverAvg
+          ? `Avg ${coverAvg}s/item`
+          : coverActive > 0 && totalBuildCover === 0
+            ? `Slots ${coverActive}/${totalRenderCap} busy · Checking`
+            : `${totalBuildCover} queued`,
+        ...(coverSampleNames.length > 0 ? { sampleEpisodes: coverSampleNames, sampleEpisodesEn: coverSampleNames } : {}),
       },
       {
         id: "publish",

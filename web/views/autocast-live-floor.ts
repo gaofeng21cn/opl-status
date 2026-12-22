@@ -1519,18 +1519,24 @@ export function buildAutoCastLiveFloorHtml(
           tr("「运行中」代表此刻占用的实时工位；「待处理」代表队列待办数，二者严格区分，不再混淆。「耗时偏高」仅表示性能参考（蓝色），「满载」为工位饱和（琥珀），「有报错」才是异常（红色）。", "Running counts live active slots, distinct from queued backlog. Slow Avg (blue) is a performance hint, Full (amber) means saturated slots, and Errors (red) indicates real failures."),
         ];
 
+  const liveProdStages = isTwoPhasePipeline ? prodStages : lf.stages;
+  const pipelineActiveSlots = Math.max(
+    runningEpisodes.length,
+    liveProdStages.reduce((acc, s) => acc + Math.max(0, Number(s.activeCount || 0)), 0),
+  );
+
   const conveyorBadgesHtml = isTwoPhasePipeline
     ? `
       <span class="badge ${preprodReadyCount === preprodStages.length ? "badge-ok" : "badge-neutral"}">
         ${esc(tr(`前期就绪 ${preprodReadyCount}/${preprodStages.length}`, `Pre-Prod Ready ${preprodReadyCount}/${preprodStages.length}`))}
       </span>
-      <span class="badge ${runningEpisodes.length > 0 ? "badge-ok" : "badge-neutral"}">
-        ${esc(runningEpisodes.length > 0 ? tr(`${runningEpisodes.length} 集实时运行`, `${runningEpisodes.length} Running Now`) : tr("当前无占用槽位", "0 Active Slots"))}
+      <span class="badge ${pipelineActiveSlots > 0 ? "badge-ok" : "badge-neutral"}">
+        ${esc(pipelineActiveSlots > 0 ? tr(`${pipelineActiveSlots} 集实时运行`, `${pipelineActiveSlots} Running Now`) : tr("当前无占用槽位", "0 Active Slots"))}
       </span>
     `
     : `
-      <span class="badge ${runningEpisodes.length > 0 ? "badge-ok" : "badge-neutral"}">
-        ${esc(runningEpisodes.length > 0 ? tr(`${runningEpisodes.length} 集实时运行`, `${runningEpisodes.length} Running Now`) : tr("当前无占用槽位", "0 Active Slots"))}
+      <span class="badge ${pipelineActiveSlots > 0 ? "badge-ok" : "badge-neutral"}">
+        ${esc(pipelineActiveSlots > 0 ? tr(`${pipelineActiveSlots} 集实时运行`, `${pipelineActiveSlots} Running Now`) : tr("当前无占用槽位", "0 Active Slots"))}
       </span>
     `;
 
@@ -1751,7 +1757,30 @@ export function buildAutoCastLiveFloorHtml(
     `;
   };
 
-  // Active Running Episodes — placed IMMEDIATELY below the 7 steps for zero-interruption linkage
+  // Active Running Episodes — placed IMMEDIATELY below the pipeline steps for zero-interruption linkage
+  const scopedActiveSlots = !hasFilter
+    ? pipelineActiveSlots
+    : activeStage && !activeAcct && !activeCat && !activeNode && !activePendAct
+      ? Math.max(filteredRunning.length, Number(lf.stages.find((s) => s.id === activeStage)?.activeCount || 0))
+      : activeNode && !activeAcct && !activeCat && !activeStage && !activePendAct
+        ? Math.max(filteredRunning.length, Number(lf.nodes.find((n) => n.nodeId === activeNode)?.busySlots || 0))
+        : filteredRunning.length;
+  const offQueueBusySlots = Math.max(0, scopedActiveSlots - filteredRunning.length);
+  const offQueueBadgeHtml =
+    offQueueBusySlots > 0
+      ? filteredRunning.length === 0
+        ? `<span class="badge badge-ok tabular">${esc(tr(`${offQueueBusySlots} 个后台工位运行中`, `${offQueueBusySlots} background slot(s) active`))}</span>`
+        : `<span class="badge badge-neutral tabular">${esc(tr(`另有 ${offQueueBusySlots} 个旁路工位运行中`, `+${offQueueBusySlots} off-queue slot(s) busy`))}</span>`
+      : "";
+  const runningEmptyCopy = hasFilter && offQueueBusySlots === 0
+    ? tr("当前筛选条件下暂无在制单集，可点击「查看全部剧集」", "No active episodes match this filter")
+    : offQueueBusySlots > 0
+      ? tr(
+          `当前有 ${offQueueBusySlots} 个工位正在后台执行返修/批量任务（未登记单集租约，单集完工后会自动出现在下方最近完成记录中）`,
+          `${offQueueBusySlots} workstation slot(s) are actively running an off-queue remediation/batch job (no per-episode lease registered; completions appear in recent activity below)`,
+        )
+      : tr("上一批剧集刚入库，正在装载下一批任务", "Previous batch just saved to NAS; loading next episodes");
+
   const runningSectionHtml = `
     <section class="section-card ac-lf-section" aria-label="${esc(tr("正在制作的单集", "Active Episodes"))}">
       <div class="ac-lf-sec-head">
@@ -1761,13 +1790,14 @@ export function buildAutoCastLiveFloorHtml(
             tr("紧贴上方环节分布排布：点击上方任意环节、账号卡或下方任意工作站即可即时筛选；点击单集行可查看校验码与分镜详情。", "Linked directly to the steps above and workstations below; click any episode row to inspect hash and shot details."),
           ])}
         </h2>
+        ${offQueueBadgeHtml}
       </div>
       ${epInspectorHtml && (!selectedEp || selectedEp.status === "running") ? epInspectorHtml : ""}
       <div class="ac-lf-swimlane-list">
         ${
           filteredRunning.length > 0
             ? filteredRunning.map((ep) => renderEpisodeRow(ep, true)).join("")
-            : `<div class="ac-lf-slot-idle-note">${esc(hasFilter ? tr("当前筛选条件下暂无在制单集，可点击「查看全部剧集」", "No active episodes match this filter") : tr("上一批剧集刚入库，正在装载下一批任务", "Previous batch just saved to NAS; loading next episodes"))}</div>`
+            : `<div class="ac-lf-slot-idle-note">${esc(runningEmptyCopy)}</div>`
         }
       </div>
     </section>

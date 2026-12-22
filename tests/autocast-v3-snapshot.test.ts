@@ -1462,4 +1462,130 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(root.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
     setUiLocale("zh-CN");
   });
+
+  it("explains off-queue busy render slots clearly and surfaces build_video sample episode titles", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      TENANT_VAULT_KEY: "test-offqueue-active-clarity-key!",
+    });
+    const nowMs = Date.parse("2026-12-22T15:10:00Z");
+    const nowIso = new Date(nowMs).toISOString();
+    const space = await ensureTenantSpace(
+      env,
+      { tenantSub: "106", tenantEmail: "clarity2@example.org" },
+      nowIso,
+    );
+    const target = { tenantSub: "106", tenantEmail: "clarity2@example.org", space };
+
+    const baseSnap = buildSampleV3Snapshot();
+    const baseTp = (baseSnap.throughput || {}) as Record<string, unknown>;
+    const offQueueSnap = {
+      ...baseSnap,
+      generated_at: nowIso,
+      active_leases: [],
+      nodes: [
+        {
+          node_id: "ws-m5",
+          role: "state-hub+reconciler+render-worker",
+          status: "online",
+          last_seen_at: nowIso,
+          capabilities: ["state-hub", "render"],
+          slots: { render_ok: true, render_busy: 3, render_total: 3, tts_ok: true, tts_busy: 0, tts_total: 1 },
+        },
+      ],
+      accounts: {
+        "acct-alpha": {
+          account_id: "acct-alpha",
+          display_name: "Alpha Studio",
+          total_active: 10,
+          aligned_count: 10,
+          vault_pending_count: 0,
+          live_pending_count: 0,
+          quarantined_count: 0,
+          action_breakdown: { build_audio: 0, build_srt: 0, build_video: 0, build_cover: 0, publish_new: 0, swap_video: 0, swap_cover: 0, republish_deleted: 0 },
+        },
+      },
+      conservation_check: {
+        total_active: 10,
+        aligned_count: 10,
+        vault_pending_count: 0,
+        live_pending_count: 0,
+        quarantined_count: 0,
+        blocked_compliance_count: 0,
+        sum_partitions: 10,
+        zero_duplicate_active_leases: true,
+        ok: true,
+      },
+      throughput: {
+        ...baseTp,
+        by_action: {
+          build_video: { committed: 2, failed: 0, published_ack: 0, avg_duration_ms: null, avg_media_duration_ms: null, avg_rtf: null, sampled_count: 0 },
+        },
+      },
+    };
+
+    await ingestRawAutoCastLiveFloorSnapshot(env, offQueueSnap, nowMs, target, { skipAlertDispatch: true });
+    const view = await buildAutoCastView(env, nowMs + 5_000, { sub: "106", email: "clarity2@example.org" });
+    const videoStage = view?.liveFloor?.stages.find((s) => s.id === "video");
+    expect(videoStage?.activeCount).toBe(3);
+    expect(videoStage?.detail).toBe("工位 3/3 占用 · 返修重渲中");
+    expect(videoStage?.detailEn).toBe("Slots 3/3 busy · Re-rendering");
+    expect(videoStage?.detail).not.toContain("待渲染 0 集");
+
+    const root = { innerHTML: "", querySelector: () => null, querySelectorAll: () => [] } as unknown as HTMLElement;
+    setUiLocale("zh-CN");
+    renderAutoCastPage(
+      root,
+      { generatedAt: nowIso, autoCast: view! },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).toContain("3 集实时运行");
+    expect(root.innerHTML).not.toContain("当前无占用槽位");
+    expect(root.innerHTML).toContain("3 个后台工位运行中");
+    expect(root.innerHTML).toContain("未登记单集租约");
+    expect(root.innerHTML).not.toContain("上一批剧集刚入库");
+
+    setUiLocale("en");
+    renderAutoCastPage(
+      root,
+      { generatedAt: nowIso, autoCast: view! },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).toContain("3 Running Now");
+    expect(root.innerHTML).toContain("3 background slot(s) active");
+    expect(root.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
+
+    // When a build_video lease exists, Step 6 surfaces sampleEpisodes and Active Episodes lists the row.
+    const leasedSnap = {
+      ...offQueueSnap,
+      active_leases: [
+        {
+          lease_id: "remed_demo_1",
+          episode_key: "acct-alpha:demo_ser:ep01",
+          account_id: "acct-alpha",
+          series_display_name: "Demo Series",
+          title: "Sample Active Render Ep",
+          action_kind: "build_video",
+          worker_node: "ws-m5",
+          claimed_at: nowIso,
+        },
+      ],
+    };
+    await ingestRawAutoCastLiveFloorSnapshot(env, leasedSnap, nowMs + 10_000, target, { skipAlertDispatch: true });
+    const leasedView = await buildAutoCastView(env, nowMs + 15_000, { sub: "106", email: "clarity2@example.org" });
+    expect(leasedView?.liveFloor?.stages.find((s) => s.id === "video")?.sampleEpisodes).toEqual(["Sample Active Render Ep"]);
+    setUiLocale("zh-CN");
+    renderAutoCastPage(
+      root,
+      { generatedAt: new Date(nowMs + 15_000).toISOString(), autoCast: leasedView! },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).toContain("正在制作的单集（1 集）");
+    expect(root.innerHTML).toContain("Sample Active Render Ep");
+    expect(root.innerHTML).toContain("另有 2 个旁路工位运行中");
+    setUiLocale("zh-CN");
+  });
 });
