@@ -176,6 +176,7 @@ export interface RawDashboardSnapshot {
         failed?: number;
         published_ack?: number;
         avg_duration_ms?: number | null;
+        avg_rtf?: number | null;
       }
     >;
     live_publish?: RawLivePublish;

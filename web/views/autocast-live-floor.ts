@@ -700,7 +700,28 @@ function buildV3StatePlanePanelHtml(
         </span>`
       : "";
 
+  const stageById = new Map<string, AutoCastLiveFloorStage>();
+  for (const st of lf.stages || []) {
+    stageById.set(st.id, st);
+  }
+  const mapBottleneckStageId = (raw: string): string => {
+    const clean = raw.trim().toLowerCase();
+    if (clean === "build_audio") return "audio";
+    if (clean === "build_srt") return "srt";
+    if (clean === "build_video") return "video";
+    if (clean === "build_cover") return "cover";
+    if (clean === "publish_new" || clean === "swap_video" || clean === "swap_cover" || clean === "republish_deleted") return "publish";
+    return clean;
+  };
   const diagChips = (v3.bottlenecks || [])
+    .filter((b) => {
+      const codeLower = String(b.code || "").toLowerCase();
+      const isPerf = b.kind === "performance" || codeLower.startsWith("slow_") || b.level === "info";
+      if (!isPerf) return true;
+      const mappedStage = b.stage ? stageById.get(mapBottleneckStageId(String(b.stage))) : undefined;
+      if (!mappedStage) return true;
+      return mappedStage.activeCount > 0 || (mappedStage.queuedCount ?? 0) > 0;
+    })
     .slice(0, 6)
     .map((b) => {
       const codeLower = String(b.code || "").toLowerCase();
