@@ -1191,6 +1191,16 @@
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
 }
 
+a.ac-mode-tab {
+  text-decoration: none;
+}
+
+.ac-mode-tab-3d:hover {
+  border-color: var(--bp-accent-border);
+  background: var(--bp-accent-soft);
+  color: var(--bp-accent);
+}
+
 .ac-mode-badge {
   display: inline-flex;
   align-items: center;

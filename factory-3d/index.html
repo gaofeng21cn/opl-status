@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AutoCast 3D 实景工坊</title>
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        var m = document.cookie.match(/(?:^|;\s*)opl_theme=(light|dark|system)(?:;|$)/);
+        var stored = m && (m[1] === 'light' || m[1] === 'dark') ? m[1] : (m && m[1] === 'system' ? null : localStorage.getItem('opl-theme'));
+        if (stored === 'light' || stored === 'dark') {
+          document.documentElement.setAttribute('data-theme', stored);
+          document.querySelector('meta[name="color-scheme"]').content = stored;
+        }
+      } catch (e) {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

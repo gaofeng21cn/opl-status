@@ -7,8 +7,65 @@ import deployConfig from "../../config/deploy.config.json" with { type: "json" }
 import { handleHttpRequest, handleScheduledRun } from "../api.ts";
 import { timingSafeEqualStrings } from "../auth/oidc.ts";
 import { CAPABILITIES_CONFIG, INSTANCE_CONFIG } from "../catalog.ts";
+import { securityHeaders } from "../routes/http.ts";
 import type { Env } from "../types.ts";
 import { GcsGenerationConflictError, GcsSqliteStore } from "./gcs-store.ts";
+
+const STATIC_MIME_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".glb": "model/gltf-binary",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+};
+
+export function tryServeFactory3dNodeAsset(
+  reqUrl: URL,
+  method: string,
+  publicAssetsRoot = path.resolve(process.cwd(), "dist", "public-assets"),
+): Response | null {
+  if (method !== "GET" && method !== "HEAD") return null;
+  const pathname = reqUrl.pathname;
+  if (pathname === "/autocast/3d") {
+    return new Response(null, {
+      status: 302,
+      headers: { Location: `/autocast/3d/${reqUrl.search}` },
+    });
+  }
+  if (!pathname.startsWith("/autocast/3d/")) return null;
+  let decodedRel: string;
+  try {
+    decodedRel = decodeURIComponent(pathname);
+  } catch {
+    return new Response("Bad Request", { status: 400 });
+  }
+  if (decodedRel.includes("..") || decodedRel.includes("\\") || decodedRel.includes("\0")) {
+    return new Response("Forbidden", { status: 403 });
+  }
+  const relFile = decodedRel === "/autocast/3d/" ? "autocast/3d/index.html" : decodedRel.slice(1);
+  const resolvedRoot = path.resolve(publicAssetsRoot);
+  const targetPath = path.resolve(resolvedRoot, relFile);
+  if (!targetPath.startsWith(`${resolvedRoot}${path.sep}`)) {
+    return new Response("Forbidden", { status: 403 });
+  }
+  if (!fs.existsSync(targetPath) || !fs.statSync(targetPath).isFile()) {
+    return null;
+  }
+  const ext = path.extname(targetPath).toLowerCase();
+  const contentType = STATIC_MIME_TYPES[ext] ?? "application/octet-stream";
+  const isImmutable = pathname.includes("/assets/") || pathname.includes("/models/");
+  const headers = securityHeaders(
+    contentType,
+    isImmutable ? "public, max-age=31536000, immutable" : "no-cache, must-revalidate",
+  );
+  const bytes = method === "HEAD" ? null : fs.readFileSync(targetPath);
+  return new Response(bytes, { status: 200, headers });
+}
 
 const DEFAULT_CONFIGURED_HOST = (() => {
   try {
@@ -276,6 +333,12 @@ export function createNodeRequestHandler(
       }
 
       const { ctx, flushTasks } = makeExecutionContext();
+
+      const factory3dResp = tryServeFactory3dNodeAsset(reqUrl, method);
+      if (factory3dResp) {
+        await sendWebResponse(req, res, factory3dResp);
+        return;
+      }
 
       if (method === "POST" && reqUrl.pathname === "/internal/cron") {
         const expectedSecret = env.CRON_SECRET?.trim() ?? "";
