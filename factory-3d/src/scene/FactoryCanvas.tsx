@@ -1,10 +1,11 @@
-import { Suspense, useRef } from 'react';
+import { Suspense, useEffect, useRef } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { ContactShadows, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import type { FactoryStageId, FactoryViewModel, ThemeMode } from '../data/types.ts';
-import { ConveyorSystem } from './ConveyorSystem.tsx';
+import { ConveyorSystem, type FollowedTokenPose } from './ConveyorSystem.tsx';
 import {
   DEFAULT_CAMERA_POS,
   DEFAULT_CAMERA_TARGET,
@@ -27,6 +28,54 @@ import {
 import { StationFrame } from './stations/StationFrame.tsx';
 import { getThemePalette, type SceneThemePalette } from './themePalette.ts';
 import { WorkshopBase } from './WorkshopBase.tsx';
+import { WorkshopMascots } from './WorkshopMascots.tsx';
+
+/**
+ * Zero-network procedural IBL reflection environment so brass rails, studio mic mesh,
+ * glass vocal booth, and walnut lacquer exhibit authentic miniature model highlights.
+ */
+function DioramaEnvironment({ theme }: { theme: SceneThemePalette }) {
+  const { gl, scene } = useThree();
+
+  useEffect(() => {
+    const pmrem = new THREE.PMREMGenerator(gl);
+    const roomScene = new RoomEnvironment();
+    const renderTarget = pmrem.fromScene(roomScene, 0.04);
+    scene.environment = renderTarget.texture;
+    roomScene.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.geometry?.dispose();
+        if (Array.isArray(obj.material)) {
+          obj.material.forEach((m) => m.dispose());
+        } else {
+          obj.material?.dispose();
+        }
+      }
+    });
+    pmrem.dispose();
+    return () => {
+      if (scene.environment === renderTarget.texture) {
+        scene.environment = null;
+      }
+      renderTarget.dispose();
+    };
+  }, [gl, scene]);
+
+  useFrame((_, rawDelta) => {
+    const dt = Math.min(rawDelta, 0.05);
+    const targetEnv = theme.mode === 'night' ? 0.42 : 0.56;
+    if ('environmentIntensity' in scene) {
+      scene.environmentIntensity = THREE.MathUtils.damp(
+        scene.environmentIntensity ?? targetEnv,
+        targetEnv,
+        6,
+        dt,
+      );
+    }
+  });
+
+  return null;
+}
 
 interface LightingRigProps {
   theme: SceneThemePalette;
@@ -38,6 +87,7 @@ function LightingRig({ theme }: LightingRigProps) {
   const hemiRef = useRef<THREE.HemisphereLight>(null);
   const keyRef = useRef<THREE.DirectionalLight>(null);
   const rimRef = useRef<THREE.DirectionalLight>(null);
+  const fillRef = useRef<THREE.DirectionalLight>(null);
   const bgTarget = useRef(new THREE.Color(theme.bg));
 
   useFrame((_, rawDelta) => {
@@ -86,6 +136,14 @@ function LightingRig({ theme }: LightingRigProps) {
         dt,
       );
     }
+    if (fillRef.current) {
+      fillRef.current.intensity = THREE.MathUtils.damp(
+        fillRef.current.intensity,
+        theme.mode === 'night' ? 0.32 : 0.42,
+        6,
+        dt,
+      );
+    }
   });
 
   return (
@@ -114,23 +172,44 @@ function LightingRig({ theme }: LightingRigProps) {
         intensity={theme.rimLightIntensity}
         color={theme.rimLightColor}
       />
+      <directionalLight
+        ref={fillRef}
+        position={[-8, 12, 16]}
+        intensity={0.38}
+        color={theme.mode === 'night' ? '#93c5fd' : '#fff5e4'}
+      />
     </>
   );
 }
 
 interface CameraControllerProps {
   selectedStageId: FactoryStageId | null;
+  followedTokenId: number | null;
+  followedPoseRef: React.MutableRefObject<FollowedTokenPose>;
+  reducedMotion: boolean;
   resetSignal: number;
+  onUserBreakFollow: () => void;
 }
 
-function CameraController({ selectedStageId, resetSignal }: CameraControllerProps) {
-  const { camera, size } = useThree();
+function CameraController({
+  selectedStageId,
+  followedTokenId,
+  followedPoseRef,
+  reducedMotion,
+  resetSignal,
+  onUserBreakFollow,
+}: CameraControllerProps) {
+  const { camera, size, pointer } = useThree();
   const controlsRef = useRef<OrbitControlsImpl>(null);
   const desiredPos = useRef(new THREE.Vector3(...DEFAULT_CAMERA_POS));
   const desiredTarget = useRef(new THREE.Vector3(...DEFAULT_CAMERA_TARGET));
   const desiredZoom = useRef(DEFAULT_CAMERA_ZOOM);
   const flyingRef = useRef(false);
+  const userOrbitingRef = useRef(false);
+  const parallaxOffset = useRef(new THREE.Vector2(0, 0));
+
   const lastSelRef = useRef<FactoryStageId | null>(null);
+  const lastFollowRef = useRef<number | null>(null);
   const lastResetRef = useRef(resetSignal);
 
   const responsiveBaseZoom =
@@ -142,19 +221,23 @@ function CameraController({ selectedStageId, resetSignal }: CameraControllerProp
 
   if (
     selectedStageId !== lastSelRef.current ||
+    followedTokenId !== lastFollowRef.current ||
     resetSignal !== lastResetRef.current ||
-    (curSizeKey !== lastSizeRef.current && !selectedStageId)
+    (curSizeKey !== lastSizeRef.current && !selectedStageId && followedTokenId === null)
   ) {
     lastSelRef.current = selectedStageId;
+    lastFollowRef.current = followedTokenId;
     lastResetRef.current = resetSignal;
     lastSizeRef.current = curSizeKey;
     flyingRef.current = true;
+    userOrbitingRef.current = false;
+
     if (selectedStageId) {
       const lay = LAYOUT_BY_ID[selectedStageId];
       desiredTarget.current.set(lay.position[0], 0.55, lay.position[2]);
       desiredPos.current.set(lay.position[0] + 9.5, 11.5, lay.position[2] + 10.5);
       desiredZoom.current = responsiveBaseZoom * 1.85;
-    } else {
+    } else if (followedTokenId === null) {
       desiredTarget.current.set(...DEFAULT_CAMERA_TARGET);
       desiredPos.current.set(...DEFAULT_CAMERA_POS);
       desiredZoom.current = responsiveBaseZoom;
@@ -162,23 +245,65 @@ function CameraController({ selectedStageId, resetSignal }: CameraControllerProp
   }
 
   useFrame((_, rawDelta) => {
-    if (!flyingRef.current) return;
     const dt = Math.min(rawDelta, 0.05);
     const ortho = camera as THREE.OrthographicCamera;
-    camera.position.lerp(desiredPos.current, 1 - Math.exp(-dt * 5.2));
-    if (controlsRef.current) {
-      controlsRef.current.target.lerp(desiredTarget.current, 1 - Math.exp(-dt * 5.2));
-      controlsRef.current.update();
+
+    // Mode A: Director Follow-Capsule Tour
+    if (followedTokenId !== null && followedPoseRef.current.active && !selectedStageId) {
+      const pose = followedPoseRef.current;
+      const leadX = Math.sin(pose.angle) * 0.45;
+      const leadZ = Math.cos(pose.angle) * 0.45;
+      desiredTarget.current.set(pose.x + leadX, pose.y + 0.25, pose.z + leadZ);
+      desiredPos.current.set(pose.x + 8.8, 10.6, pose.z + 9.8);
+      desiredZoom.current = responsiveBaseZoom * 1.66;
+
+      camera.position.lerp(desiredPos.current, 1 - Math.exp(-dt * 4.4));
+      if (controlsRef.current) {
+        controlsRef.current.target.lerp(desiredTarget.current, 1 - Math.exp(-dt * 5.2));
+        controlsRef.current.update();
+      }
+      if ('zoom' in ortho) {
+        ortho.zoom = THREE.MathUtils.damp(ortho.zoom, desiredZoom.current, 4.6, dt);
+        ortho.updateProjectionMatrix();
+      }
+      return;
     }
-    if ('zoom' in ortho) {
-      ortho.zoom = THREE.MathUtils.damp(ortho.zoom, desiredZoom.current, 5.2, dt);
-      ortho.updateProjectionMatrix();
+
+    // Mode B: Smooth camera transition to Station or Panorama
+    if (flyingRef.current) {
+      camera.position.lerp(desiredPos.current, 1 - Math.exp(-dt * 5.2));
+      if (controlsRef.current) {
+        controlsRef.current.target.lerp(desiredTarget.current, 1 - Math.exp(-dt * 5.2));
+        controlsRef.current.update();
+      }
+      if ('zoom' in ortho) {
+        ortho.zoom = THREE.MathUtils.damp(ortho.zoom, desiredZoom.current, 5.2, dt);
+        ortho.updateProjectionMatrix();
+      }
+      if (
+        camera.position.distanceTo(desiredPos.current) < 0.05 &&
+        Math.abs((ortho.zoom ?? 0) - desiredZoom.current) < 0.25
+      ) {
+        flyingRef.current = false;
+      }
+      return;
     }
-    if (
-      camera.position.distanceTo(desiredPos.current) < 0.05 &&
-      Math.abs((ortho.zoom ?? 0) - desiredZoom.current) < 0.25
-    ) {
-      flyingRef.current = false;
+
+    // Mode C: Subtle handheld toybox pointer parallax when idle in Panorama
+    if (!userOrbitingRef.current && !reducedMotion && !selectedStageId && controlsRef.current) {
+      const targetPx = pointer.x * 0.34;
+      const targetPy = pointer.y * 0.22;
+      const nextPx = THREE.MathUtils.damp(parallaxOffset.current.x, targetPx, 3.8, dt);
+      const nextPy = THREE.MathUtils.damp(parallaxOffset.current.y, targetPy, 3.8, dt);
+      const dx = nextPx - parallaxOffset.current.x;
+      const dy = nextPy - parallaxOffset.current.y;
+      parallaxOffset.current.set(nextPx, nextPy);
+      if (Math.abs(dx) > 1e-5 || Math.abs(dy) > 1e-5) {
+        camera.position.x += dx;
+        camera.position.y += dy * 0.65;
+        camera.position.z -= dx * 0.45;
+        controlsRef.current.update();
+      }
     }
   });
 
@@ -189,13 +314,17 @@ function CameraController({ selectedStageId, resetSignal }: CameraControllerProp
       enableDamping
       dampingFactor={0.08}
       minZoom={14}
-      maxZoom={140}
+      maxZoom={145}
       minPolarAngle={0.42}
       maxPolarAngle={1.18}
-      minAzimuthAngle={-0.3}
-      maxAzimuthAngle={1.45}
+      minAzimuthAngle={-0.35}
+      maxAzimuthAngle={1.48}
       onStart={() => {
         flyingRef.current = false;
+        userOrbitingRef.current = true;
+        if (followedTokenId !== null) {
+          onUserBreakFollow();
+        }
       }}
     />
   );
@@ -206,11 +335,14 @@ interface FactoryCanvasProps {
   themeMode: ThemeMode;
   selectedStageId: FactoryStageId | null;
   hoveredStageId: FactoryStageId | null;
+  followedTokenId: number | null;
   paused: boolean;
   reducedMotion: boolean;
   resetSignal: number;
   onSelectStage: (id: FactoryStageId | null) => void;
   onHoverStage: (id: FactoryStageId | null) => void;
+  onSelectFollowToken: (tokenId: number | null) => void;
+  onFollowedStageChange?: (stageIndex: number) => void;
 }
 
 export function FactoryCanvas({
@@ -218,14 +350,28 @@ export function FactoryCanvas({
   themeMode,
   selectedStageId,
   hoveredStageId,
+  followedTokenId,
   paused,
   reducedMotion,
   resetSignal,
   onSelectStage,
   onHoverStage,
+  onSelectFollowToken,
+  onFollowedStageChange,
 }: FactoryCanvasProps) {
   const theme = getThemePalette(themeMode);
+  const isNight = themeMode === 'night';
   const complianceOk = model.stages[1]?.status !== 'error';
+
+  const followedPoseRef = useRef<FollowedTokenPose>({
+    active: false,
+    x: 0,
+    y: 0.4,
+    z: 0,
+    angle: 0,
+    stageIndex: 0,
+  });
+  const lastReportedStageRef = useRef<number>(-1);
 
   return (
     <Canvas
@@ -236,7 +382,7 @@ export function FactoryCanvas({
       gl={{
         antialias: true,
         toneMapping: THREE.ACESFilmicToneMapping,
-        toneMappingExposure: 1.0,
+        toneMappingExposure: isNight ? 1.08 : 1.02,
       }}
       camera={{
         position: DEFAULT_CAMERA_POS,
@@ -244,13 +390,45 @@ export function FactoryCanvas({
         near: -60,
         far: 120,
       }}
-      onPointerMissed={() => onSelectStage(null)}
+      onPointerMissed={() => {
+        onSelectStage(null);
+      }}
     >
       <color attach="background" args={[theme.bg]} />
+      <DioramaEnvironment theme={theme} />
       <LightingRig theme={theme} />
-      <CameraController selectedStageId={selectedStageId} resetSignal={resetSignal} />
+      <CameraController
+        selectedStageId={selectedStageId}
+        followedTokenId={followedTokenId}
+        followedPoseRef={followedPoseRef}
+        reducedMotion={reducedMotion}
+        resetSignal={resetSignal}
+        onUserBreakFollow={() => onSelectFollowToken(null)}
+      />
 
-      <WorkshopBase theme={theme} complianceOk={complianceOk} />
+      {onFollowedStageChange && (
+        <FollowedStageBridge
+          followedTokenId={followedTokenId}
+          followedPoseRef={followedPoseRef}
+          lastReportedRef={lastReportedStageRef}
+          onChange={onFollowedStageChange}
+        />
+      )}
+
+      <WorkshopBase
+        theme={theme}
+        complianceOk={complianceOk}
+        paused={paused}
+        reducedMotion={reducedMotion}
+      />
+
+      <WorkshopMascots
+        globalFlowSpeed={model.globalFlowSpeed}
+        latestAckId={model.latestAckId}
+        paused={paused}
+        reducedMotion={reducedMotion}
+        isNight={isNight}
+      />
 
       <ConveyorSystem
         stages={model.stages}
@@ -258,11 +436,19 @@ export function FactoryCanvas({
         paused={paused}
         reducedMotion={reducedMotion}
         globalFlowSpeed={model.globalFlowSpeed}
+        followedTokenId={followedTokenId}
+        followedPoseRef={followedPoseRef}
+        fallbackTitle={model.latestAckTitle}
+        onSelectFollowToken={(tid) => {
+          onSelectStage(null);
+          onSelectFollowToken(followedTokenId === tid ? null : tid);
+        }}
       />
 
       {STATION_LAYOUTS.map((layout) => {
         const stage = model.stages.find((s) => s.id === layout.id);
         if (!stage) return null;
+        const isSel = selectedStageId === stage.id;
         return (
           <StationFrame
             key={stage.id}
@@ -270,9 +456,12 @@ export function FactoryCanvas({
             position={layout.position}
             size={layout.size}
             theme={theme}
-            selected={selectedStageId === stage.id}
+            selected={isSel}
             hovered={hoveredStageId === stage.id}
-            onSelect={(id) => onSelectStage(id === selectedStageId ? null : id)}
+            onSelect={(id) => {
+              onSelectFollowToken(null);
+              onSelectStage(id === selectedStageId ? null : id);
+            }}
             onHover={onHoverStage}
           >
             <Suspense fallback={null}>
@@ -282,6 +471,7 @@ export function FactoryCanvas({
                   theme={theme}
                   paused={paused}
                   reducedMotion={reducedMotion}
+                  selected={isSel}
                 />
               )}
               {stage.id === 'script' && (
@@ -290,6 +480,7 @@ export function FactoryCanvas({
                   theme={theme}
                   paused={paused}
                   reducedMotion={reducedMotion}
+                  selected={isSel}
                 />
               )}
               {stage.id === 'assets' && (
@@ -298,6 +489,7 @@ export function FactoryCanvas({
                   theme={theme}
                   paused={paused}
                   reducedMotion={reducedMotion}
+                  selected={isSel}
                 />
               )}
               {stage.id === 'audio' && (
@@ -306,6 +498,7 @@ export function FactoryCanvas({
                   theme={theme}
                   paused={paused}
                   reducedMotion={reducedMotion}
+                  selected={isSel}
                 />
               )}
               {stage.id === 'srt' && (
@@ -314,6 +507,7 @@ export function FactoryCanvas({
                   theme={theme}
                   paused={paused}
                   reducedMotion={reducedMotion}
+                  selected={isSel}
                 />
               )}
               {stage.id === 'video' && (
@@ -322,6 +516,7 @@ export function FactoryCanvas({
                   theme={theme}
                   paused={paused}
                   reducedMotion={reducedMotion}
+                  selected={isSel}
                 />
               )}
               {stage.id === 'cover' && (
@@ -330,6 +525,7 @@ export function FactoryCanvas({
                   theme={theme}
                   paused={paused}
                   reducedMotion={reducedMotion}
+                  selected={isSel}
                 />
               )}
               {stage.id === 'publish' && (
@@ -338,6 +534,7 @@ export function FactoryCanvas({
                   theme={theme}
                   paused={paused}
                   reducedMotion={reducedMotion}
+                  selected={isSel}
                   accounts={model.accounts}
                   ratePerHour={model.ratePerHour}
                   pendingCount={model.pendingSyncCount}
@@ -354,9 +551,31 @@ export function FactoryCanvas({
         position={[0, -0.99, 0]}
         opacity={theme.shadowOpacity}
         scale={32}
-        blur={2.2}
+        blur={2.1}
         far={8}
       />
     </Canvas>
   );
+}
+
+function FollowedStageBridge({
+  followedTokenId,
+  followedPoseRef,
+  lastReportedRef,
+  onChange,
+}: {
+  followedTokenId: number | null;
+  followedPoseRef: React.MutableRefObject<FollowedTokenPose>;
+  lastReportedRef: React.MutableRefObject<number>;
+  onChange: (stageIndex: number) => void;
+}) {
+  useFrame(() => {
+    if (followedTokenId === null || !followedPoseRef.current.active) return;
+    const idx = followedPoseRef.current.stageIndex;
+    if (idx !== lastReportedRef.current) {
+      lastReportedRef.current = idx;
+      onChange(idx);
+    }
+  });
+  return null;
 }

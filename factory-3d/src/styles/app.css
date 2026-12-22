@@ -221,6 +221,69 @@ body,
   border-color: var(--border-strong);
 }
 
+.icon-btn.is-active {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.58);
+  color: var(--busy);
+}
+
+:root[data-theme="dark"] .icon-btn.is-active {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: rgba(251, 191, 36, 0.65);
+  color: #fbbf24;
+}
+
+/* 巡游跟拍导播状态胶囊条 */
+.tour-banner-pill {
+  position: absolute;
+  top: 74px;
+  left: 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 6px 12px;
+  border-radius: 999px;
+  background: var(--surface-strong);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  z-index: 22;
+}
+
+.tour-banner-pill.is-embedded {
+  top: 54px;
+}
+
+.tour-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.22);
+}
+
+.tour-close-btn {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 50%;
+  background: var(--surface-tint);
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 0;
+}
+
+.tour-close-btn:hover {
+  color: var(--text);
+}
+
 /* 嵌入模式（/autocast 原生第三个 Tab）极简角标浮层 */
 .embed-hud-left {
   position: absolute;

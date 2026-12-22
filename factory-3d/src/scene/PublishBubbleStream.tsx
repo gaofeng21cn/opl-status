@@ -2,12 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Billboard } from '@react-three/drei';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
+import { soundFx } from '../audio/soundFx.ts';
 import type { PublishPulseEvent } from '../data/types.ts';
 import type { SceneThemePalette } from './themePalette.ts';
 
 interface BubbleItem {
   key: number;
-  lane: 0 | 1; // 0 = left (-0.68), 1 = right (+0.68)
+  lane: 0 | 1; // 0 = left (-1.18), 1 = right (+1.18)
   title: string;
   accountLabel: string;
   accentColor: string;
@@ -40,6 +41,13 @@ function shortenLabel(name: string): string {
   return name.length > 8 ? `${name.slice(0, 7)}…` : name;
 }
 
+/** Elastic backOut spring curve for game-like bubble pop-in */
+function easeOutBack(x: number): number {
+  const c1 = 1.95;
+  const c3 = c1 + 1;
+  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+}
+
 function createBubbleTexture(
   accountLabel: string,
   title: string,
@@ -53,23 +61,22 @@ function createBubbleTexture(
   if (ctx) {
     ctx.clearRect(0, 0, 560, 132);
 
-    // Rounded pill card with crisp border & subtle shadow for both day/night legibility
     ctx.save();
-    ctx.shadowColor = isNight ? 'rgba(0, 0, 0, 0.45)' : 'rgba(60, 42, 24, 0.22)';
-    ctx.shadowBlur = 12;
+    ctx.shadowColor = isNight ? 'rgba(0, 0, 0, 0.5)' : 'rgba(60, 42, 24, 0.22)';
+    ctx.shadowBlur = 14;
     ctx.shadowOffsetY = 4;
-    ctx.fillStyle = isNight ? 'rgba(22, 25, 33, 0.96)' : 'rgba(255, 255, 255, 0.99)';
+    ctx.fillStyle = isNight ? 'rgba(20, 24, 33, 0.96)' : 'rgba(255, 255, 255, 0.99)';
     ctx.beginPath();
     ctx.roundRect(12, 10, 536, 104, 24);
     ctx.fill();
     ctx.restore();
-    ctx.strokeStyle = isNight ? 'rgba(218, 174, 96, 0.78)' : '#cbd5e1';
+
+    ctx.strokeStyle = isNight ? 'rgba(218, 174, 96, 0.84)' : accentColor;
     ctx.lineWidth = 4;
     ctx.beginPath();
     ctx.roundRect(12, 10, 536, 104, 24);
     ctx.stroke();
 
-    // Accent dot + checkmark pill
     ctx.fillStyle = '#10b981';
     ctx.beginPath();
     ctx.arc(46, 46, 15, 0, Math.PI * 2);
@@ -80,13 +87,11 @@ function createBubbleTexture(
     ctx.textBaseline = 'middle';
     ctx.fillText('✓', 46, 47);
 
-    // Account tag
     ctx.fillStyle = accentColor;
     ctx.font = '700 23px "PingFang SC", "Hiragino Sans GB", sans-serif';
     ctx.textAlign = 'left';
     ctx.fillText(`已同步 · ${shortenLabel(accountLabel)}`, 74, 47);
 
-    // Episode title
     ctx.fillStyle = isNight ? '#f6f0e6' : '#2b231b';
     ctx.font = '600 26px "PingFang SC", "Hiragino Sans GB", sans-serif';
     const clipped = title.length > 17 ? `${title.slice(0, 17)}…` : title;
@@ -120,30 +125,40 @@ function FloatingBubble({
 
   const p = isStatic ? 0.42 : item.progress;
   const xBase = item.lane === 0 ? -1.18 : 1.18;
-  const xDrift = Math.sin(p * Math.PI * 2 + item.lane) * 0.08;
-  const y = 2.55 + p * 2.15;
+  const xDrift = Math.sin(p * Math.PI * 2.2 + item.lane) * 0.1;
+  const y = 2.48 + Math.pow(p, 0.88) * 2.25;
 
-  // Smooth fade-in (0..0.12) and fade-out (0.80..1.0)
   const opacity = isStatic
     ? 0.98
-    : p < 0.12
-      ? p / 0.12
+    : p < 0.1
+      ? p / 0.1
       : p > 0.8
         ? Math.max(0, (1 - p) / 0.2)
         : 1;
-  const scale = isStatic ? 1 : 0.86 + Math.min(1, p / 0.16) * 0.14;
+
+  const popT = Math.min(1, p / 0.18);
+  const scale = isStatic ? 1 : Math.max(0.25, easeOutBack(popT));
 
   return (
     <group position={[xBase + xDrift, y, 0.08]}>
-      {/* Mini glowing film capsule underneath the floating title bubble */}
-      <mesh position={[0, -0.32, 0]} scale={scale}>
+      {/* 升空能量胶囊 + 尾迹星点 */}
+      <mesh position={[0, -0.32, 0]} rotation={[0, p * 4.2, 0]} scale={scale}>
         <boxGeometry args={[0.24, 0.13, 0.18]} />
         <meshStandardMaterial
           color={item.accentColor}
           emissive={item.accentColor}
-          emissiveIntensity={1.45}
+          emissiveIntensity={1.65}
           transparent
-          opacity={opacity * 0.9}
+          opacity={opacity * 0.92}
+        />
+      </mesh>
+      <mesh position={[0, -0.5, 0]} scale={scale * 0.65}>
+        <octahedronGeometry args={[0.075, 0]} />
+        <meshBasicMaterial
+          color="#34d399"
+          transparent
+          opacity={opacity * 0.72}
+          depthWrite={false}
         />
       </mesh>
       <Billboard follow lockX={false} lockY={false} lockZ={false}>
@@ -226,10 +241,10 @@ export function PublishBubbleStream({
     };
     const next = [...itemsRef.current.filter((it) => it.lane !== lane), nextItem];
     itemsRef.current = next.slice(-2);
+    soundFx.playPublishChime(lane);
     setTick((n) => n + 1);
   };
 
-  // Immediate pulse when a fresh live ack arrives
   useEffect(() => {
     if (!active || !latestAckId || latestAckId === lastAckRef.current) return;
     lastAckRef.current = latestAckId;

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { soundFx } from './audio/soundFx.ts';
 import { StageRail } from './components/StageRail.tsx';
 import { StationInspector } from './components/StationInspector.tsx';
 import { TopBar } from './components/TopBar.tsx';
@@ -40,6 +41,9 @@ function resolveCookieDomain(hostname: string): string {
 }
 
 function readOplTheme(): ThemeMode {
+  const qTheme = new URLSearchParams(window.location.search).get('theme');
+  if (qTheme === 'dark' || qTheme === 'night') return 'night';
+  if (qTheme === 'light' || qTheme === 'day') return 'day';
   try {
     const m = document.cookie.match(/(?:^|;\s*)opl_theme=(light|dark|system)(?:;|$)/);
     if (m?.[1] === 'light') return 'day';
@@ -81,6 +85,7 @@ function persistOplTheme(mode: ThemeMode) {
 export function App() {
   const searchParams = useMemo(() => new URLSearchParams(window.location.search), []);
   const demoEnabled = searchParams.get('demo') === '1';
+  const initialTour = searchParams.get('tour') === '1';
   const isEmbedded = useMemo(() => {
     if (searchParams.get('embed') === '1') return true;
     try {
@@ -98,6 +103,9 @@ export function App() {
   const [liveSourceLabel, setLiveSourceLabel] = useState<string>('实况同步');
   const [selectedStageId, setSelectedStageId] = useState<FactoryStageId | null>(null);
   const [hoveredStageId, setHoveredStageId] = useState<FactoryStageId | null>(null);
+  const [followedTokenId, setFollowedTokenId] = useState<number | null>(initialTour ? 0 : null);
+  const [followedStageIdx, setFollowedStageIdx] = useState<number>(0);
+  const [soundEnabled, setSoundEnabled] = useState(false);
   const [paused, setPaused] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [resetSignal, setResetSignal] = useState(0);
@@ -109,6 +117,28 @@ export function App() {
     setThemeMode((prev) => {
       const next: ThemeMode = prev === 'day' ? 'night' : 'day';
       persistOplTheme(next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleSound = useCallback(() => {
+    setSoundEnabled((prev) => {
+      const next = !prev;
+      soundFx.setEnabled(next);
+      return next;
+    });
+  }, []);
+
+  const handleToggleFollow = useCallback(() => {
+    setSelectedStageId(null);
+    setFollowedTokenId((prev) => {
+      const next = prev === null ? 0 : null;
+      if (next !== null) {
+        setPaused(false);
+        soundFx.playStationSelect(1);
+      } else {
+        setResetSignal((n) => n + 1);
+      }
       return next;
     });
   }, []);
@@ -150,7 +180,13 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSelectedStageId(null);
+      if (e.key === 'Escape') {
+        setSelectedStageId(null);
+        setFollowedTokenId((prev) => {
+          if (prev !== null) setResetSignal((n) => n + 1);
+          return null;
+        });
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -288,6 +324,12 @@ export function App() {
     [model.stages, selectedStageId],
   );
 
+  const followedStageLabel = useMemo(() => {
+    if (followedTokenId === null) return null;
+    const st = model.stages[followedStageIdx];
+    return st ? `步骤 ${st.step} ${st.shortLabel}` : null;
+  }, [followedTokenId, followedStageIdx, model.stages]);
+
   const handleSelectPreset = (id: PresetId) => {
     setActivePreset(id);
     const found = SCENE_PRESETS.find((p) => p.id === id);
@@ -297,6 +339,7 @@ export function App() {
 
   const handleResetView = () => {
     setSelectedStageId(null);
+    setFollowedTokenId(null);
     setResetSignal((n) => n + 1);
   };
 
@@ -313,11 +356,14 @@ export function App() {
           themeMode={themeMode}
           selectedStageId={selectedStageId}
           hoveredStageId={hoveredStageId}
+          followedTokenId={followedTokenId}
           paused={paused}
           reducedMotion={reducedMotion}
           resetSignal={resetSignal}
           onSelectStage={setSelectedStageId}
           onHoverStage={setHoveredStageId}
+          onSelectFollowToken={setFollowedTokenId}
+          onFollowedStageChange={setFollowedStageIdx}
         />
       </div>
 
@@ -329,15 +375,20 @@ export function App() {
         showMetrics={showMetrics}
         themeMode={themeMode}
         paused={paused}
+        isFollowing={followedTokenId !== null}
+        followedStageLabel={followedStageLabel}
+        soundEnabled={soundEnabled}
         isFullscreen={isFullscreen}
         onSelectPreset={handleSelectPreset}
         onToggleTheme={handleToggleTheme}
         onTogglePause={() => setPaused((p) => !p)}
+        onToggleFollow={handleToggleFollow}
+        onToggleSound={handleToggleSound}
         onResetView={handleResetView}
         onToggleFullscreen={handleToggleFullscreen}
       />
 
-      {model.bottleneckNote && !showOverlay && (
+      {model.bottleneckNote && !showOverlay && followedTokenId === null && (
         <div className={`hint-strip${isEmbedded ? ' is-embedded' : ''}`} role="status">
           <span className="hint-dot" aria-hidden="true" />
           <span>{model.bottleneckNote}</span>
@@ -391,8 +442,19 @@ export function App() {
         stages={model.stages}
         selectedStageId={selectedStageId}
         hoveredStageId={hoveredStageId}
-        onSelectStage={(id) => setSelectedStageId(id === selectedStageId ? null : id)}
-        onHoverStage={setHoveredStageId}
+        onSelectStage={(id) => {
+          setFollowedTokenId(null);
+          const next = id === selectedStageId ? null : id;
+          if (next) {
+            const st = model.stages.find((s) => s.id === next);
+            soundFx.playStationSelect(st?.step ?? 1);
+          }
+          setSelectedStageId(next);
+        }}
+        onHoverStage={(id) => {
+          if (id) soundFx.playHoverTick();
+          setHoveredStageId(id);
+        }}
       />
 
       <StationInspector
