@@ -971,6 +971,9 @@ export async function dispatchIncidentTransitions(
     if (tr.eventType === "incident_open" && tr.severity === "minor" && !settings.notifyOnDegraded) {
       continue;
     }
+    if (tr.eventType === "incident_resolved" && tr.openedSeverity === "minor" && !settings.notifyOnDegraded) {
+      continue;
+    }
 
     const cooldownKey = `alert:cooldown:${tr.serviceId}:${tr.eventType}`;
     const cooled = await getKvCache<{ sentAt: string }>(env.DB, cooldownKey, nowIso);

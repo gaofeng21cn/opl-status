@@ -11,6 +11,13 @@ const RETRANS_ALERT_MIN_OUT_SEGS = 5000;
 const SENDQ_WARN_BYTES = 262_144; // 256 KiB
 const STREAK_REQUIRED = 2;
 const RETRANS_STREAK_REQUIRED = 3;
+const SEVERE_RETRANS_PCT = 20.0;
+const SEVERE_RETRANS_STREAK = 6; // 30 min consecutive
+const SEVERE_SENDQ_BYTES = 2_097_152; // 2 MiB
+const SEVERE_SENDQ_STREAK = 4; // 20 min consecutive
+const SEVERE_SENDQ_MIN_CONGESTED = 2;
+const SEVERE_BURST_MULTIPLIER = 1.4;
+const SEVERE_BURST_STREAK = 4;
 
 interface RecentTrafficDelta {
   tsMs: number;
@@ -37,6 +44,7 @@ export interface HostTrafficState {
   sendqStreak: number;
   burstStreak: number;
   activeNetAlerts: Record<string, string>;
+  activeNetAlertSeverity?: "major" | "minor";
 }
 
 function roundTo(val: number, digits: number): number {
@@ -181,18 +189,27 @@ export async function processHostNetworkTelemetry(
   let sendqStreak = prev?.sendqStreak ?? 0;
   let burstStreak = prev?.burstStreak ?? 0;
   const activeNetAlerts: Record<string, string> = {};
+  const hostSpec = HOST_MAP.get(hostId);
+  const prevSeverity: "major" | "minor" = prev?.activeNetAlertSeverity ?? "major";
+  let nextSeverity: "major" | "minor" | undefined = prev?.activeNetAlertSeverity;
+  let curSeverity: "major" | "minor" = "minor";
 
   if (shouldAdvanceCounters) {
+    const retransWarnPct = hostSpec?.thresholds.retransWarnPct ?? RETRANS_WARN_PCT;
+    const retransMinOutSegs = hostSpec?.thresholds.retransMinOutSegs ?? RETRANS_ALERT_MIN_OUT_SEGS;
+    const retransStreakRequired = hostSpec?.thresholds.retransStreakRequired ?? RETRANS_STREAK_REQUIRED;
+    const sendqWarnBytes = hostSpec?.thresholds.sendqWarnBytes ?? SENDQ_WARN_BYTES;
+    const sendqStreakRequired = hostSpec?.thresholds.sendqStreakRequired ?? STREAK_REQUIRED;
+
     const highRetrans =
       typeof tcpRetransPct === "number" &&
-      tcpRetransPct >= RETRANS_WARN_PCT &&
-      (dOutSegs >= RETRANS_ALERT_MIN_OUT_SEGS || prev?.lastOutSegs === null);
+      tcpRetransPct >= retransWarnPct &&
+      (dOutSegs >= retransMinOutSegs || prev?.lastOutSegs === null);
     retransStreak = highRetrans ? retransStreak + 1 : 0;
 
     const maxSendQ = safeNonNegCounter(rawNet.maxSendQBytes) ?? 0;
-    sendqStreak = maxSendQ >= SENDQ_WARN_BYTES ? sendqStreak + 1 : 0;
+    sendqStreak = maxSendQ >= sendqWarnBytes ? sendqStreak + 1 : 0;
 
-    const hostSpec = HOST_MAP.get(hostId);
     const burstMbpsLimit = hostSpec?.thresholds.burstTotalMbps;
     const burstHourGibLimit = hostSpec?.thresholds.burstHourGib;
     const totalMbps = (rxMbps ?? 0) + (txMbps ?? 0);
@@ -201,30 +218,63 @@ export async function processHostNetworkTelemetry(
       (typeof burstHourGibLimit === "number" && hourTotalGib >= burstHourGibLimit);
     burstStreak = isBurst ? burstStreak + 1 : 0;
 
-    if (retransStreak >= RETRANS_STREAK_REQUIRED) {
-      activeNetAlerts["net:tcp_retrans"] = `TCP 重传率 ${tcpRetransPct}% 连续 ${retransStreak} 次 >= ${RETRANS_WARN_PCT}%`;
+    if (retransStreak >= retransStreakRequired) {
+      activeNetAlerts["net:tcp_retrans"] = `TCP 重传率 ${tcpRetransPct}% 连续 ${retransStreak} 次 >= ${retransWarnPct}%`;
     }
-    if (sendqStreak >= STREAK_REQUIRED) {
-      activeNetAlerts["net:sendq_backlog"] = `内核发送队列积压 ${Math.round(maxSendQ / 1024)} KiB 连续 ${sendqStreak} 次 >= 256 KiB`;
+    if (sendqStreak >= sendqStreakRequired) {
+      activeNetAlerts["net:sendq_backlog"] = `内核发送队列积压 ${Math.round(maxSendQ / 1024)} KiB 连续 ${sendqStreak} 次 >= ${Math.round(sendqWarnBytes / 1024)} KiB`;
     }
     if (burstStreak >= STREAK_REQUIRED) {
       const titleLabel = hostSpec?.title ?? hostId;
       const alertKey = hostId === "opl-hub-hk" ? "net:hk_traffic_burst" : `net:${hostId}_traffic_burst`;
       activeNetAlerts[alertKey] = `${titleLabel}流量异常升高 (${roundTo(totalMbps, 1)} Mbps / 近1h ${hourTotalGib.toFixed(2)} GiB)`;
     }
+
+    const congestedSockets = safeNonNegCounter(rawNet.congestedSockets) ?? 0;
+    const severeRetrans =
+      retransStreak >= Math.max(retransStreakRequired, SEVERE_RETRANS_STREAK) &&
+      typeof tcpRetransPct === "number" &&
+      tcpRetransPct >= Math.max(retransWarnPct, SEVERE_RETRANS_PCT);
+    const severeSendq =
+      sendqStreak >= Math.max(sendqStreakRequired, SEVERE_SENDQ_STREAK) &&
+      maxSendQ >= Math.max(sendqWarnBytes, SEVERE_SENDQ_BYTES) &&
+      congestedSockets >= SEVERE_SENDQ_MIN_CONGESTED;
+    const severeBurst =
+      burstStreak >= SEVERE_BURST_STREAK &&
+      ((typeof burstMbpsLimit === "number" && totalMbps >= burstMbpsLimit * SEVERE_BURST_MULTIPLIER) ||
+        (typeof burstHourGibLimit === "number" && hourTotalGib >= burstHourGibLimit * SEVERE_BURST_MULTIPLIER));
+    curSeverity = severeRetrans || severeSendq || severeBurst ? "major" : "minor";
   } else if (prev?.activeNetAlerts) {
     Object.assign(activeNetAlerts, prev.activeNetAlerts);
+    curSeverity = prevSeverity;
   }
 
   const prevNetAlerts = prev?.activeNetAlerts ?? {};
   const hadAlert = Object.keys(prevNetAlerts).length > 0;
   const hasAlert = Object.keys(activeNetAlerts).length > 0;
 
-  const hostSpec = HOST_MAP.get(hostId);
   const transitions: IncidentTransition[] = [];
   const hostTier = hostSpec?.tier ?? "p1";
   const hostLabel = hostSpec?.title ?? hostId;
-  if (!hadAlert && hasAlert) {
+  if (!shouldAdvanceCounters) {
+    nextSeverity = prev?.activeNetAlertSeverity;
+  } else if (!hadAlert && hasAlert) {
+    nextSeverity = curSeverity;
+    transitions.push({
+      eventType: "incident_open",
+      serviceId: `host-net:${hostId}`,
+      serviceName: `${hostLabel} 链路与网络性能`,
+      tier: hostTier,
+      region,
+      visibility: "private",
+      severity: curSeverity,
+      statusCode: 0,
+      latencyMs: 0,
+      summary: Object.values(activeNetAlerts).join("；"),
+      occurredAt: collectedIso,
+    });
+  } else if (hadAlert && hasAlert && prevSeverity === "minor" && curSeverity === "major") {
+    nextSeverity = "major";
     transitions.push({
       eventType: "incident_open",
       serviceId: `host-net:${hostId}`,
@@ -238,7 +288,10 @@ export async function processHostNetworkTelemetry(
       summary: Object.values(activeNetAlerts).join("；"),
       occurredAt: collectedIso,
     });
+  } else if (hadAlert && hasAlert) {
+    nextSeverity = prevSeverity === "major" ? "major" : curSeverity;
   } else if (hadAlert && !hasAlert) {
+    nextSeverity = undefined;
     transitions.push({
       eventType: "incident_resolved",
       serviceId: `host-net:${hostId}`,
@@ -247,11 +300,14 @@ export async function processHostNetworkTelemetry(
       region,
       visibility: "private",
       severity: "minor",
+      openedSeverity: prevSeverity,
       statusCode: 200,
       latencyMs: 0,
       summary: `${hostLabel} 网络拥塞/重传或异常流量已恢复正常。`,
       occurredAt: collectedIso,
     });
+  } else {
+    nextSeverity = undefined;
   }
 
   const mergedAlerts = {
@@ -419,6 +475,7 @@ export async function processHostNetworkTelemetry(
         sendqStreak,
         burstStreak,
         activeNetAlerts,
+        ...(nextSeverity ? { activeNetAlertSeverity: nextSeverity } : {}),
       }
     : (prev as HostTrafficState);
 
