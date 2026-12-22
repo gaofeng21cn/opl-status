@@ -21,8 +21,17 @@ import type {
   AutoCastHistoryDay,
   AutoCastLedgerEntry,
   AutoCastLiveFloorAlert,
+  AutoCastLiveFloorCategory,
+  AutoCastLiveFloorEpisode,
+  AutoCastLiveFloorInPlaceWave,
+  AutoCastLiveFloorNode,
   AutoCastLiveFloorPayload,
+  AutoCastLiveFloorPremiereDay,
+  AutoCastLiveFloorSlotItem,
+  AutoCastLiveFloorWorkerPool,
+  AutoCastTopEpisodeTrafficItem,
   AutoCastV3DashboardSnapshot,
+  AutoCastV3Lanes,
   AutoCastMatrixAccountConfig,
   AutoCastMatrixView,
   AutoCastMediaKind,
@@ -1338,6 +1347,104 @@ function deriveV3RunnerState(v3: AutoCastV3DashboardSnapshot): "idle" | "running
   return "idle";
 }
 
+function mapV3ActionToStageMeta(actionKind: string): { stageId: string; stageIndex: number; label: string; labelEn: string; cat: AutoCastLiveFloorCategory } {
+  switch (actionKind) {
+    case "build_audio":
+      return { stageId: "audio", stageIndex: 2, label: "配音合成", labelEn: "Voiceover", cat: "remake" };
+    case "build_srt":
+      return { stageId: "srt", stageIndex: 3, label: "字幕对齐", labelEn: "Subtitles", cat: "remake" };
+    case "build_video":
+      return { stageId: "video", stageIndex: 4, label: "渲染封装", labelEn: "Render", cat: "remake" };
+    case "build_cover":
+      return { stageId: "cover", stageIndex: 5, label: "封面生成", labelEn: "Cover", cat: "remake" };
+    case "publish_new":
+      return { stageId: "publish", stageIndex: 7, label: "新片首发", labelEn: "Premiere", cat: "new_publish" };
+    case "swap_cover":
+      return { stageId: "publish", stageIndex: 7, label: "原位换封面", labelEn: "Cover Swap", cat: "in_place_update" };
+    case "swap_video":
+      return { stageId: "publish", stageIndex: 7, label: "原位换视频", labelEn: "Video Swap", cat: "in_place_update" };
+    case "republish_deleted":
+      return { stageId: "publish", stageIndex: 7, label: "重发修复", labelEn: "Republish", cat: "in_place_update" };
+    default:
+      return { stageId: "video", stageIndex: 4, label: actionKind || "处理中", labelEn: actionKind || "Processing", cat: "remake" };
+  }
+}
+
+function normalizeV3EpisodeStage(raw: string): AutoCastEpisodeStage {
+  if (raw === "live_verified" || raw === "live_outdated" || raw === "staged_pending_publish" || raw === "local_sealed_only" || raw === "planned") {
+    return raw;
+  }
+  if (raw === "quarantined") return "local_sealed_only";
+  return "local_sealed_only";
+}
+
+function buildV3TopicDomains(seriesList: AutoCastReconciledSeries[], defaultAcctId: string): AutoCastTopicDomainSummary[] {
+  const map = new Map<string, AutoCastTopicDomainSummary>();
+  for (const s of seriesList) {
+    const domId = (s.topicDomainId || "general_content").trim();
+    const domLabel = (s.topicDomainLabel || "综合科普专题").trim();
+    const domLabelEn = s.topicDomainLabelEn || (domId === "general_content" ? "General Content" : domLabel);
+    let row = map.get(domId);
+    if (!row) {
+      row = {
+        domainId: domId,
+        label: domLabel,
+        labelEn: domLabelEn,
+        accountIds: [],
+        engines: [],
+        mediaKinds: [],
+        topicCount: 0,
+        deliveredSeriesCount: 0,
+        planningSeriesCount: 0,
+        plannedEpisodes: 0,
+        sealedEpisodes: 0,
+        planningEpisodes: 0,
+        graduatedSeriesCount: 0,
+        liveVerifiedEpisodes: 0,
+        stagedPendingEpisodes: 0,
+        localOnlyEpisodes: 0,
+        liveOutdatedEpisodes: 0,
+        vaultGib: 0,
+        views: 0,
+        collects: 0,
+        likes: 0,
+        riseFans: 0,
+        saveRatePct: 0,
+        topSeriesName: null,
+        topSeriesViews: 0,
+      };
+      map.set(domId, row);
+    }
+    const aid = s.accountId || defaultAcctId;
+    if (!row.accountIds.includes(aid)) row.accountIds.push(aid);
+    const eng = s.engineId || "opl-autocast";
+    if (!row.engines.includes(eng)) row.engines.push(eng);
+    const mk: AutoCastMediaKind = s.mediaKind || "video";
+    if (!row.mediaKinds.includes(mk)) row.mediaKinds.push(mk);
+    row.topicCount += 1;
+    row.deliveredSeriesCount += 1;
+    row.plannedEpisodes += s.plannedCount;
+    row.sealedEpisodes += s.sealedCount;
+    if (s.graduated) row.graduatedSeriesCount += 1;
+    row.liveVerifiedEpisodes += s.liveVerifiedCount;
+    row.liveOutdatedEpisodes += s.liveOutdatedCount;
+    row.stagedPendingEpisodes += s.stagedPendingCount;
+    row.localOnlyEpisodes += s.localOnlyCount;
+    row.views += s.views;
+    row.collects += s.collects;
+    row.likes += s.likes;
+    row.riseFans += s.riseFans;
+    if (s.views > row.topSeriesViews) {
+      row.topSeriesViews = s.views;
+      row.topSeriesName = s.displayName;
+    }
+  }
+  return [...map.values()].map((d) => ({
+    ...d,
+    saveRatePct: d.views > 0 ? Math.round((d.collects / d.views) * 10_000) / 100 : 0,
+  }));
+}
+
 function projectV3AutoCastView(
   target: { tenantSub: string; tenantEmail: string },
   liveFloor: AutoCastStoredLiveFloorSnapshot,
@@ -1349,8 +1456,12 @@ function projectV3AutoCastView(
 ): AutoCastView {
   const health = resolveV3Health(v3);
   const cc = v3.conservation_check;
+  const ov = v3.overview;
+  const acctsMeta = ov?.accounts_meta || {};
   const acctEntries = Object.values(v3.accounts || {});
-  const totalSeries = acctEntries.reduce((acc, a) => acc + Number(a.series_count || 0), 0);
+  const defaultAcctId = acctEntries[0]?.account_id || "default";
+
+  const totalSeries = acctEntries.reduce((acc, a) => acc + Number(a.series_count || 0), 0) || (ov?.series?.length ?? 0);
   const totalPublishNew = acctEntries.reduce((acc, a) => acc + Number(a.action_breakdown?.publish_new || 0), 0);
   const totalSwap = acctEntries.reduce(
     (acc, a) => acc + Number(a.action_breakdown?.swap_video || 0) + Number(a.action_breakdown?.swap_cover || 0),
@@ -1369,55 +1480,265 @@ function projectV3AutoCastView(
   );
   const sealedEpisodes = Math.max(0, cc.total_active - cc.vault_pending_count);
   const runnerState = deriveV3RunnerState(v3);
+
+  const reconciledSeries: AutoCastReconciledSeries[] = (ov?.series || []).map((s) => {
+    const am = acctsMeta[s.account_id];
+    const eps: AutoCastReconciledEpisode[] = (s.episodes || []).map((e) => {
+      const stage = normalizeV3EpisodeStage(e.st);
+      const isAligned = stage === "live_verified";
+      return {
+        episodeId: e.id,
+        number: e.n || 1,
+        title: e.t || e.id,
+        episodeDir: e.id,
+        stage,
+        localStyleId: (s.style_id || "papercut_theatre") as AutoCastStyleId,
+        liveStyleId: stage === "live_verified" || stage === "live_outdated" ? ((s.style_id || "papercut_theatre") as AutoCastStyleId) : null,
+        tier: "papercut_60s",
+        noteId: e.nid || null,
+        localVideoSha12: e.sha || null,
+        liveVideoSha12: isAligned ? (e.sha || null) : null,
+        shaAligned: isAligned,
+        ...(typeof e.dur === "number" ? { durationSeconds: e.dur } : {}),
+        qaScore50: typeof e.qa === "number" ? e.qa : null,
+      };
+    });
+    const graduated = s.planned_count > 0 && s.live_verified_count === s.planned_count;
+    return {
+      seriesId: s.series_id,
+      displayName: s.display_name || s.series_id,
+      accountId: s.account_id,
+      accountName: am?.display_name || s.account_id,
+      accountNameEn: am?.display_name_en || am?.display_name || s.account_id,
+      engineId: s.engine_id || "opl-autocast",
+      mediaKind: s.media_kind || "video",
+      topicDomainId: s.topic_domain_id || "general_content",
+      topicDomainLabel: s.topic_domain_label || "综合科普专题",
+      topicDomainLabelEn: s.topic_domain_label_en || "General Content",
+      styleId: (s.style_id || "papercut_theatre") as AutoCastStyleId,
+      plannedCount: s.planned_count,
+      sealedCount: s.sealed_count,
+      liveVerifiedCount: s.live_verified_count,
+      liveOutdatedCount: s.live_outdated_count,
+      stagedPendingCount: s.staged_pending_count,
+      localOnlyCount: s.local_only_count,
+      papercutLiveCount: s.live_verified_count + s.live_outdated_count,
+      graduated,
+      views: Number(s.views || 0),
+      collects: Number(s.collects || 0),
+      likes: Number(s.likes || 0),
+      riseFans: Number(s.rise_fans || 0),
+      episodes: eps,
+    };
+  });
+
+  const topicDomains = buildV3TopicDomains(reconciledSeries, defaultAcctId);
+  const topicCountByAcct = new Map<string, Set<string>>();
+  for (const s of reconciledSeries) {
+    const aid = s.accountId || defaultAcctId;
+    const set = topicCountByAcct.get(aid) ?? new Set<string>();
+    set.add(s.topicDomainId || "general_content");
+    topicCountByAcct.set(aid, set);
+  }
+
   const accounts: AutoCastAccountSummary[] = acctEntries.map((a) => {
+    const am = acctsMeta[a.account_id];
+    const met = am?.metrics;
     const acctSealed = Math.max(0, a.vault_ready_count ?? a.total_active - a.vault_pending_count);
     const swapCnt = Number(a.action_breakdown?.swap_video || 0) + Number(a.action_breakdown?.swap_cover || 0);
     const pubNewCnt = Number(a.action_breakdown?.publish_new || 0);
-    const livePub = Number(a.live_published_count ?? a.aligned_count + swapCnt);
+    const livePub = Number(met?.account_inventory_total ?? a.live_published_count ?? a.aligned_count + swapCnt);
     const warmupSilent = a.warmup_daily_cap === 0;
+    const views = Number(met?.total_views || 0);
+    const collects = Number(met?.total_collects || 0);
     return {
       accountId: a.account_id,
-      displayName: a.display_name || a.account_id,
-      displayNameEn: a.display_name || a.account_id,
-      status: warmupSilent ? "paused" : "active",
-      statusLabel: warmupSilent ? "养号静默期" : "运行中",
-      statusLabelEn: warmupSilent ? "Warmup Silent" : "Active",
-      primaryPlatform: "xiaohongshu",
-      secondaryPlatforms: [],
+      displayName: am?.display_name || a.display_name || a.account_id,
+      displayNameEn: am?.display_name_en || am?.display_name || a.display_name || a.account_id,
+      status: warmupSilent ? "paused" : (am?.status || "active"),
+      statusLabel: warmupSilent ? "养号静默期" : (am?.status_label || "运行中"),
+      statusLabelEn: warmupSilent ? "Warmup Silent" : (am?.status_label_en || "Active"),
+      workshopId: am?.workshop_id || undefined,
+      publishStationId: am?.publish_station_id || undefined,
+      audienceLabel: am?.audience_label || undefined,
+      audienceLabelEn: am?.audience_label_en || undefined,
+      attributes: Array.isArray(am?.attributes) ? am!.attributes! : undefined,
+      primaryPlatform: am?.primary_platform || "xiaohongshu",
+      secondaryPlatforms: Array.isArray(am?.secondary_platforms) ? am!.secondary_platforms! : [],
       engines: ["opl-autocast"],
       mediaKinds: ["video"],
-      topicDomainCount: 0,
+      topicDomainCount: topicCountByAcct.get(a.account_id)?.size ?? 0,
       topicCount: Number(a.series_count || 0),
       deliveredSeriesCount: Number(a.series_count || 0),
       planningSeriesCount: 0,
       plannedEpisodes: a.total_active,
       sealedEpisodes: acctSealed,
-      graduatedSeriesCount: 0,
+      graduatedSeriesCount: reconciledSeries.filter((s) => s.accountId === a.account_id && s.graduated).length,
       liveVerifiedEpisodes: a.aligned_count,
       liveOutdatedEpisodes: swapCnt,
       stagedPendingEpisodes: pubNewCnt,
       localOnlyEpisodes: a.vault_pending_count,
       accountInventoryTotal: livePub,
-      vaultGib: 0,
+      vaultGib: Number(am?.vault_gib || 0),
       runnerState: warmupSilent ? "paused" : runnerState,
       batchLabel: null,
-      totalViews: 0,
-      totalCollects: 0,
-      totalLikes: 0,
-      totalComments: 0,
-      totalShares: 0,
-      totalRiseFans: 0,
-      saveRatePct: 0,
+      totalViews: views,
+      totalCollects: collects,
+      totalLikes: Number(met?.total_likes || 0),
+      totalComments: Number(met?.total_comments || 0),
+      totalShares: Number(met?.total_shares || 0),
+      totalRiseFans: Number(met?.total_rise_fans || 0),
+      saveRatePct: views > 0 ? Math.round((collects / views) * 10_000) / 100 : 0,
     };
   });
 
+  const workshops: AutoCastWorkshopInfo[] = (ov?.matrix_meta?.workshops || []).map((ws) => ({
+    workshopId: ws.workshop_id,
+    name: ws.name,
+    nameEn: ws.name_en,
+    capabilitySummary: ws.capability_summary,
+    capabilitySummaryEn: ws.capability_summary_en,
+    studios: ws.studios,
+    engines: ws.engines || ["opl-autocast"],
+    nodeSlot: ws.node_slot || null,
+    status: ws.status || "active",
+    attributes: ws.attributes,
+    accountIds: accounts.filter((a) => a.workshopId === ws.workshop_id).map((a) => a.accountId),
+  }));
+
+  const publishStations: AutoCastPublishStationInfo[] = (ov?.matrix_meta?.publish_stations || []).map((st) => ({
+    stationId: st.station_id,
+    name: st.name,
+    nameEn: st.name_en,
+    role: st.role,
+    capabilitySummary: st.capability_summary,
+    capabilitySummaryEn: st.capability_summary_en,
+    nodeSlot: st.node_slot || null,
+    attributes: st.attributes,
+    runnerState: st.role === "primary_unified" ? runnerState : "idle",
+    online: st.role === "primary_unified" ? Boolean(v3.activity?.publisher_online) : true,
+    accountIds: accounts.filter((a) => a.publishStationId === st.station_id).map((a) => a.accountId),
+  }));
+
   const matrix: AutoCastMatrixView = {
-    matrixId: "content-matrix-v3",
-    registeredEngines: ["opl-autocast"],
-    vault: null,
+    matrixId: ov?.matrix_meta?.matrix_id || "content-matrix-v3",
+    registeredEngines: ov?.matrix_meta?.registered_engines || ["opl-autocast"],
+    dashboardContract: ov?.matrix_meta?.dashboard_contract
+      ? {
+          panelTitle: ov.matrix_meta.dashboard_contract.panel_title,
+          panelTitleEn: ov.matrix_meta.dashboard_contract.panel_title_en,
+          itemUnit: ov.matrix_meta.dashboard_contract.item_unit,
+          itemUnitEn: ov.matrix_meta.dashboard_contract.item_unit_en,
+          seriesUnit: ov.matrix_meta.dashboard_contract.series_unit,
+          seriesUnitEn: ov.matrix_meta.dashboard_contract.series_unit_en,
+          openAttributes: ov.matrix_meta.dashboard_contract.open_attributes,
+        }
+      : undefined,
+    vault: v3.vault
+      ? {
+          vaultId: v3.vault.vault_id || "content-vault",
+          totalVaultGib: Number(v3.vault.total_vault_gib || 0),
+          totalTib: typeof v3.vault.total_tib === "number" ? v3.vault.total_tib : null,
+          freeTib: typeof v3.vault.free_tib === "number" ? v3.vault.free_tib : null,
+        }
+      : null,
+    workshops,
+    publishStations,
     accounts,
-    topicDomains: [],
+    topicDomains,
     totalTopicCount: totalSeries,
+  };
+
+  const upgradeCandidates: AutoCastUpgradeCandidate[] = reconciledSeries
+    .filter((s) => s.sealedCount > 0 && (s.views > 0 || s.collects > 0 || s.liveOutdatedCount > 0))
+    .map((s) => {
+      const saveRatePct = s.views > 0 ? ((s.collects / s.views) * 100).toFixed(1) : "0.0";
+      const priorityScore = Math.round(
+        s.views + s.collects * 8 + s.likes * 2 + s.riseFans * 30 + s.liveOutdatedCount * 1000,
+      );
+      return {
+        seriesId: s.seriesId,
+        displayName: s.displayName,
+        accountId: s.accountId,
+        topicDomainId: s.topicDomainId,
+        topicDomainLabel: s.topicDomainLabel,
+        topicDomainLabelEn: s.topicDomainLabelEn,
+        currentStyleId: s.styleId,
+        episodeCount: s.plannedCount,
+        outdatedOrCollageCount: s.liveOutdatedCount,
+        views: s.views,
+        collects: s.collects,
+        likes: s.likes,
+        riseFans: s.riseFans,
+        priorityScore,
+        recommendation:
+          s.liveOutdatedCount > 0
+            ? `本机有 ${s.liveOutdatedCount} 集勘误更新待同步替换`
+            : `播藏率 ${saveRatePct}% · 长尾高需求选题（适合后续延展或精品重做）`,
+      };
+    })
+    .sort((a, b) => b.priorityScore - a.priorityScore)
+    .slice(0, 20);
+
+  const topEpisodes: AutoCastTopEpisodeTrafficItem[] = (ov?.top_episodes || []).map((t, idx) => ({
+    accountId: t.account_id,
+    seriesDisplayName: t.series_display_name,
+    episode: String(idx + 1).padStart(2, "0"),
+    title: t.title,
+    noteId: "",
+    views: Number(t.views || 0),
+    likes: Number(t.likes || 0),
+    collects: Number(t.collects || 0),
+    riseFans: Number(t.rise_fans || 0),
+    avgViewTimeSec: typeof t.avg_view_time_sec === "number" ? t.avg_view_time_sec : null,
+  }));
+
+  const v3Nodes = v3.nodes || [];
+  const computeNodes = v3Nodes.filter((n) => !String(n.role || "").toLowerCase().includes("publisher") || String(n.role || "").toLowerCase().includes("render"));
+  const pubNode = v3Nodes.find((n) => String(n.role || "").toLowerCase().includes("publisher"));
+  const hubNode = v3Nodes.find((n) => String(n.role || "").toLowerCase().includes("state-hub")) || v3Nodes.find((n) => typeof (n.slots as Record<string, unknown> | undefined)?.host_disk_free_gib === "number");
+  const hubSlots = (hubNode?.slots || {}) as Record<string, unknown>;
+  const pubSlots = (pubNode?.slots || {}) as Record<string, unknown>;
+  const busyRenderSlots = computeNodes.reduce((acc, n) => acc + Number((n.slots as Record<string, unknown> | undefined)?.render_busy || 0), 0);
+  const totalRenderSlots = computeNodes.reduce((acc, n) => acc + Number((n.slots as Record<string, unknown> | undefined)?.render_total || 0), 0);
+  const busyVoiceSlots = computeNodes.reduce((acc, n) => acc + Number((n.slots as Record<string, unknown> | undefined)?.tts_busy || 0), 0);
+  const totalVoiceSlots = computeNodes.reduce((acc, n) => acc + Number((n.slots as Record<string, unknown> | undefined)?.tts_total || 0), 0);
+  const onlineComputeCount = computeNodes.filter((n) => n.status === "online").length;
+  const qaScores = (v3.recent_events || []).map((e) => e.qa_score).filter((x): x is number => typeof x === "number" && x > 0);
+  const qaAvg = qaScores.length > 0 ? Math.round((qaScores.reduce((a, b) => a + b, 0) / qaScores.length) * 10) / 10 : null;
+  const pubActiveTasks = Array.isArray(pubSlots.active_tasks) ? (pubSlots.active_tasks as Array<Record<string, unknown>>) : [];
+  const pubRecent = (v3.recent_events || [])
+    .filter((e) => e.event_type === "published_ack")
+    .slice(0, 4)
+    .map((e) => `[${e.action_kind}] ${e.series_display_name || e.series_id} · ${e.title || e.episode_key}`);
+
+  const v3Lanes: AutoCastV3Lanes = {
+    workshop: {
+      online: onlineComputeCount > 0,
+      activeNodes: onlineComputeCount,
+      totalNodes: Math.max(computeNodes.length, 1),
+      busyRenderSlots,
+      totalRenderSlots,
+      busyVoiceSlots,
+      totalVoiceSlots,
+      qaAvg,
+      hostDiskFreeGib: typeof hubSlots.host_disk_free_gib === "number" ? hubSlots.host_disk_free_gib : null,
+      hostDiskUsedPct: typeof hubSlots.host_disk_used_pct === "number" ? hubSlots.host_disk_used_pct : null,
+      latestSummary: `近 ${v3.throughput.window_min} 分钟落盘 ${v3.throughput.committed_stages} 次 · 速率 ${v3.throughput.ep_per_hour} 集/小时`,
+      latestSummaryEn: `${v3.throughput.committed_stages} commits in ${v3.throughput.window_min}m · ${v3.throughput.ep_per_hour} ep/h`,
+    },
+    publisher: {
+      online: Boolean(v3.activity?.publisher_online),
+      state: runnerState,
+      activeTasksCount: pubActiveTasks.length,
+      outboxPending: Number(pubSlots.outbox_pending || 0),
+      publishedLastHour: Number(v3.throughput?.published_acks || 0),
+      currentItem: pubActiveTasks[0] ? String(pubActiveTasks[0].episode_title || "") : null,
+      batchLabel: null,
+      diskFreeGib: typeof pubSlots.disk_free_gib === "number" ? pubSlots.disk_free_gib : null,
+      diskUsedPct: typeof pubSlots.disk_used_pct === "number" ? pubSlots.disk_used_pct : null,
+      recentSummaries: pubRecent,
+    },
   };
 
   return {
@@ -1446,14 +1767,17 @@ function projectV3AutoCastView(
       localOnlyEpisodes: cc.vault_pending_count,
       papercutSealedEpisodes: sealedEpisodes,
       papercutLiveEpisodes: liveTotalEpisodes,
-      graduatedSeriesCount: 0,
+      graduatedSeriesCount: reconciledSeries.filter((s) => s.graduated).length,
     },
     matrix,
     production: null,
     publish: null,
     liveFloor,
-    reconciledSeries: [],
-    upgradeCandidates: [],
+    reconciledSeries,
+    upgradeCandidates,
+    topEpisodes,
+    metricsRefreshedAt: ov?.metrics_refreshed_at || null,
+    v3Lanes,
     history,
     deadman,
   };
@@ -1899,29 +2223,321 @@ export function normalizeV3SnapshotToLiveFloor(
   );
   const onlineNodes = (snap.nodes || []).filter((n) => n.status === "online");
 
-  const mappedAlerts: AutoCastLiveFloorAlert[] | undefined = Array.isArray(snap.alerts)
-    ? snap.alerts.slice(0, 12).map((a) => ({
-        id: String(a.code || "v3_alert"),
-        level: a.level === "critical" ? "critical" : a.level === "warn" ? "warn" : "ok",
-        title: String(a.title || a.code || "Status"),
-        ...(a.title_en ? { titleEn: a.title_en } : {}),
-        detail: String(a.detail || ""),
-        ...(a.detail_en ? { detailEn: a.detail_en } : {}),
-        timestamp: snap.generated_at || nowIso,
-      }))
-    : undefined;
+  const bnList = Array.isArray(snap.bottlenecks) ? snap.bottlenecks : [];
+  const bnByStage = new Map<string, (typeof bnList)[number]>();
+  for (const b of bnList) {
+    if (b.stage && !bnByStage.has(b.stage)) bnByStage.set(b.stage, b);
+  }
+
+  const mappedAlerts: AutoCastLiveFloorAlert[] = [
+    ...(Array.isArray(snap.alerts) ? snap.alerts : []).map((a) => ({
+      id: String(a.code || "v3_alert"),
+      level: (a.level === "critical" ? "critical" : a.level === "warn" ? "warn" : "ok") as AutoCastLiveFloorAlert["level"],
+      title: String(a.title || a.code || "Status"),
+      ...(a.title_en ? { titleEn: a.title_en } : {}),
+      detail: String(a.detail || ""),
+      ...(a.detail_en ? { detailEn: a.detail_en } : {}),
+      timestamp: snap.generated_at || nowIso,
+    })),
+    ...bnList.slice(0, 6).map((b) => ({
+      id: String(b.code || "v3_bn"),
+      level: (b.level === "critical" ? "critical" : "warn") as AutoCastLiveFloorAlert["level"],
+      title: String(b.title || b.code || "Bottleneck"),
+      ...(b.title_en ? { titleEn: b.title_en } : {}),
+      detail: String(b.detail || ""),
+      ...(b.detail_en ? { detailEn: b.detail_en } : {}),
+      timestamp: snap.generated_at || nowIso,
+    })),
+  ].slice(0, 12);
+
+  const leasesByNode = new Map<string, Array<Record<string, unknown>>>();
+  for (const lease of snap.active_leases || []) {
+    const wn = String(lease.worker_node || "worker");
+    const arr = leasesByNode.get(wn) ?? [];
+    arr.push(lease);
+    leasesByNode.set(wn, arr);
+  }
+
+  const liveNodes: AutoCastLiveFloorNode[] = (snap.nodes || []).map((n) => {
+    const sl = (n.slots || {}) as Record<string, unknown>;
+    const isPub = String(n.role || "").toLowerCase().includes("publisher");
+    const renderBusy = Number(sl.render_busy || 0);
+    const renderTotal = Number(sl.render_total || (isPub ? 2 : 1));
+    const ttsBusy = sl.tts_busy !== undefined ? Number(sl.tts_busy || 0) : null;
+    const ttsTotal = sl.tts_total !== undefined ? Number(sl.tts_total || 0) : null;
+    const pubActive = Array.isArray(sl.active_tasks) ? (sl.active_tasks as Array<Record<string, unknown>>) : [];
+    const nodeLeases = leasesByNode.get(n.node_id) || [];
+
+    const slotItems: AutoCastLiveFloorSlotItem[] = [
+      ...pubActive.map((t) => ({
+        slotLabel: String(t.slot_label || "PUB"),
+        slotLabelEn: String(t.slot_label || "PUB"),
+        busy: Boolean(t.busy ?? true),
+        accountLabel: t.account_id ? String(t.account_id) : null,
+        accountLabelEn: t.account_id ? String(t.account_id) : null,
+        episodeTitle: String(t.episode_title || "Active item"),
+        episodeTitleEn: String(t.episode_title || "Active item"),
+        actionLabel: String(t.action_label || "Publishing"),
+        actionLabelEn: String(t.action_label || "Publishing"),
+        startedAt: typeof t.started_at === "string" ? t.started_at : null,
+      })),
+      ...nodeLeases.map((l, idx) => {
+        const meta = mapV3ActionToStageMeta(String(l.action_kind || ""));
+        const epKey = String(l.episode_key || "");
+        const parts = epKey.split(":");
+        return {
+          slotLabel: `${meta.stageId.toUpperCase()}-${idx + 1}`,
+          slotLabelEn: `${meta.stageId.toUpperCase()}-${idx + 1}`,
+          busy: true,
+          accountLabel: parts[0] || null,
+          accountLabelEn: parts[0] || null,
+          episodeTitle: parts[2] || epKey,
+          episodeTitleEn: parts[2] || epKey,
+          actionLabel: meta.label,
+          actionLabelEn: meta.labelEn,
+          startedAt: typeof l.claimed_at === "string" ? l.claimed_at : null,
+        };
+      }),
+    ];
+
+    const summaryParts: string[] = [];
+    const summaryPartsEn: string[] = [];
+    if (sl.render_encoder) {
+      summaryParts.push(String(sl.render_encoder));
+      summaryPartsEn.push(String(sl.render_encoder));
+    }
+    if (typeof sl.render_jobs_completed === "number") {
+      summaryParts.push(`累计渲染 ${sl.render_jobs_completed}`);
+      summaryPartsEn.push(`${sl.render_jobs_completed} rendered`);
+    }
+    if (typeof sl.outbox_pending === "number") {
+      summaryParts.push(`Outbox ${sl.outbox_pending}`);
+      summaryPartsEn.push(`Outbox ${sl.outbox_pending}`);
+    }
+    if (summaryParts.length === 0) {
+      const capStr = (n.capabilities || []).join(", ") || n.role;
+      summaryParts.push(capStr);
+      summaryPartsEn.push(capStr);
+    }
+
+    return {
+      nodeId: n.node_id,
+      title: n.node_id === "WS-M5" || n.node_id === "WS-4090" || n.node_id === "WS-3090" || n.node_id === "WS-M4MAX" || n.node_id === "PUB-03" ? "" : n.node_id,
+      titleEn: n.node_id === "WS-M5" || n.node_id === "WS-4090" || n.node_id === "WS-3090" || n.node_id === "WS-M4MAX" || n.node_id === "PUB-03" ? "" : n.node_id,
+      role: n.role,
+      roleEn: n.role,
+      chipLabel: n.status.toUpperCase(),
+      online: n.status === "online",
+      state: n.status === "online" ? "operational" : n.status === "sleeping" ? "unknown" : "degraded",
+      busySlots: isPub ? pubActive.length : renderBusy,
+      totalSlots: isPub ? Math.max(Number(sl.publish_profiles || 3), 1) : Math.max(renderTotal, 1),
+      ...(ttsTotal && ttsTotal > 0 ? { voiceBusy: ttsBusy ?? 0, voiceTotal: ttsTotal } : {}),
+      ...(typeof sl.cpu_load1 === "number" ? { cpuLoad1: sl.cpu_load1 } : {}),
+      ...(typeof n.mem_used_gib === "number" ? { memUsedGib: n.mem_used_gib } : typeof sl.mem_used_gib === "number" ? { memUsedGib: sl.mem_used_gib } : {}),
+      ...(typeof sl.mem_total_gib === "number" ? { memTotalGib: sl.mem_total_gib } : {}),
+      ...(typeof sl.gpu_name === "string" ? { gpuName: sl.gpu_name } : {}),
+      ...(typeof sl.gpu_util_pct === "number" ? { gpuUtilPct: sl.gpu_util_pct } : {}),
+      ...(typeof sl.vram_used_mib === "number" ? { vramUsedMib: sl.vram_used_mib } : {}),
+      ...(typeof sl.vram_total_mib === "number" ? { vramTotalMib: sl.vram_total_mib } : {}),
+      ...(typeof n.gpu_temp_c === "number" ? { tempC: n.gpu_temp_c } : typeof sl.gpu_temp_c === "number" ? { tempC: sl.gpu_temp_c } : {}),
+      activeTaskSummary: summaryParts.join(" · "),
+      activeTaskSummaryEn: summaryPartsEn.join(" · "),
+      slotLabels: slotItems.map((si) => si.slotLabel),
+      slotItems,
+    };
+  });
+
+  const totalTtsCap = Math.max(
+    1,
+    liveNodes.reduce((acc, n) => acc + (n.voiceTotal || 0), 0) || 4,
+  );
+  const totalRenderCap = Math.max(
+    1,
+    liveNodes.filter((n) => n.nodeId !== "PUB-03").reduce((acc, n) => acc + n.totalSlots, 0) || 14,
+  );
+  const totalPubCap = Math.max(
+    1,
+    liveNodes.find((n) => n.nodeId === "PUB-03")?.totalSlots || 3,
+  );
+
+  const runningEpisodes: AutoCastLiveFloorEpisode[] = [
+    ...(snap.active_leases || []).map((l) => {
+      const epKey = String(l.episode_key || "");
+      const parts = epKey.split(":");
+      const meta = mapV3ActionToStageMeta(String(l.action_kind || ""));
+      return {
+        key: `lease:${String(l.lease_id || epKey)}`,
+        accountId: parts[0] || "default",
+        accountLabel: parts[0] || "default",
+        accountLabelEn: parts[0] || "default",
+        seriesTitle: parts[1] || epKey,
+        seriesTitleEn: parts[1] || epKey,
+        episodeTitle: parts[2] || epKey,
+        episodeTitleEn: parts[2] || epKey,
+        category: meta.cat,
+        nodeId: String(l.worker_node || "WS-M5"),
+        stageIndex: meta.stageIndex,
+        stageId: meta.stageId,
+        stepLabel: meta.label,
+        stepLabelEn: meta.labelEn,
+        status: "running" as const,
+        startedAt: typeof l.claimed_at === "string" ? l.claimed_at : null,
+        detail: `${meta.label} · ${String(l.worker_node || "")}`,
+        detailEn: `${meta.labelEn} · ${String(l.worker_node || "")}`,
+      };
+    }),
+    ...liveNodes.flatMap((n) =>
+      (n.slotItems || [])
+        .filter((si) => si.busy && n.nodeId === "PUB-03")
+        .map((si, idx) => ({
+          key: `pub:${n.nodeId}:${si.accountLabel || idx}`,
+          accountId: si.accountLabel || "default",
+          accountLabel: si.accountLabel || "default",
+          accountLabelEn: si.accountLabel || "default",
+          seriesTitle: "PUB-03",
+          seriesTitleEn: "PUB-03",
+          episodeTitle: si.episodeTitle,
+          episodeTitleEn: si.episodeTitleEn || si.episodeTitle,
+          category: "in_place_update" as const,
+          nodeId: n.nodeId,
+          stageIndex: 7,
+          stageId: "publish",
+          stepLabel: si.actionLabel,
+          stepLabelEn: si.actionLabelEn || si.actionLabel,
+          status: "running" as const,
+          startedAt: si.startedAt || null,
+          detail: si.actionLabel,
+          detailEn: si.actionLabelEn || si.actionLabel,
+        })),
+    ),
+  ];
+
+  const recentFinished: AutoCastLiveFloorEpisode[] = (snap.recent_events || []).map((ev) => {
+    const meta = mapV3ActionToStageMeta(ev.action_kind);
+    const durStr = typeof ev.duration_ms === "number" ? `${(ev.duration_ms / 1000).toFixed(1)}s` : "";
+    const detailZh = [meta.label, durStr, ev.note_id ? `Note ${ev.note_id.slice(0, 8)}` : ""].filter(Boolean).join(" · ");
+    const detailEn = [meta.labelEn, durStr, ev.note_id ? `Note ${ev.note_id.slice(0, 8)}` : ""].filter(Boolean).join(" · ");
+    return {
+      key: `ev:${ev.event_id}`,
+      accountId: ev.account_id,
+      accountLabel: ev.account_id,
+      accountLabelEn: ev.account_id,
+      seriesTitle: ev.series_display_name || ev.series_id,
+      seriesTitleEn: ev.series_display_name || ev.series_id,
+      episodeTitle: ev.title || ev.episode_key,
+      episodeTitleEn: ev.title || ev.episode_key,
+      category: meta.cat,
+      nodeId: ev.worker_node || "WS-M5",
+      stageIndex: meta.stageIndex,
+      stageId: meta.stageId,
+      stepLabel: meta.label,
+      stepLabelEn: meta.labelEn,
+      status: ev.event_type === "failed" || ev.event_type === "quarantined" ? "attention" : "sealed",
+      startedAt: ev.created_at,
+      qaScore50: typeof ev.qa_score === "number" ? ev.qa_score : null,
+      noteId: ev.note_id || null,
+      detail: detailZh,
+      detailEn,
+    };
+  });
+
+  const workerPools: AutoCastLiveFloorWorkerPool[] = accts.flatMap((a) => {
+    const ab = a.action_breakdown || {};
+    const out: AutoCastLiveFloorWorkerPool[] = [];
+    const buildRem = Number(ab.build_audio || 0) + Number(ab.build_srt || 0) + Number(ab.build_video || 0) + Number(ab.build_cover || 0);
+    if (buildRem > 0 || (a.vault_ready_count ?? 0) > 0) {
+      out.push({
+        poolId: `${a.account_id}-vault`,
+        label: `${a.display_name || a.account_id} · Vault Pipeline`,
+        labelEn: `${a.account_id} · Vault Pipeline`,
+        nodeId: "WS-M5",
+        category: "remake",
+        state: buildRem > 0 ? "running" : "completed",
+        workers: liveNodes.filter((n) => n.online && n.nodeId !== "PUB-03").length || 1,
+        completedCount: Math.max(0, a.total_active - a.vault_pending_count),
+        totalCount: a.total_active,
+        restartCount: 0,
+        currentStageId: Number(ab.build_audio || 0) > 0 ? "audio" : Number(ab.build_srt || 0) > 0 ? "srt" : "video",
+        detail: `audio ${ab.build_audio || 0} · srt ${ab.build_srt || 0} · video ${ab.build_video || 0}`,
+        detailEn: `audio ${ab.build_audio || 0} · srt ${ab.build_srt || 0} · video ${ab.build_video || 0}`,
+      });
+    }
+    const swapRem = Number(ab.swap_video || 0) + Number(ab.swap_cover || 0);
+    if (swapRem > 0) {
+      out.push({
+        poolId: `${a.account_id}-swap`,
+        label: `${a.display_name || a.account_id} · Live Swaps`,
+        labelEn: `${a.account_id} · Live Swaps`,
+        nodeId: "PUB-03",
+        category: "in_place_update",
+        state: snap.activity?.publisher_online ? "running" : "offline",
+        workers: 1,
+        completedCount: a.aligned_count,
+        totalCount: a.aligned_count + swapRem,
+        restartCount: 0,
+        currentStageId: "publish",
+        detail: `swap_video ${ab.swap_video || 0} · swap_cover ${ab.swap_cover || 0}`,
+        detailEn: `swap_video ${ab.swap_video || 0} · swap_cover ${ab.swap_cover || 0}`,
+      });
+    }
+    return out;
+  });
+
+  const inPlaceSchedule: AutoCastLiveFloorInPlaceWave[] = (snap.schedules?.in_place || []).map((w, idx) => ({
+    waveId: w.wave_id,
+    order: idx + 1,
+    accountLabel: w.account_label,
+    accountLabelEn: w.account_id,
+    mediaLabel: "Video/Cover",
+    mediaLabelEn: "Video/Cover",
+    waveTitle: w.wave_title,
+    waveTitleEn: w.wave_title_en || w.wave_title,
+    seriesSummary: `${w.completed}/${w.total}`,
+    seriesSummaryEn: `${w.completed}/${w.total}`,
+    total: w.total,
+    completed: w.completed,
+    readyOnVault: w.ready_on_vault,
+    remaining: w.remaining,
+    status: w.status,
+    statusLabel: w.status === "running" ? "推进中" : w.status === "done" ? "已对齐" : "待命",
+    statusLabelEn: w.status === "running" ? "Running" : w.status === "done" ? "Aligned" : "Standby",
+    machineLabel: "PUB-03",
+    machineLabelEn: "PUB-03",
+    etaLabel: w.eta_label,
+    etaLabelEn: w.eta_label_en || w.eta_label,
+  }));
+
+  const premiereSchedule: AutoCastLiveFloorPremiereDay[] = (snap.schedules?.premiere || []).map((p) => ({
+    dayKey: p.day_key,
+    isoDate: p.iso_date,
+    dayOffset: p.day_offset,
+    dateLabel: p.iso_date,
+    dateLabelEn: p.iso_date,
+    accountId: p.account_id,
+    accountLabel: p.account_label,
+    accountLabelEn: p.account_id,
+    episodeCount: p.episode_count,
+    cumulativeAfter: p.cumulative_after,
+    accountTotalQueued: p.account_total_queued,
+    seriesSummary: p.series_summary,
+    seriesSummaryEn: p.series_summary,
+    firstEpisodeTitle: p.first_episode_title,
+    firstEpisodeTitleEn: p.first_episode_title,
+    lastEpisodeTitle: p.last_episode_title,
+    lastEpisodeTitleEn: p.last_episode_title,
+  }));
 
   return {
     schema: "opl.autocast.dashboard_snapshot.v3",
     collectorHost: (typeof snap.collectorHost === "string" && snap.collectorHost.trim()) || "OPL-V3-STATE-HUB",
     collectedAt: (typeof snap.collectedAt === "string" && snap.collectedAt.trim()) || snap.generated_at || nowIso,
-    activeWorkCount: Number(qd.active_leases || 0),
+    activeWorkCount: runningEpisodes.length || Number(qd.active_leases || 0),
     guardian: {
       online: Boolean(snap.invariants_ok),
-      vaultMounted: true,
+      vaultMounted: Boolean(snap.vault?.vault_mounted ?? true),
       uptimeSeconds: 0,
-      managedPoolsTotal: Math.max(1, (snap.nodes || []).length),
-      poolsRunning: onlineNodes.length,
+      managedPoolsTotal: Math.max(1, workerPools.length || (snap.nodes || []).length),
+      poolsRunning: workerPools.filter((p) => p.state === "running").length || onlineNodes.length,
       poolsCompleted: cc.aligned_count,
       totalAutoHeals: 0,
       lastHealSummary: snap.invariants_ok
@@ -1956,7 +2572,7 @@ export function normalizeV3SnapshotToLiveFloor(
         total: totalSwap + cc.aligned_count,
         completed: cc.aligned_count,
         readyOnVault: totalSwap,
-        inFlight: 0,
+        inFlight: runningEpisodes.filter((e) => e.category === "in_place_update").length,
         remaining: totalSwap,
         etaLabel: `近1h回执 ${tp.published_acks}`,
         etaLabelEn: `1h acks ${tp.published_acks}`,
@@ -1979,9 +2595,10 @@ export function normalizeV3SnapshotToLiveFloor(
         nameEn: "Audio Synthesis",
         activeCount: totalBuildAudio,
         completedToday: Number(tp.by_action?.build_audio?.committed || 0),
-        capacitySlots: 4,
-        detail: `待重算 ${totalBuildAudio} 集`,
-        detailEn: `${totalBuildAudio} stale`,
+        capacitySlots: totalTtsCap,
+        bottleneck: bnByStage.has("build_audio") || bnByStage.has("audio"),
+        detail: bnByStage.get("build_audio")?.title || `待重算 ${totalBuildAudio} 集`,
+        detailEn: bnByStage.get("build_audio")?.title_en || `${totalBuildAudio} stale`,
       },
       {
         id: "srt",
@@ -1990,9 +2607,10 @@ export function normalizeV3SnapshotToLiveFloor(
         nameEn: "Subtitle Layout",
         activeCount: totalBuildSrt,
         completedToday: Number(tp.by_action?.build_srt?.committed || 0),
-        capacitySlots: 14,
-        detail: `待快修 ${totalBuildSrt} 集`,
-        detailEn: `${totalBuildSrt} stale`,
+        capacitySlots: totalRenderCap,
+        bottleneck: bnByStage.has("build_srt") || bnByStage.has("srt"),
+        detail: bnByStage.get("build_srt")?.title || `待快修 ${totalBuildSrt} 集`,
+        detailEn: bnByStage.get("build_srt")?.title_en || `${totalBuildSrt} stale`,
       },
       {
         id: "video",
@@ -2001,9 +2619,10 @@ export function normalizeV3SnapshotToLiveFloor(
         nameEn: "Render & Cover",
         activeCount: totalBuildVideo,
         completedToday: Number(tp.by_action?.build_video?.committed || 0),
-        capacitySlots: 14,
-        detail: `待封装 ${totalBuildVideo} 集`,
-        detailEn: `${totalBuildVideo} stale`,
+        capacitySlots: totalRenderCap,
+        bottleneck: bnByStage.has("build_video") || bnByStage.has("video"),
+        detail: bnByStage.get("build_video")?.title || `待封装 ${totalBuildVideo} 集`,
+        detailEn: bnByStage.get("build_video")?.title_en || `${totalBuildVideo} stale`,
       },
       {
         id: "publish",
@@ -2012,29 +2631,18 @@ export function normalizeV3SnapshotToLiveFloor(
         nameEn: "Platform Live Sync",
         activeCount: cc.live_pending_count,
         completedToday: tp.published_acks,
-        capacitySlots: 3,
+        capacitySlots: totalPubCap,
+        bottleneck: bnByStage.has("swap_video") || bnByStage.has("publish_new"),
         detail: `近1h回执 ${tp.published_acks} 笔`,
         detailEn: `${tp.published_acks} acks / 1h`,
       },
     ],
-    nodes: (snap.nodes || []).map((n) => ({
-      nodeId: n.node_id,
-      title: n.node_id,
-      titleEn: n.node_id,
-      role: n.role,
-      roleEn: n.role,
-      chipLabel: n.status.toUpperCase(),
-      online: n.status === "online",
-      state: n.status === "online" ? "operational" : "degraded",
-      busySlots: 0,
-      totalSlots: 1,
-      activeTaskSummary: (n.capabilities || []).join(", ") || n.role,
-      activeTaskSummaryEn: (n.capabilities || []).join(", ") || n.role,
-      slotLabels: [],
-    })),
-    workerPools: [],
-    activeEpisodes: [],
-    ...(mappedAlerts ? { alerts: mappedAlerts } : {}),
+    nodes: liveNodes,
+    workerPools,
+    activeEpisodes: [...runningEpisodes, ...recentFinished].slice(0, 48),
+    ...(inPlaceSchedule.length > 0 ? { inPlaceSchedule } : {}),
+    ...(premiereSchedule.length > 0 ? { premiereSchedule } : {}),
+    ...(mappedAlerts.length > 0 ? { alerts: mappedAlerts } : {}),
     v3Snapshot: snap,
   };
 }

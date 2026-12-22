@@ -1875,6 +1875,210 @@ export interface AutoCastV3Activity {
   publisher_node_count?: number;
 }
 
+export interface AutoCastV3VaultInfo {
+  vault_id?: string;
+  vault_mounted?: boolean;
+  total_vault_gib?: number;
+  total_tib?: number | null;
+  free_tib?: number | null;
+}
+
+export interface AutoCastV3RecentEvent {
+  event_id: number;
+  episode_key: string;
+  account_id: string;
+  series_id: string;
+  series_display_name?: string;
+  title?: string;
+  action_kind: string;
+  event_type: string;
+  worker_node?: string | null;
+  duration_ms?: number | null;
+  qa_score?: number | null;
+  note_id?: string | null;
+  created_at: string;
+}
+
+export interface AutoCastV3Bottleneck {
+  code: string;
+  stage?: string;
+  level: "critical" | "warn" | "info" | (string & {});
+  title: string;
+  title_en?: string;
+  detail: string;
+  detail_en?: string;
+  metric_value?: number | null;
+}
+
+export interface AutoCastV3Schedules {
+  in_place?: Array<{
+    wave_id: string;
+    account_id: string;
+    account_label: string;
+    wave_title: string;
+    wave_title_en?: string;
+    total: number;
+    completed: number;
+    ready_on_vault: number;
+    remaining: number;
+    status: string;
+    eta_label: string;
+    eta_label_en?: string;
+  }>;
+  premiere?: Array<{
+    day_key: string;
+    iso_date: string;
+    day_offset: number;
+    account_id: string;
+    account_label: string;
+    episode_count: number;
+    cumulative_after: number;
+    account_total_queued: number;
+    series_summary: string;
+    first_episode_title: string;
+    last_episode_title: string;
+  }>;
+}
+
+export interface AutoCastV3OverviewSeriesItem {
+  account_id: string;
+  series_id: string;
+  display_name: string;
+  style_id?: string;
+  engine_id?: string;
+  media_kind?: AutoCastMediaKind;
+  topic_domain_id?: string;
+  topic_domain_label?: string;
+  topic_domain_label_en?: string;
+  planned_count: number;
+  sealed_count: number;
+  live_verified_count: number;
+  live_outdated_count: number;
+  staged_pending_count: number;
+  local_only_count: number;
+  views?: number;
+  collects?: number;
+  likes?: number;
+  rise_fans?: number;
+  episodes?: Array<{
+    id: string;
+    n: number;
+    t: string;
+    st: string;
+    nid?: string;
+    qa?: number;
+    dur?: number;
+    sha?: string;
+  }>;
+}
+
+export interface AutoCastV3AccountMeta {
+  account_id: string;
+  display_name?: string;
+  display_name_en?: string;
+  status?: string;
+  status_label?: string | null;
+  status_label_en?: string | null;
+  workshop_id?: string | null;
+  publish_station_id?: string | null;
+  audience_label?: string | null;
+  audience_label_en?: string | null;
+  attributes?: AutoCastConfigAttribute[];
+  primary_platform?: string;
+  secondary_platforms?: string[];
+  vault_gib?: number;
+  metrics?: {
+    total_views?: number;
+    total_collects?: number;
+    total_likes?: number;
+    total_comments?: number;
+    total_shares?: number;
+    total_rise_fans?: number;
+    account_inventory_total?: number;
+    refreshed_at?: string | null;
+  } | null;
+}
+
+export interface AutoCastV3Overview {
+  matrix_meta?: {
+    matrix_id?: string;
+    registered_engines?: string[];
+    dashboard_contract?: {
+      panel_title?: string;
+      panel_title_en?: string;
+      item_unit?: string;
+      item_unit_en?: string;
+      series_unit?: string;
+      series_unit_en?: string;
+      open_attributes?: boolean;
+    } | null;
+    workshops?: Array<{
+      workshop_id: string;
+      name: string;
+      name_en?: string;
+      capability_summary?: string;
+      capability_summary_en?: string;
+      studios?: string[];
+      engines?: string[];
+      node_slot?: string | null;
+      status?: string;
+      attributes?: AutoCastConfigAttribute[];
+    }>;
+    publish_stations?: Array<{
+      station_id: string;
+      name: string;
+      name_en?: string;
+      role?: string;
+      capability_summary?: string;
+      capability_summary_en?: string;
+      node_slot?: string | null;
+      attributes?: AutoCastConfigAttribute[];
+    }>;
+  };
+  accounts_meta?: Record<string, AutoCastV3AccountMeta>;
+  series?: AutoCastV3OverviewSeriesItem[];
+  top_episodes?: Array<{
+    account_id: string;
+    series_display_name: string;
+    title: string;
+    views: number;
+    collects: number;
+    likes: number;
+    rise_fans: number;
+    avg_view_time_sec?: number | null;
+  }>;
+  metrics_refreshed_at?: string | null;
+}
+
+export interface AutoCastV3Lanes {
+  workshop?: {
+    online: boolean;
+    activeNodes: number;
+    totalNodes: number;
+    busyRenderSlots: number;
+    totalRenderSlots: number;
+    busyVoiceSlots: number;
+    totalVoiceSlots: number;
+    qaAvg?: number | null;
+    hostDiskFreeGib?: number | null;
+    hostDiskUsedPct?: number | null;
+    latestSummary: string;
+    latestSummaryEn: string;
+  };
+  publisher?: {
+    online: boolean;
+    state: "idle" | "running" | "stalled" | "paused";
+    activeTasksCount: number;
+    outboxPending: number;
+    publishedLastHour: number;
+    currentItem?: string | null;
+    batchLabel?: string | null;
+    diskFreeGib?: number | null;
+    diskUsedPct?: number | null;
+    recentSummaries: string[];
+  };
+}
+
 export interface AutoCastV3DashboardSnapshot {
   schema: "opl.autocast.dashboard_snapshot.v3" | (string & {});
   schema_version: string;
@@ -1884,6 +2088,11 @@ export interface AutoCastV3DashboardSnapshot {
   health?: AutoCastV3Health;
   alerts?: AutoCastV3Alert[];
   activity?: AutoCastV3Activity;
+  vault?: AutoCastV3VaultInfo;
+  recent_events?: AutoCastV3RecentEvent[];
+  bottlenecks?: AutoCastV3Bottleneck[];
+  schedules?: AutoCastV3Schedules;
+  overview?: AutoCastV3Overview;
   conservation_check: AutoCastV3ConservationCheck;
   queue_depth: {
     vault_pending: number;
@@ -1913,6 +2122,9 @@ export interface AutoCastV3DashboardSnapshot {
     role: string;
     capabilities?: string[];
     slots?: Record<string, unknown>;
+    runtime_manifest_sha256?: string | null;
+    gpu_temp_c?: number | null;
+    mem_used_gib?: number | null;
     status: string;
     last_seen_at?: string;
   }>;
@@ -1983,6 +2195,9 @@ export interface AutoCastView {
   liveFloor?: AutoCastStoredLiveFloorSnapshot | null;
   reconciledSeries: AutoCastReconciledSeries[];
   upgradeCandidates: AutoCastUpgradeCandidate[];
+  topEpisodes?: AutoCastTopEpisodeTrafficItem[];
+  metricsRefreshedAt?: string | null;
+  v3Lanes?: AutoCastV3Lanes;
   history: AutoCastHistoryDay[];
   deadman: AutoCastDeadmanState;
 }
