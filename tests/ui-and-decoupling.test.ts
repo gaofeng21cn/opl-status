@@ -155,22 +155,22 @@ describe("3-Axis Decoupling, Bilingual UI Localization, CLI Init & Zero-Disclosu
       storageVolumes: [
         {
           id: "vol-ai",
-          mount: "/pool/icfs1p",
-          label: "ICFS#2 AI 主工作池",
+          mount: "/pool/work-primary",
+          label: "分布式算力主工作池 #2",
           usedGib: 240000,
           totalGib: 700000,
           usedPct: 34.3,
-          sharedKey: "nfs:ydcloud",
+          sharedKey: "nfs:work-pool-2",
           poolRole: "ai_primary",
         },
         {
           id: "vol-bio",
-          mount: "/pool/icfs2p",
-          label: "ICFS#1 基因/ARGO 活跃池",
+          mount: "/pool/bio-active",
+          label: "分布式基因活跃分析池 #1",
           usedGib: 1700000,
           totalGib: 1800000,
           usedPct: 94.4,
-          sharedKey: "icfs:as13000",
+          sharedKey: "dfs:bio-pool-1",
           poolRole: "bio_active",
         },
         {
@@ -198,7 +198,7 @@ describe("3-Axis Decoupling, Bilingual UI Localization, CLI Init & Zero-Disclosu
         {
           id: "vol-dell",
           mount: "/data",
-          label: "Dell R740XD 冷归档组 (6/6台在线)",
+          label: "企业级冷归档阵列 (6/6台在线)",
           usedGib: 1360000,
           totalGib: 1400000,
           usedPct: 97.1,
@@ -224,8 +224,8 @@ describe("3-Axis Decoupling, Bilingual UI Localization, CLI Init & Zero-Disclosu
           hostName: "gpu-a100-01",
           displayName: "核心训练机 gpu-a100-01",
           roleLabel: "AI 训练与微调",
-          sshCommand: "ssh 10.20.0.9",
-          ip: "10.20.0.9",
+          sshCommand: "ssh 192.0.2.9",
+          ip: "192.0.2.9",
           ok: true,
           state: "operational",
           cpuCoresTotal: 256,
@@ -275,8 +275,8 @@ describe("3-Axis Decoupling, Bilingual UI Localization, CLI Init & Zero-Disclosu
           hostName: "cpu-std-01",
           displayName: "通用 CPU 节点 cpu-std-01",
           roleLabel: "通用 CPU 计算",
-          sshCommand: "ssh 10.20.0.1",
-          ip: "10.20.0.1",
+          sshCommand: "ssh 192.0.2.1",
+          ip: "192.0.2.1",
           ok: true,
           state: "operational",
           cpuCoresTotal: 96,
@@ -299,7 +299,7 @@ describe("3-Axis Decoupling, Bilingual UI Localization, CLI Init & Zero-Disclosu
           aiVramUsedGib: 37.1,
           storageUsedGib: 1974.3,
           storageBreakdown: [
-            { label: "ICFS#1 基因/ARGO 活跃池 (2PB)", usedGib: 1602.1 },
+            { label: "分布式基因活跃分析池 #1 (2PB)", usedGib: 1602.1 },
             { label: "gpu-a100-01:/cache", usedGib: 372.2 },
           ],
           procCount: 4,
@@ -379,7 +379,7 @@ describe("3-Axis Decoupling, Bilingual UI Localization, CLI Init & Zero-Disclosu
 
     const usersHtmlZh = renderUserResourcesSection(snap, pageState, { isSharedCompute: true });
     expect(usersHtmlZh).toContain("user-vol-pills");
-    expect(usersHtmlZh).toContain("ICFS#1 (2PB)");
+    expect(usersHtmlZh).toContain("活跃池#1 (2PB)");
     expect(usersHtmlZh).toContain("&lt; 0.1 GiB · 无独立占盘");
     expect(usersHtmlZh).not.toContain("待统计");
 
@@ -397,7 +397,7 @@ describe("3-Axis Decoupling, Bilingual UI Localization, CLI Init & Zero-Disclosu
     const svcSnap: HomeInfraStoredSnapshot = {
       receivedAt: "2026-12-12T08:30:00Z",
       derivedState: "operational",
-      collectorHost: "ops-mgt-01",
+      collectorHost: "ctrl-node-01",
       collectedAt: "2026-12-12T08:30:00Z",
       sites: [],
       backups: [],
@@ -406,7 +406,7 @@ describe("3-Axis Decoupling, Bilingual UI Localization, CLI Init & Zero-Disclosu
           id: "svc-slurm-ha",
           name: "Slurm 统一调度与记账 (6节点 · 960核)",
           category: "service",
-          ip: "ops-mgt VIP .86",
+          ip: "192.0.2.86",
           ok: true,
           state: "operational",
           summary: "空闲 960/960 核 (6 台) · 运行 0 / 排队 0",
@@ -418,22 +418,22 @@ describe("3-Axis Decoupling, Bilingual UI Localization, CLI Init & Zero-Disclosu
         },
         {
           id: "svc-freeipa-ha",
-          name: "FreeIPA 统一身份双主 HA (ipa-01/02)",
+          name: "FreeIPA 统一身份双主 HA (id-ha-01/02)",
           category: "service",
-          ip: "ops-mgt .82/.83",
+          ip: "192.0.2.82",
           ok: true,
           state: "operational",
           summary: "双主容器在线 · Kerberos / LDAP / HBAC 准入",
           metrics: {
             角色: "统一身份认证",
-            双主副本: "ipa-01 + ipa-02",
+            双主副本: "id-ha-01 + id-ha-02",
           },
         },
         {
           id: "svc-edge-hub",
-          name: "边界出网代理与内网云台 (svc-edge-01)",
+          name: "边界出网代理与内网云台 (edge-gw-01)",
           category: "service",
-          ip: "10.20.0.29",
+          ip: "192.0.2.29",
           ok: true,
           state: "operational",
           summary: "代理 :7890 (4-IP SNAT) 与内网云台在线",
@@ -447,7 +447,7 @@ describe("3-Axis Decoupling, Bilingual UI Localization, CLI Init & Zero-Disclosu
           id: "svc-llm-api",
           name: "公共双模型推理 API (4+4 Blackwell)",
           category: "service",
-          ip: "10.20.0.102",
+          ip: "192.0.2.102",
           ok: true,
           state: "operational",
           summary: "DeepSeek-V4.1 :8001 + GLM-5.3-Flash :8010 就绪",

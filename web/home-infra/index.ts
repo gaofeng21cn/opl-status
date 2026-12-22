@@ -434,12 +434,12 @@ export function renderHomeInfraPage(
 
   const isComputeClusterMode =
     Boolean(shared) ||
-    (snap.pveHosts ?? []).some((h) => (h.gpus?.length ?? 0) > 0) ||
+    ((snap.nodes && snap.nodes.length > 0 ? snap.nodes : snap.pveHosts) ?? []).some((h) => (h.gpus?.length ?? 0) > 0) ||
     (snap.userResources?.length ?? 0) > 0;
 
   let metricRailHtml = "";
   if (isComputeClusterMode) {
-    const allHosts = snap.pveHosts ?? [];
+    const allHosts = Array.isArray(snap.nodes) && snap.nodes.length > 0 ? snap.nodes : (snap.pveHosts ?? []);
     const liveHosts = allHosts.filter((h) => h.ok);
     const activeHostsForSum = liveHosts.length > 0 ? liveHosts : allHosts;
 
@@ -455,8 +455,9 @@ export function renderHomeInfraPage(
             ? Math.max(1, Math.round(h.load1 / (h.cpuPct / 100)))
             : 0;
       totalCpuCores += hostCores;
-      if (hostCores > 0 && typeof h.cpuPct === "number") {
-        usedCpuCores += (hostCores * Math.min(100, Math.max(0, h.cpuPct))) / 100;
+      const effCpuPct = typeof h.cpuUtilPct1m === "number" ? h.cpuUtilPct1m : h.cpuPct;
+      if (hostCores > 0 && typeof effCpuPct === "number") {
+        usedCpuCores += (hostCores * Math.min(100, Math.max(0, effCpuPct))) / 100;
       } else {
         usedCpuCores += Math.max(0, h.load1);
       }
@@ -500,7 +501,7 @@ export function renderHomeInfraPage(
           }
           continue;
         }
-        if (isInferenceService) {
+        if (isInferenceService || String(g.state || "") === "service" || String(g.state || "") === "resident_service") {
           serviceCardsTotal += 1;
           continue;
         }
@@ -510,7 +511,8 @@ export function renderHomeInfraPage(
           typeof g.vramUsedMib === "number" && typeof g.vramTotalMib === "number" && g.vramTotalMib > 0
             ? (g.vramUsedMib / g.vramTotalMib) * 100
             : 0;
-        if (util < 15 && vpct < 15) interactiveCardsIdle += 1;
+        const isFreeCard = g.state ? (String(g.state || "") === "free" || String(g.state || "") === "idle") : (util < 15 && vpct < 15);
+        if (isFreeCard) interactiveCardsIdle += 1;
         if (typeof g.vramUsedMib === "number" && typeof g.vramTotalMib === "number") {
           interactiveVramUsedMib += g.vramUsedMib;
           interactiveVramTotalMib += g.vramTotalMib;

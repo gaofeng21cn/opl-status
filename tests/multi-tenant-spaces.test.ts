@@ -153,7 +153,7 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
           id: "home-gateway",
           name: "Alice Core Gateway",
           category: "gateway",
-          ip: "10.10.0.1",
+          ip: "198.51.100.1",
           ok: true,
           state: "operational",
           summary: "Dual-WAN active",
@@ -162,7 +162,7 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
           id: "r76s-1",
           name: "Alice Edge PVE #1",
           category: "pve",
-          ip: "10.10.0.2",
+          ip: "198.51.100.2",
           ok: true,
           state: "operational",
           summary: "PVE healthy",
@@ -179,8 +179,8 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
           deviceOnline: 12,
           coreDevices: [],
           devices: [
-            { name: "Alice-Core", model: "UDM Pro Max", shortname: "UDMEA4C", status: "online", ip: "10.10.0.1" },
-            { name: "FloorA-Living", model: "U6 Ent IW", shortname: "U6EIW", status: "online", ip: "10.10.0.21" },
+            { name: "Alice-Core", model: "UDM Pro Max", shortname: "UDMEA4C", status: "online", ip: "198.51.100.1" },
+            { name: "FloorA-Living", model: "U6 Ent IW", shortname: "U6EIW", status: "online", ip: "198.51.100.21" },
           ],
         },
         {
@@ -296,7 +296,7 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
               id: "bob-synology",
               name: "Bob Private NAS",
               category: "nas",
-              ip: "172.16.8.10",
+              ip: "203.0.113.10",
               ok: true,
               state: "operational",
               summary: "RAID1 healthy",
@@ -329,8 +329,8 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
     expect((rawVaultRows.results ?? []).length).toBeGreaterThanOrEqual(4);
     for (const row of rawVaultRows.results ?? []) {
       expect(/^v[12]\./.test(row.ciphertext)).toBe(true);
-      expect(row.ciphertext).not.toContain("10.10.0.1");
-      expect(row.ciphertext).not.toContain("172.16.8.10");
+      expect(row.ciphertext).not.toContain("198.51.100.1");
+      expect(row.ciphertext).not.toContain("203.0.113.10");
       expect(row.ciphertext).not.toContain("Alice 主宅核心网");
       expect(row.ciphertext).not.toContain("Bob Private NAS");
     }
@@ -1600,7 +1600,7 @@ describe("Multi-Tenant Private Spaces (OIDC owner_sub + AES-256-GCM Vault + Self
         body: JSON.stringify({
           collectorHost: "scope-node",
           collectedAt: nowIso,
-          localNodes: [{ id: "n1", name: "N1", category: "pve", ip: "10.0.0.5", ok: true, state: "operational", summary: "ok" }],
+          localNodes: [{ id: "n1", name: "N1", category: "pve", ip: "192.0.2.5", ok: true, state: "operational", summary: "ok" }],
           sites: [],
           backups: [],
         }),

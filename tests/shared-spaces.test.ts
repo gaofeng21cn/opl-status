@@ -186,12 +186,12 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
               id: "gpu-4090-01",
               name: "主力算力工作站 4090-01",
               category: "pve",
-              ip: "10.20.0.11",
+              ip: "192.0.2.11",
               ok: true,
               state: "operational",
               summary: "GPU 空闲 · 内存 32%",
               metrics: {
-                管理地址: "10.20.0.11",
+                管理地址: "192.0.2.11",
                 显存空闲: "46 / 48 GiB",
               },
             },
@@ -218,8 +218,8 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
               displayName: "主力算力工作站 4090-01",
               roleLabel: "训练节点",
               sshCommand: "ssh lab-4090-01",
-              serviceSummary: "vLLM 10.20.0.11:8001",
-              ip: "10.20.0.11",
+              serviceSummary: "vLLM 192.0.2.11:8001",
+              ip: "192.0.2.11",
               isCollector: true,
               ok: true,
               state: "operational",
@@ -328,7 +328,7 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
         env,
       )
     ).json() as { spaceView: HomeInfraView };
-    expect(viewerAfterUnhide.spaceView.snapshot?.localNodes[0]?.ip).toBe("10.20.0.11");
+    expect(viewerAfterUnhide.spaceView.snapshot?.localNodes[0]?.ip).toBe("192.0.2.11");
     expect(viewerAfterUnhide.spaceView.snapshot?.pveHosts?.[0]?.sshCommand).toBe("ssh lab-4090-01");
     expect(viewerAfterUnhide.spaceView.tenantSpace).toBeUndefined();
 
@@ -405,8 +405,8 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
           collectorHost: "gpu-4090-01",
           collectedAt: new Date().toISOString(),
           localNodes: [
-            { id: "lan-gateway", name: "局域网默认网关", category: "gateway", ip: "10.20.0.1", ok: true, state: "operational", summary: "GW" },
-            { id: "host-gpu-4090-01", name: "GPU-01 (2x4090)", category: "pve", ip: "10.20.0.11", ok: true, state: "operational", summary: "空闲 2/2" },
+            { id: "lan-gateway", name: "局域网默认网关", category: "gateway", ip: "192.0.2.1", ok: true, state: "operational", summary: "GW" },
+            { id: "host-gpu-4090-01", name: "GPU-01 (2x4090)", category: "pve", ip: "192.0.2.11", ok: true, state: "operational", summary: "空闲 2/2" },
           ],
           sites: [{ id: "primary-home", name: "课题组计算资源池", model: "Linux", connected: true, state: "operational", deviceTotal: 2, deviceOnline: 2, coreDevices: [], devices: [] }],
           backups: [],
@@ -417,7 +417,7 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
               hostName: "gpu-4090-01",
               displayName: "GPU-01 (2x4090)",
               roleLabel: "训练节点",
-              ip: "10.20.0.11",
+              ip: "192.0.2.11",
               ok: true,
               state: "operational",
               load1: 1.1,
@@ -446,8 +446,8 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
           collectorHost: "gpu-a100-02",
           collectedAt: new Date().toISOString(),
           localNodes: [
-            { id: "lan-gateway", name: "局域网默认网关", category: "gateway", ip: "10.20.0.1", ok: true, state: "operational", summary: "GW" },
-            { id: "host-gpu-a100-02", name: "GPU-02 (4xA100)", category: "pve", ip: "10.20.0.12", ok: true, state: "operational", summary: "高负载" },
+            { id: "lan-gateway", name: "局域网默认网关", category: "gateway", ip: "192.0.2.1", ok: true, state: "operational", summary: "GW" },
+            { id: "host-gpu-a100-02", name: "GPU-02 (4xA100)", category: "pve", ip: "192.0.2.12", ok: true, state: "operational", summary: "高负载" },
           ],
           sites: [{ id: "primary-home", name: "课题组计算资源池", model: "Linux", connected: true, state: "operational", deviceTotal: 2, deviceOnline: 2, coreDevices: [], devices: [] }],
           backups: [],
@@ -458,7 +458,7 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
               hostName: "gpu-a100-02",
               displayName: "GPU-02 (4xA100)",
               roleLabel: "大模型预训练",
-              ip: "10.20.0.12",
+              ip: "192.0.2.12",
               ok: true,
               state: "operational",
               load1: 8.2,
@@ -501,10 +501,10 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
           payload: {
             collectorHost: "gpu-4090-01",
             collectedAt: "2026-12-11T08:30:00Z",
-            localNodes: [{ id: "host-gpu-4090-01", name: "GPU-01", category: "pve", ip: "10.20.0.11", ok: true, state: "operational", summary: "OK" }],
+            localNodes: [{ id: "host-gpu-4090-01", name: "GPU-01", category: "pve", ip: "192.0.2.11", ok: true, state: "operational", summary: "OK" }],
             sites: [],
             backups: [],
-            pveHosts: [{ id: "host-gpu-4090-01", nodeId: "host-gpu-4090-01", hostName: "gpu-4090-01", displayName: "GPU-01", roleLabel: "训练", ip: "10.20.0.11", ok: true, state: "operational", load1: 1, load5: 1, load15: 1, memAvailMib: 1000, memTotalMib: 2000, diskUsedPct: 20 }],
+            pveHosts: [{ id: "host-gpu-4090-01", nodeId: "host-gpu-4090-01", hostName: "gpu-4090-01", displayName: "GPU-01", roleLabel: "训练", ip: "192.0.2.11", ok: true, state: "operational", load1: 1, load5: 1, load15: 1, memAvailMib: 1000, memTotalMib: 2000, diskUsedPct: 20 }],
           },
         },
         "gpu-a100-02": {
@@ -513,10 +513,10 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
           payload: {
             collectorHost: "gpu-a100-02",
             collectedAt: "2026-12-11T08:58:00Z",
-            localNodes: [{ id: "host-gpu-a100-02", name: "GPU-02", category: "pve", ip: "10.20.0.12", ok: true, state: "operational", summary: "OK" }],
+            localNodes: [{ id: "host-gpu-a100-02", name: "GPU-02", category: "pve", ip: "192.0.2.12", ok: true, state: "operational", summary: "OK" }],
             sites: [],
             backups: [],
-            pveHosts: [{ id: "host-gpu-a100-02", nodeId: "host-gpu-a100-02", hostName: "gpu-a100-02", displayName: "GPU-02", roleLabel: "训练", ip: "10.20.0.12", ok: true, state: "operational", load1: 1, load5: 1, load15: 1, memAvailMib: 1000, memTotalMib: 2000, diskUsedPct: 20 }],
+            pveHosts: [{ id: "host-gpu-a100-02", nodeId: "host-gpu-a100-02", hostName: "gpu-a100-02", displayName: "GPU-02", roleLabel: "训练", ip: "192.0.2.12", ok: true, state: "operational", load1: 1, load5: 1, load15: 1, memAvailMib: 1000, memTotalMib: 2000, diskUsedPct: 20 }],
           },
         },
       },
@@ -602,12 +602,12 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
             collectorHost: "gpu-01",
             collectedAt: "2026-12-11T09:58:00Z",
             localNodes: [
-              { id: "host-gpu-01", name: "GPU-01", category: "pve", ip: "10.20.0.11", ok: true, state: "operational", summary: "OK" },
+              { id: "host-gpu-01", name: "GPU-01", category: "pve", ip: "192.0.2.11", ok: true, state: "operational", summary: "OK" },
             ],
             sites: [],
             backups: [],
             storageVolumes: [
-              { id: "vol-nas", mount: "nfs://nas/datasets", label: "共享数据集 NAS", usedGib: 28000, totalGib: 40000, usedPct: 70, sharedKey: "nfs4:10.20.0.20:datasets" },
+              { id: "vol-nas", mount: "nfs://nas/datasets", label: "共享数据集 NAS", usedGib: 28000, totalGib: 40000, usedPct: 70, sharedKey: "nfs4:192.0.2.20:datasets" },
               { id: "vol-nvme", mount: "nvme0", label: "NVMe 暂存", usedGib: 1200, totalGib: 2000, usedPct: 60 },
             ],
             userResources: [
@@ -651,13 +651,13 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
             collectorHost: "ppu-02",
             collectedAt: "2026-12-11T09:59:00Z",
             localNodes: [
-              { id: "host-ppu-02", name: "PPU-02", category: "pve", ip: "10.20.0.12", ok: true, state: "operational", summary: "OK" },
+              { id: "host-ppu-02", name: "PPU-02", category: "pve", ip: "192.0.2.12", ok: true, state: "operational", summary: "OK" },
             ],
             sites: [],
             backups: [],
             storageVolumes: [
               // Same 40 TiB shared NFS volume mounted on node 2 -> must NOT double-count!
-              { id: "vol-nas", mount: "nfs://nas/datasets", label: "共享数据集 NAS", usedGib: 28010, totalGib: 40000, usedPct: 70, sharedKey: "nfs4:10.20.0.20:datasets" },
+              { id: "vol-nas", mount: "nfs://nas/datasets", label: "共享数据集 NAS", usedGib: 28010, totalGib: 40000, usedPct: 70, sharedKey: "nfs4:192.0.2.20:datasets" },
               { id: "vol-nvme", mount: "nvme0", label: "NVMe 暂存", usedGib: 800, totalGib: 2000, usedPct: 40 },
             ],
             userResources: [
@@ -687,7 +687,7 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
             collectorHost: "stale-node-03",
             collectedAt: "2026-12-11T08:00:00Z",
             localNodes: [
-              { id: "host-stale-03", name: "Stale-03", category: "pve", ip: "10.20.0.13", ok: true, state: "operational", summary: "OK" },
+              { id: "host-stale-03", name: "Stale-03", category: "pve", ip: "192.0.2.13", ok: true, state: "operational", summary: "OK" },
             ],
             sites: [],
             backups: [],
@@ -803,7 +803,7 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
     expect(clearedJson.spaceView.snapshot).toBeNull();
   });
 
-  it("deduplicates HA VIP collector failovers (ops-mgt-01 -> ops-mgt-02 -> ops-mgt-ha) without duplicating the 4 control-plane service cards or cluster hosts", async () => {
+  it("deduplicates HA VIP collector failovers (ctrl-node-01 -> ctrl-node-02 -> ctrl-node-ha) without duplicating the 4 control-plane service cards or cluster hosts", async () => {
     const db = createTestD1();
     const env = makeEnv(db, {
       TENANT_VAULT_KEY: "ha-failover-vault-master-secret-32chars!",
@@ -834,7 +834,7 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
         new Request(`${env.APP_ORIGIN}/api/spaces/lab-compute/tokens`, {
           method: "POST",
           headers: { Origin: env.APP_ORIGIN, Cookie: adminCookie, "Content-Type": "application/json" },
-          body: JSON.stringify({ label: "ops-mgt-ha-collector" }),
+          body: JSON.stringify({ label: "ctrl-node-ha-collector" }),
         }),
         env,
       )
@@ -844,13 +844,13 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
       collectorHost,
       collectedAt,
       localNodes: [
-        { id: "lab-core-gw", name: "课题组算力内网交换网关", category: "gateway" as const, ip: "10.20.0.1", ok: true, state: "operational" as const, summary: "25GbE" },
-        { id: "svc-slurm-ha", name: "Slurm 统一调度与记账", category: "service" as const, ip: "ops-mgt VIP .86", ok: true, state: "operational" as const, summary: "空闲 960/960 核" },
-        { id: "svc-freeipa-ha", name: "FreeIPA 统一身份双主 HA", category: "service" as const, ip: "ops-mgt .82/.83", ok: true, state: "operational" as const, summary: "双主容器在线" },
-        { id: "svc-edge-hub", name: "边界出网代理与内网云台", category: "service" as const, ip: "10.20.0.29", ok: true, state: "operational" as const, summary: "代理在线" },
-        { id: "svc-llm-api", name: "公共双模型推理 API", category: "service" as const, ip: "10.20.0.14", ok: true, state: "operational" as const, summary: "双模型就绪" },
-        { id: "gpu-node-01", name: "gpu-node-01", category: "pve" as const, ip: "10.20.0.11", ok: true, state: "operational" as const, summary: "16xPPU" },
-        { id: "gpu-node-02", name: "gpu-node-02", category: "pve" as const, ip: "10.20.0.12", ok: true, state: "operational" as const, summary: "8xA100" },
+        { id: "lab-core-gw", name: "课题组算力内网交换网关", category: "gateway" as const, ip: "192.0.2.1", ok: true, state: "operational" as const, summary: "25GbE" },
+        { id: "svc-slurm-ha", name: "Slurm 统一调度与记账", category: "service" as const, ip: "192.0.2.86", ok: true, state: "operational" as const, summary: "空闲 960/960 核" },
+        { id: "svc-freeipa-ha", name: "FreeIPA 统一身份双主 HA", category: "service" as const, ip: "192.0.2.82", ok: true, state: "operational" as const, summary: "双主容器在线" },
+        { id: "svc-edge-hub", name: "边界出网代理与内网云台", category: "service" as const, ip: "192.0.2.29", ok: true, state: "operational" as const, summary: "代理在线" },
+        { id: "svc-llm-api", name: "公共双模型推理 API", category: "service" as const, ip: "192.0.2.14", ok: true, state: "operational" as const, summary: "双模型就绪" },
+        { id: "gpu-node-01", name: "gpu-node-01", category: "pve" as const, ip: "192.0.2.11", ok: true, state: "operational" as const, summary: "16xPPU" },
+        { id: "gpu-node-02", name: "gpu-node-02", category: "pve" as const, ip: "192.0.2.12", ok: true, state: "operational" as const, summary: "8xA100" },
       ],
       sites: [
         {
@@ -867,24 +867,24 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
       ],
       backups: [],
       pveHosts: [
-        { id: "gpu-node-01", nodeId: "gpu-node-01", hostName: "gpu-node-01", displayName: "gpu-node-01", roleLabel: "大模型训练核心", ip: "10.20.0.11", ok: true, state: "operational" as const, load1: 2, load5: 2, load15: 2, memAvailMib: 500000, memTotalMib: 1000000, diskUsedPct: 20 },
-        { id: "gpu-node-02", nodeId: "gpu-node-02", hostName: "gpu-node-02", displayName: "gpu-node-02", roleLabel: "AI 训练与微调", ip: "10.20.0.12", ok: true, state: "operational" as const, load1: 4, load5: 4, load15: 4, memAvailMib: 400000, memTotalMib: 1000000, diskUsedPct: 35 },
+        { id: "gpu-node-01", nodeId: "gpu-node-01", hostName: "gpu-node-01", displayName: "gpu-node-01", roleLabel: "大模型训练核心", ip: "192.0.2.11", ok: true, state: "operational" as const, load1: 2, load5: 2, load15: 2, memAvailMib: 500000, memTotalMib: 1000000, diskUsedPct: 20 },
+        { id: "gpu-node-02", nodeId: "gpu-node-02", hostName: "gpu-node-02", displayName: "gpu-node-02", roleLabel: "AI 训练与微调", ip: "192.0.2.12", ok: true, state: "operational" as const, load1: 4, load5: 4, load15: 4, memAvailMib: 400000, memTotalMib: 1000000, diskUsedPct: 35 },
       ],
     });
 
-    // 1. Direct mergeCollectorSnapshots test against pre-existing vault map containing stale ops-mgt-01 + fresh ops-mgt-02
+    // 1. Direct mergeCollectorSnapshots test against pre-existing vault map containing stale ctrl-node-01 + fresh ctrl-node-02
     const nowMs = Date.parse("2026-12-13T08:00:00Z");
     const legacyMerged = mergeCollectorSnapshots(
       {
-        "ops-mgt-01": {
-          collectorHost: "ops-mgt-01",
+        "ctrl-node-01": {
+          collectorHost: "ctrl-node-01",
           receivedAt: "2026-12-13T02:00:00Z", // 360m stale
-          payload: buildClusterPayload("ops-mgt-01", "2026-12-13T02:00:00Z"),
+          payload: buildClusterPayload("ctrl-node-01", "2026-12-13T02:00:00Z"),
         },
-        "ops-mgt-02": {
-          collectorHost: "ops-mgt-02",
+        "ctrl-node-02": {
+          collectorHost: "ctrl-node-02",
           receivedAt: "2026-12-13T07:59:00Z", // 1m fresh
-          payload: buildClusterPayload("ops-mgt-02", "2026-12-13T07:59:00Z"),
+          payload: buildClusterPayload("ctrl-node-02", "2026-12-13T07:59:00Z"),
         },
       },
       15,
@@ -903,12 +903,12 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
     ]);
     expect(legacyMerged?.derivedState).toBe("operational");
 
-    // 2. End-to-end ingest test: ops-mgt-01 pushes -> VIP fails over / upgrades to ops-mgt-ha
+    // 2. End-to-end ingest test: ctrl-node-01 pushes -> VIP fails over / upgrades to ctrl-node-ha
     await handleHttpRequest(
       new Request(`${env.APP_ORIGIN}/api/ingest/home-infra`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify(buildClusterPayload("ops-mgt-01", "2026-12-13T07:50:00Z")),
+        body: JSON.stringify(buildClusterPayload("ctrl-node-01", "2026-12-13T07:50:00Z")),
       }),
       env,
     );
@@ -916,13 +916,13 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
       new Request(`${env.APP_ORIGIN}/api/ingest/home-infra`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify(buildClusterPayload("ops-mgt-ha", "2026-12-13T08:00:00Z")),
+        body: JSON.stringify(buildClusterPayload("ctrl-node-ha", "2026-12-13T08:00:00Z")),
       }),
       env,
     );
     const failoverJson = (await failoverResp.json()) as { collectorCount: number; collectorHost: string };
     expect(failoverJson.collectorCount).toBe(1);
-    expect(failoverJson.collectorHost).toBe("ops-mgt-ha");
+    expect(failoverJson.collectorHost).toBe("ctrl-node-ha");
   });
 
   it("isolates cloud-target probes from federated LAN collectors (preventing (+1) cascade forking and deadman masking) and marks stale gateway/custom nodes offline uniformly", async () => {
@@ -966,8 +966,8 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
 
     // Seed 2 federated LAN collectors (merged collectorHost = "gpu-02 (+1)")
     for (const [host, ip] of [
-      ["gpu-01", "10.20.0.11"],
-      ["gpu-02", "10.20.0.12"],
+      ["gpu-01", "192.0.2.11"],
+      ["gpu-02", "192.0.2.12"],
     ] as const) {
       await persistTenantHomeInfraSnapshot(
         env,
@@ -976,8 +976,8 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
           collectorHost: host,
           collectedAt: new Date(t0).toISOString(),
           localNodes: [
-            { id: "lan-gateway", name: "内网网关", category: "gateway", ip: "10.20.0.1", ok: true, state: "operational", summary: "GW OK" },
-            { id: "custom-dns", name: "内网 DNS", category: "router", ip: "10.20.0.53", ok: true, state: "operational", summary: "DNS OK" },
+            { id: "lan-gateway", name: "内网网关", category: "gateway", ip: "192.0.2.1", ok: true, state: "operational", summary: "GW OK" },
+            { id: "custom-dns", name: "内网 DNS", category: "router", ip: "192.0.2.53", ok: true, state: "operational", summary: "DNS OK" },
             { id: host, name: host, category: "pve", ip, ok: true, state: "operational", summary: "GPU OK" },
           ],
           sites: [],
@@ -1060,8 +1060,8 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
             collectorHost: "ha-a",
             collectedAt: "2026-12-13T06:00:00Z",
             localNodes: [
-              { id: "lan-gateway", name: "内网网关", category: "gateway", ip: "10.20.0.1", ok: true, state: "operational", summary: "GW" },
-              { id: "custom-nas", name: "自定义存储", category: "nas", ip: "10.20.0.20", ok: true, state: "operational", summary: "NAS" },
+              { id: "lan-gateway", name: "内网网关", category: "gateway", ip: "192.0.2.1", ok: true, state: "operational", summary: "GW" },
+              { id: "custom-nas", name: "自定义存储", category: "nas", ip: "192.0.2.20", ok: true, state: "operational", summary: "NAS" },
             ],
             sites: [],
             backups: [{ name: "每日归档", ok: true, ageHours: 2, sizeBytes: 1024, latestFile: "a.tar.zst", detail: "正常" }],
@@ -1075,8 +1075,8 @@ describe("Five-Mode Status Spaces: Public (View/Admin), Shared Multi-Member (Vie
             collectorHost: "ha-b",
             collectedAt: "2026-12-13T06:10:00Z",
             localNodes: [
-              { id: "lan-gateway", name: "内网网关", category: "gateway", ip: "10.20.0.1", ok: true, state: "operational", summary: "GW" },
-              { id: "custom-nas", name: "自定义存储", category: "nas", ip: "10.20.0.20", ok: true, state: "operational", summary: "NAS" },
+              { id: "lan-gateway", name: "内网网关", category: "gateway", ip: "192.0.2.1", ok: true, state: "operational", summary: "GW" },
+              { id: "custom-nas", name: "自定义存储", category: "nas", ip: "192.0.2.20", ok: true, state: "operational", summary: "NAS" },
             ],
             sites: [],
             backups: [],

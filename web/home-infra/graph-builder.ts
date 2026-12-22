@@ -328,8 +328,9 @@ function buildDynamicGenericHomeGraph(
   };
 
   const columns: VerticalColumnSpec[] = [];
-  const pveById = new Map((snap.pveHosts ?? []).map((h) => [h.nodeId || h.id, h]));
-  const useClusterLaneGrouping = otherLocals.length >= 10 && (snap.pveHosts?.length ?? 0) >= 6;
+  const resolvedHosts = Array.isArray(snap.nodes) && snap.nodes.length > 0 ? snap.nodes : (snap.pveHosts ?? []);
+  const pveById = new Map(resolvedHosts.map((h) => [h.nodeId || h.id, h]));
+  const useClusterLaneGrouping = otherLocals.length >= 10 && resolvedHosts.length >= 6;
 
   if (useClusterLaneGrouping) {
     const svcLocals = otherLocals.filter((n) => n.category === "service");

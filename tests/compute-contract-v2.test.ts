@@ -1,0 +1,370 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { mergeCollectorSnapshots } from "../src/routes/home-infra.ts";
+import { sanitizeHomeInfraViewForSharedSpace } from "../src/tenant/shared-spaces.ts";
+import type { HomeInfraPayload, HomeInfraView } from "../src/types.ts";
+import { renderClusterCoordinationSection, renderStoragePoolsSection } from "../web/home-infra/panels.ts";
+import { setUiLocale } from "../web/shared/i18n.ts";
+
+describe("Compute Snapshot Contract v2 alignment", () => {
+  it("preserves federated 2D hostUsage, merges ownerDetails[], and computes per-domain worst freshness", () => {
+    const nowMs = Date.parse("2026-12-22T06:00:00Z");
+    const colA: HomeInfraPayload = {
+      schemaVersion: 2,
+      collectorHost: "probe-a.example.test",
+      collectedAt: "2026-12-22T05:59:00Z",
+      domains: {
+        compute: { collectedAt: "2026-12-22T05:59:00Z", status: "ok", staleAfterSec: 600 },
+        storage: { collectedAt: "2026-12-22T05:58:00Z", status: "ok", staleAfterSec: 1800 },
+      },
+      hardwareGroups: [
+        { id: "hw-accel", displayName: "Accelerator Pool", kind: "accelerator", nodeIds: ["gpu-node-01"] },
+      ],
+      localNodes: [
+        { id: "gpu-node-01", name: "GPU-01", category: "pve", ip: "192.0.2.11", ok: true, state: "operational", summary: "OK" },
+      ],
+      sites: [],
+      backups: [],
+      nodes: [
+        {
+          id: "gpu-node-01",
+          nodeId: "gpu-node-01",
+          hostName: "gpu-node-01",
+          displayName: "GPU-01",
+          roleLabel: "8x GPU",
+          ip: "192.0.2.11",
+          sshCommand: "ssh 192.0.2.11",
+          serviceSummary: "API 192.0.2.11:8001",
+          ok: true,
+          state: "operational",
+          cpuCoresTotal: 64,
+          cpuUtilPct1m: 25,
+          load1: 16,
+          load5: 12,
+          load15: 10,
+          memAvailMib: 196608,
+          memTotalMib: 262144,
+          diskUsedPct: 30,
+          gpus: [
+            {
+              index: 0,
+              name: "Example-GPU-80G",
+              vendor: "nvidia",
+              state: "active",
+              utilPct: 82,
+              vramUsedMib: 40960,
+              vramTotalMib: 81920,
+              ownerDetails: [{ userId: "alice", displayName: "Alice", vramMib: 40960, source: "cgroup_v2" }],
+            },
+          ],
+        },
+        {
+          id: "gpu-node-03",
+          nodeId: "gpu-node-03",
+          hostName: "gpu-node-03",
+          displayName: "GPU-03",
+          roleLabel: "4x GPU",
+          ip: "192.0.2.13",
+          ok: true,
+          state: "operational",
+          cpuCoresTotal: 32,
+          cpuUtilPct1m: 10,
+          load1: 3,
+          load5: 2,
+          load15: 2,
+          memAvailMib: 98304,
+          memTotalMib: 131072,
+          diskUsedPct: 22,
+        },
+      ],
+      storageVolumes: [
+        {
+          id: "vol-primary",
+          mount: "/mnt/pool-primary",
+          usedGib: 20480,
+          totalGib: 102400,
+          usedPct: 20,
+          sharedKey: "shared:pool-primary",
+          poolRole: "ai_primary",
+          shortTitle: "Pool Primary",
+          fullTitle: "Pool Primary (100.0 TiB)",
+          capacityLabel: "100.0 TiB",
+          healthTag: "scrub:active",
+        },
+      ],
+      userResources: [
+        {
+          userId: "alice",
+          displayName: "Alice",
+          user: "Alice · alice",
+          cpuCoresUsed: 16,
+          cpuPct: 1600,
+          memUsedGib: 48,
+          aiCardCount: 1,
+          aiVramUsedGib: 40,
+          storageUsedGib: 512,
+          procCount: 6,
+          activeHosts: ["gpu-node-01"],
+          hostUsage: {
+            "gpu-node-01": {
+              cpuCores: 16,
+              memGib: 48,
+              gpuCards: 1,
+              gpuVramMib: 40960,
+              procCount: 6,
+              topCommand: "python3",
+              source: "cgroup_v2",
+            },
+          },
+        },
+      ],
+    };
+
+    const colB: HomeInfraPayload = {
+      schemaVersion: 2,
+      collectorHost: "probe-b.example.test",
+      collectedAt: "2026-12-22T05:59:30Z",
+      domains: {
+        compute: { collectedAt: "2026-12-22T05:59:30Z", status: "ok", staleAfterSec: 600 },
+        storage: { collectedAt: "2026-12-22T05:45:00Z", status: "degraded", staleAfterSec: 1800, error: "quota lag" },
+      },
+      hardwareGroups: [
+        { id: "hw-accel", displayName: "Accelerator Pool", kind: "accelerator", nodeIds: ["gpu-node-01", "cpu-node-02"] },
+      ],
+      localNodes: [
+        { id: "cpu-node-02", name: "CPU-02", category: "pve", ip: "192.0.2.12", ok: true, state: "operational", summary: "OK" },
+      ],
+      sites: [],
+      backups: [],
+      nodes: [
+        {
+          id: "gpu-node-01",
+          nodeId: "gpu-node-01",
+          hostName: "gpu-node-01",
+          displayName: "GPU-01",
+          roleLabel: "8x GPU",
+          ip: "192.0.2.11",
+          ok: true,
+          state: "operational",
+          cpuCoresTotal: 64,
+          cpuUtilPct1m: 26,
+          load1: 16,
+          load5: 12,
+          load15: 10,
+          memAvailMib: 196608,
+          memTotalMib: 262144,
+          diskUsedPct: 30,
+          gpus: [
+            {
+              index: 0,
+              name: "Example-GPU-80G",
+              vendor: "nvidia",
+              state: "active",
+              utilPct: 84,
+              vramUsedMib: 49152,
+              vramTotalMib: 81920,
+              ownerDetails: [{ userId: "bob", displayName: "Bob", vramMib: 8192, source: "slurm", jobId: "901" }],
+            },
+          ],
+        },
+        {
+          id: "cpu-node-02",
+          nodeId: "cpu-node-02",
+          hostName: "cpu-node-02",
+          displayName: "CPU-02",
+          roleLabel: "128C CPU",
+          ip: "192.0.2.12",
+          ok: true,
+          state: "operational",
+          cpuCoresTotal: 128,
+          cpuUtilPct1m: 50,
+          load1: 64,
+          load5: 60,
+          load15: 58,
+          memAvailMib: 262144,
+          memTotalMib: 524288,
+          diskUsedPct: 20,
+        },
+      ],
+      userResources: [
+        {
+          userId: "alice",
+          displayName: "Alice",
+          user: "Alice · alice",
+          cpuCoresUsed: 32,
+          cpuPct: 3200,
+          memUsedGib: 64,
+          aiCardCount: 0,
+          aiVramUsedGib: 0,
+          storageUsedGib: null,
+          procCount: 12,
+          activeHosts: ["cpu-node-02"],
+          hostUsage: {
+            "cpu-node-02": {
+              cpuCores: 32,
+              memGib: 64,
+              gpuCards: 0,
+              gpuVramMib: 0,
+              procCount: 12,
+              topCommand: "snakemake",
+              source: "cgroup_v2",
+            },
+          },
+        },
+      ],
+    };
+
+    const merged = mergeCollectorSnapshots(
+      {
+        "probe-a": { collectorHost: "probe-a.example.test", receivedAt: "2026-12-22T05:59:05Z", payload: colA },
+        "probe-b": { collectorHost: "probe-b.example.test", receivedAt: "2026-12-22T05:59:35Z", payload: colB },
+      },
+      10,
+      nowMs,
+    )!;
+
+    expect(merged.schemaVersion).toBe(2);
+    expect(merged.domains?.compute?.status).toBe("ok");
+    expect(merged.domains?.storage?.status).toBe("degraded");
+    expect(merged.domains?.storage?.collectedAt).toBe("2026-12-22T05:45:00Z");
+    expect(merged.domains?.storage?.staleAfterSec).toBe(1800);
+    expect(merged.domains?.storage?.error).toBe("quota lag");
+
+    const alice = merged.userResources?.find((u) => u.userId === "alice");
+    expect(alice?.cpuCoresUsed).toBe(48);
+    expect(Object.keys(alice?.hostUsage ?? {}).sort()).toEqual(["cpu-node-02", "gpu-node-01"]);
+    expect(alice?.hostUsage?.["gpu-node-01"]?.cpuCores).toBe(16);
+    expect(alice?.hostUsage?.["cpu-node-02"]?.cpuCores).toBe(32);
+
+    const gpu0 = merged.nodes?.find((n) => n.id === "gpu-node-01")?.gpus?.[0];
+    expect(gpu0?.ownerDetails?.map((d) => d.userId).sort()).toEqual(["alice", "bob"]);
+
+    // UI co-displays GPU + per-node CPU usage for Alice on gpu-node-01 (16.0核, not cluster-wide 48.0核) & domain staleness badge
+    setUiLocale("zh-CN");
+    const coordHtml = renderClusterCoordinationSection(merged, { isSharedCompute: true });
+    expect(coordHtml).toContain("Alice · 1卡 40.0G (算力84%) + 16.0核/48G");
+    const poolsHtml = renderStoragePoolsSection(merged, { isSharedCompute: true });
+    expect(poolsHtml).toContain("存储部分降级");
+    expect(poolsHtml).toContain("Pool Primary (100.0 TiB)");
+    expect(poolsHtml).toContain("scrub:active");
+
+    // Viewer IP redaction masks both nodes[] and legacy pveHosts[]
+    const view: HomeInfraView = {
+      tenantSub: "shared:demo",
+      ownerEmail: "demo@example.test",
+      staleThresholdMinutes: 10,
+      staleMinutes: 0.5,
+      isStale: false,
+      overallState: "operational",
+      snapshot: merged,
+      history: [],
+      deadman: { status: "idle", staleSince: null, lastAlertAt: null, lastRecoveryAt: null, recentEvents: [] },
+    };
+    const sanitized = sanitizeHomeInfraViewForSharedSpace(view, {
+      slug: "demo",
+      name: "Demo Cluster",
+      description: "",
+      visibilityMode: "all_authenticated",
+      viewerDomains: [],
+      hideIpForViewers: true,
+      myRole: "viewer",
+      canManage: false,
+      canDelete: false,
+      createdByEmail: "admin@example.test",
+    });
+    expect(sanitized.snapshot?.nodes?.[0]?.ip).toBe("已隐藏");
+    expect(sanitized.snapshot?.nodes?.[0]?.sshCommand).toBeUndefined();
+    expect(sanitized.snapshot?.pveHosts?.[0]?.ip).toBe("已隐藏");
+    expect(sanitized.snapshot?.pveHosts?.[0]?.sshCommand).toBeUndefined();
+  });
+
+  it("maintains 100% v1 backward compatibility when schemaVersion is absent", () => {
+    const nowMs = Date.parse("2026-12-22T06:00:00Z");
+    const v1Payload: HomeInfraPayload = {
+      collectorHost: "legacy-node.example.test",
+      collectedAt: "2026-12-22T05:59:00Z",
+      localNodes: [
+        { id: "legacy-1", name: "Legacy 1", category: "pve", ip: "192.0.2.50", ok: true, state: "operational", summary: "OK" },
+      ],
+      sites: [],
+      backups: [],
+      pveHosts: [
+        {
+          id: "legacy-1",
+          nodeId: "legacy-1",
+          hostName: "legacy-1",
+          displayName: "Legacy 1",
+          roleLabel: "PVE",
+          ip: "192.0.2.50",
+          ok: true,
+          state: "operational",
+          load1: 1.2,
+          load5: 1.0,
+          load15: 0.8,
+          memAvailMib: 8192,
+          memTotalMib: 16384,
+          diskUsedPct: 40,
+        },
+      ],
+    };
+    const merged = mergeCollectorSnapshots(
+      { "legacy-node": { collectorHost: "legacy-node.example.test", receivedAt: "2026-12-22T05:59:10Z", payload: v1Payload } },
+      10,
+      nowMs,
+    )!;
+    expect(merged.schemaVersion).toBeUndefined();
+    expect(merged.nodes).toBeUndefined();
+    expect(merged.pveHosts?.[0]?.ip).toBe("192.0.2.50");
+  });
+
+  it("emits valid Contract v2 payload and parses Linux cgroup v2 slices with fallback in private-probe.py", () => {
+    const probeScript = path.resolve(__dirname, "../agents/private-probe.py");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "opl-probe-v2-"));
+    try {
+      // Create synthetic Linux cgroup v2 tree for unit verification
+      const cgRoot = path.join(tmpDir, "sys/fs/cgroup");
+      const uidSlice = path.join(cgRoot, "user.slice/user-1001.slice");
+      fs.mkdirSync(uidSlice, { recursive: true });
+      fs.writeFileSync(path.join(cgRoot, "cgroup.controllers"), "cpu memory pids\n");
+      fs.writeFileSync(path.join(uidSlice, "cpu.stat"), "usage_usec 240000000\n");
+      fs.writeFileSync(path.join(uidSlice, "memory.current"), String(4 * 1024 * 1024 * 1024) + "\n");
+      fs.writeFileSync(path.join(uidSlice, "pids.current"), "5\n");
+      const stateFile = path.join(tmpDir, "cg-state.json");
+      fs.writeFileSync(
+        stateFile,
+        JSON.stringify({ ts: Date.now() / 1000 - 10, usageUsec: { "1001": 200000000 } }),
+      );
+
+      const pyCode = `
+import importlib.util, json, os
+from pathlib import Path
+os.environ["PROBE_DISABLE_GPU"] = "1"
+os.environ["PROBE_DISABLE_USER_STORAGE"] = "1"
+spec = importlib.util.spec_from_file_location("private_probe", ${JSON.stringify(probeScript)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.ping_or_tcp_ms = lambda *a, **k: 0.4
+mod.tcp_rtt_ms = lambda *a, **k: 8.5
+payload = mod.build_payload()
+os.environ["PROBE_CGROUP_STATE_FILE"] = ${JSON.stringify(stateFile)}
+mod.ROOT_FS = Path(${JSON.stringify(tmpDir)})
+cg_stats = mod.collect_linux_cgroup_v2_user_stats({"researcher"}, {1001: "researcher"})
+print(json.dumps({"payload": payload, "cg": cg_stats}))
+`;
+      const out = JSON.parse(execFileSync("python3", ["-c", pyCode], { encoding: "utf-8", timeout: 15000 }));
+      expect(out.payload.schemaVersion).toBe(2);
+      expect(out.payload.domains.compute.status).toBe("ok");
+      expect(Array.isArray(out.payload.nodes)).toBe(true);
+      expect(Array.isArray(out.payload.hardwareGroups)).toBe(true);
+      expect(out.payload.storageVolumes[0].shortTitle).toBeTruthy();
+      expect(out.cg.researcher.source).toBe("cgroup_v2");
+      expect(out.cg.researcher.cpuPct).toBeGreaterThan(300);
+      expect(out.cg.researcher.rssKib).toBe(4 * 1024 * 1024);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

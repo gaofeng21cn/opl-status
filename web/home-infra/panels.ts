@@ -1,6 +1,9 @@
 import type {
   HealthState,
+  HomeInfraDomainStatus,
+  HomeInfraGpuVital,
   HomeInfraPveHostVitals,
+  HomeInfraUserHostUsage,
   HomeInfraSiteDevice,
   HomeInfraStorageVolume,
   HomeInfraStoredSnapshot,
@@ -803,8 +806,115 @@ function stripRedundantHostPrefix(rawLabel: string, hostName?: string): string {
 }
 
 function formatScratchVolChipLabel(vol: HomeInfraStorageVolume): string {
-  const cleanInner = localizeDynamicText(stripRedundantHostPrefix(vol.label, vol.hostName));
+  const baseLabel = vol.shortTitle || vol.label || vol.id;
+  const cleanInner = localizeDynamicText(stripRedundantHostPrefix(baseLabel, vol.hostName));
   return vol.hostName ? `${vol.hostName}:${cleanInner}` : cleanInner;
+}
+
+function resolveSnapshotHosts(snap: HomeInfraStoredSnapshot): HomeInfraPveHostVitals[] {
+  return Array.isArray(snap.nodes) && snap.nodes.length > 0
+    ? snap.nodes
+    : Array.isArray(snap.pveHosts)
+      ? snap.pveHosts
+      : [];
+}
+
+function classifyGpuCardState(
+  g: HomeInfraGpuVital,
+  isInferenceService: boolean,
+): "service" | "free" | "hold" | "active" | "reserved" | "offline" {
+  if (isInferenceService) return "service";
+  const rawSt = String(g.state || "");
+  if (rawSt) {
+    if (rawSt === "service" || rawSt === "resident_service") return "service";
+    if (rawSt === "free" || rawSt === "idle") return "free";
+    if (rawSt === "hold") return "hold";
+    if (rawSt === "reserved") return "reserved";
+    if (rawSt === "offline") return "offline";
+    return "active";
+  }
+  const util = typeof g.utilPct === "number" ? g.utilPct : 0;
+  const vu = typeof g.vramUsedMib === "number" ? g.vramUsedMib : 0;
+  const vt = typeof g.vramTotalMib === "number" ? g.vramTotalMib : 0;
+  const vpct = vt > 0 ? (vu / vt) * 100 : 0;
+  if (util < 15 && vpct < 15) return "free";
+  if (util <= 5 && (vpct >= 15 || vu >= 2048)) return "hold";
+  return "active";
+}
+
+function extractGpuCardOwners(
+  g: HomeInfraGpuVital,
+  fallbackVramMib: number,
+): Array<{ userKey: string; label: string; gib: number; serviceName?: string }> {
+  if (Array.isArray(g.ownerDetails) && g.ownerDetails.length > 0) {
+    return g.ownerDetails
+      .filter((od) => od && (od.userId || od.displayName || od.serviceName))
+      .map((od) => {
+        const uid = String(od.userId || od.serviceName || od.displayName || "").trim();
+        const disp = String(od.displayName || od.serviceName || od.userId || uid).trim();
+        const gib = typeof od.vramMib === "number" && od.vramMib > 0 ? od.vramMib / 1024 : fallbackVramMib / 1024;
+        return {
+          userKey: uid.toLowerCase(),
+          label: disp,
+          gib,
+          ...(od.serviceName ? { serviceName: od.serviceName } : {}),
+        };
+      });
+  }
+  if (Array.isArray(g.owners) && g.owners.length > 0) {
+    return g.owners.map((raw) => {
+      const parsed = parseOwnerToken(raw);
+      return {
+        userKey: parsed.user.toLowerCase(),
+        label: parsed.user,
+        gib: parsed.gib || fallbackVramMib / 1024,
+      };
+    });
+  }
+  return [];
+}
+
+function resolveUserUsageOnHost(
+  u: HomeInfraUserResourceUsage,
+  host: HomeInfraPveHostVitals,
+): HomeInfraUserHostUsage | null {
+  const candidates = [host.id, host.nodeId, host.hostName, host.collectorHost].filter(Boolean) as string[];
+  if (u.hostUsage && typeof u.hostUsage === "object") {
+    for (const key of candidates) {
+      if (u.hostUsage[key]) return u.hostUsage[key]!;
+    }
+    const lowerMap = new Map(Object.entries(u.hostUsage).map(([k, v]) => [k.toLowerCase(), v]));
+    for (const key of candidates) {
+      const hit = lowerMap.get(key.toLowerCase());
+      if (hit) return hit;
+    }
+    return null;
+  }
+  const keySet = new Set(candidates);
+  if (u.activeHosts.some((ah) => keySet.has(ah))) {
+    return {
+      cpuCores: u.cpuCoresUsed,
+      memGib: u.memUsedGib,
+      gpuCards: u.aiCardCount,
+      gpuVramMib: u.aiVramUsedGib * 1024,
+      procCount: u.procCount,
+      ...(u.topCommand ? { topCommand: u.topCommand } : {}),
+    };
+  }
+  return null;
+}
+
+function renderDomainStalenessBadge(
+  dom: HomeInfraDomainStatus | undefined,
+  labelZh: string,
+  labelEn: string,
+): string {
+  if (!dom || dom.status === "ok") return "";
+  const statusZh = dom.status === "stale" ? "数据陈旧" : dom.status === "unavailable" ? "暂不可用" : "部分降级";
+  const statusEn = dom.status === "stale" ? "Stale" : dom.status === "unavailable" ? "Unavailable" : "Degraded";
+  return `<span class="badge badge-warn mono" title="${esc(dom.error || dom.collectedAt || "")}">${esc(
+    tr(`${labelZh}${statusZh}`, `${labelEn} ${statusEn}`),
+  )}</span>`;
 }
 
 function parseOwnerToken(raw: string): { user: string; gib: number } {
@@ -875,7 +985,7 @@ export function renderClusterCoordinationSection(
   snap: HomeInfraStoredSnapshot,
   opts: { isSharedCompute?: boolean; hostFilter?: "all" | "idle_gpu" | "attention" } = {},
 ): string {
-  const hosts = Array.isArray(snap.pveHosts) ? snap.pveHosts : [];
+  const hosts = resolveSnapshotHosts(snap);
   const hasGpuHost = hosts.some((h) => (h.gpus?.length ?? 0) > 0);
   if (hosts.length === 0 || (!opts.isSharedCompute && !hasGpuHost)) {
     return "";
@@ -897,80 +1007,97 @@ export function renderClusterCoordinationSection(
     let totalVramMib = 0;
     let utilSum = 0;
 
-    const activeByOwner = new Map<string, { cards: number; gib: number; maxUtil: number }>();
-    const holdByOwner = new Map<string, { cards: number; gib: number; util: number }>();
+    const activeByOwner = new Map<string, { label: string; cards: number; gib: number; maxUtil: number }>();
+    const holdByOwner = new Map<string, { label: string; cards: number; gib: number; util: number }>();
 
     for (const g of discrete) {
       const util = typeof g.utilPct === "number" ? g.utilPct : 0;
       const vu = typeof g.vramUsedMib === "number" ? g.vramUsedMib : 0;
       const vt = typeof g.vramTotalMib === "number" ? g.vramTotalMib : 0;
-      const vpct = vt > 0 ? (vu / vt) * 100 : 0;
       totalVramMib += vt;
       usedVramMib += vu;
       freeVramMib += Math.max(0, vt - vu);
       utilSum += util;
 
-      if (isInferenceService) {
+      const cardState = classifyGpuCardState(g, isInferenceService);
+      if (cardState === "service") {
         serviceCards += 1;
         continue;
       }
-
-      const isFree = util < 15 && vpct < 15;
-      const isLowUtilHold = !isFree && util <= 5 && (vpct >= 15 || vu >= 2048);
-      if (isFree) {
+      if (cardState === "free") {
         freeCards += 1;
-      } else if (isLowUtilHold) {
+        continue;
+      }
+      const isLowUtilHold = cardState === "hold";
+      if (isLowUtilHold) {
         idleHoldCards += 1;
       }
 
-      if (!isFree && Array.isArray(g.owners) && g.owners.length > 0) {
-        for (const rawOwner of g.owners) {
-          const parsed = parseOwnerToken(rawOwner);
-          if (isLowUtilHold) {
-            const cur = holdByOwner.get(parsed.user) ?? { cards: 0, gib: 0, util };
-            cur.cards += 1;
-            cur.gib += parsed.gib || vu / 1024;
-            cur.util = Math.max(cur.util, util);
-            holdByOwner.set(parsed.user, cur);
-          } else {
-            const cur = activeByOwner.get(parsed.user) ?? { cards: 0, gib: 0, maxUtil: 0 };
-            cur.cards += 1;
-            cur.gib += parsed.gib || vu / 1024;
-            cur.maxUtil = Math.max(cur.maxUtil, util);
-            activeByOwner.set(parsed.user, cur);
-          }
+      const owners = extractGpuCardOwners(g, vu);
+      for (const ow of owners) {
+        if (isLowUtilHold) {
+          const cur = holdByOwner.get(ow.userKey) ?? { label: ow.label, cards: 0, gib: 0, util };
+          cur.cards += 1;
+          cur.gib += ow.gib;
+          cur.util = Math.max(cur.util, util);
+          holdByOwner.set(ow.userKey, cur);
+        } else {
+          const cur = activeByOwner.get(ow.userKey) ?? { label: ow.label, cards: 0, gib: 0, maxUtil: 0 };
+          cur.cards += 1;
+          cur.gib += ow.gib;
+          cur.maxUtil = Math.max(cur.maxUtil, util);
+          activeByOwner.set(ow.userKey, cur);
         }
       }
     }
 
     const avgUtil = discrete.length > 0 ? utilSum / discrete.length : 0;
+    const effCpuPct = typeof h.cpuUtilPct1m === "number" ? h.cpuUtilPct1m : h.cpuPct;
 
     const totalCores =
       typeof h.cpuCoresTotal === "number" && h.cpuCoresTotal > 0
         ? h.cpuCoresTotal
-        : h.load1 > 0 && typeof h.cpuPct === "number" && h.cpuPct > 2
-          ? Math.max(1, Math.round(h.load1 / (h.cpuPct / 100)))
+        : h.load1 > 0 && typeof effCpuPct === "number" && effCpuPct > 2
+          ? Math.max(1, Math.round(h.load1 / (effCpuPct / 100)))
           : 0;
     const usedCores =
-      totalCores > 0 && typeof h.cpuPct === "number"
-        ? (totalCores * Math.min(100, Math.max(0, h.cpuPct))) / 100
+      totalCores > 0 && typeof effCpuPct === "number"
+        ? (totalCores * Math.min(100, Math.max(0, effCpuPct))) / 100
         : Math.max(0, h.load1);
     const freeCores = Math.max(0, Math.round(totalCores - usedCores));
     const freeMemGib = h.memTotalMib > 0 ? Math.max(0, h.memAvailMib / 1024) : 0;
     const totalMemGib = h.memTotalMib > 0 ? h.memTotalMib / 1024 : 0;
 
-    const hostKeySet = new Set([h.hostName, h.collectorHost].filter(Boolean));
+    const hostCpuByUserKey = new Map<string, { label: string; usage: HomeInfraUserHostUsage }>();
+    if (!isInferenceService) {
+      for (const u of users) {
+        const hu = resolveUserUsageOnHost(u, h);
+        if (!hu) continue;
+        const keys = [u.userId, u.account, u.displayName, u.user]
+          .filter(Boolean)
+          .map((s) => String(s).trim().toLowerCase());
+        const primaryKey = keys[0] || u.user.trim().toLowerCase();
+        hostCpuByUserKey.set(primaryKey, { label: u.displayName || u.user, usage: hu });
+        for (const k of keys) {
+          if (!hostCpuByUserKey.has(k)) {
+            hostCpuByUserKey.set(k, { label: u.displayName || u.user, usage: hu });
+          }
+        }
+      }
+    }
     const cpuHeavyUsers = isInferenceService
       ? []
       : users
-          .filter(
-            (u) =>
-              u.activeHosts.some((ah) => hostKeySet.has(ah)) &&
-              !activeByOwner.has(u.user) &&
-              !holdByOwner.has(u.user) &&
-              (u.cpuCoresUsed >= 1 || u.memUsedGib >= 8),
-          )
-          .slice(0, 3);
+          .map((u) => ({ u, hu: resolveUserUsageOnHost(u, h) }))
+          .filter(({ u, hu }) => {
+            if (!hu) return false;
+            const uKeys = [u.userId, u.account, u.displayName, u.user]
+              .filter(Boolean)
+              .map((s) => String(s).trim().toLowerCase());
+            const alreadyGpuOwner = uKeys.some((k) => activeByOwner.has(k) || holdByOwner.has(k));
+            return !alreadyGpuOwner && (hu.cpuCores >= 1 || hu.memGib >= 8);
+          })
+          .slice(0, 4);
 
     let tierRank = 5;
     let statusBadgeHtml = `<span class="badge badge-neutral">${esc(tr("满载运行中", "At Capacity"))}</span>`;
@@ -998,35 +1125,46 @@ export function renderClusterCoordinationSection(
       );
       occupantChips.push(`<span class="inv-kind-pill inv-kind-service mono">${esc(svcText)}</span>`);
     }
-    for (const [uname, info] of holdByOwner.entries()) {
-      const dispUser = localizeDynamicText(uname);
+    for (const [ukey, info] of holdByOwner.entries()) {
+      const dispUser = localizeDynamicText(info.label);
+      const coCpu = hostCpuByUserKey.get(ukey)?.usage;
+      const cpuSuffix =
+        coCpu && (coCpu.cpuCores >= 1 || coCpu.memGib >= 8)
+          ? tr(` + ${coCpu.cpuCores.toFixed(1)}核/${coCpu.memGib.toFixed(0)}G`, ` + ${coCpu.cpuCores.toFixed(1)}c/${coCpu.memGib.toFixed(0)}G`)
+          : "";
       occupantChips.push(
-        `<span class="badge badge-warn mono" title="${esc(tr("显存已占用但算力利用率 ≤5%，可联系该成员确认是否释放", "VRAM allocated with <=5% compute utilization; contact owner to coordinate release"))}">${esc(
+        `<span class="badge badge-warn mono" title="${esc(tr("显存已占用但算力利用率低，可联系该成员确认是否释放", "VRAM allocated with low compute utilization; contact owner to coordinate release"))}">${esc(
           tr(
-            `${dispUser} · 占${info.cards}卡 ${info.gib.toFixed(1)}G (算力${info.util.toFixed(0)}%·可协调)`,
-            `${dispUser} · ${info.cards} GPU ${info.gib.toFixed(1)}G (util ${info.util.toFixed(0)}% · idle hold)`,
+            `${dispUser} · 占${info.cards}卡 ${info.gib.toFixed(1)}G (算力${info.util.toFixed(0)}%·可协调)${cpuSuffix}`,
+            `${dispUser} · ${info.cards} GPU ${info.gib.toFixed(1)}G (util ${info.util.toFixed(0)}% · idle hold)${cpuSuffix}`,
           ),
         )}</span>`,
       );
     }
-    for (const [uname, info] of activeByOwner.entries()) {
-      const dispUser = localizeDynamicText(uname);
+    for (const [ukey, info] of activeByOwner.entries()) {
+      const dispUser = localizeDynamicText(info.label);
+      const coCpu = hostCpuByUserKey.get(ukey)?.usage;
+      const cpuSuffix =
+        coCpu && (coCpu.cpuCores >= 1 || coCpu.memGib >= 8)
+          ? tr(` + ${coCpu.cpuCores.toFixed(1)}核/${coCpu.memGib.toFixed(0)}G`, ` + ${coCpu.cpuCores.toFixed(1)}c/${coCpu.memGib.toFixed(0)}G`)
+          : "";
       occupantChips.push(
         `<span class="badge badge-neutral mono">${esc(
           tr(
-            `${dispUser} · ${info.cards}卡 ${info.gib.toFixed(1)}G (算力${info.maxUtil.toFixed(0)}%)`,
-            `${dispUser} · ${info.cards} GPU ${info.gib.toFixed(1)}G (util ${info.maxUtil.toFixed(0)}%)`,
+            `${dispUser} · ${info.cards}卡 ${info.gib.toFixed(1)}G (算力${info.maxUtil.toFixed(0)}%)${cpuSuffix}`,
+            `${dispUser} · ${info.cards} GPU ${info.gib.toFixed(1)}G (util ${info.maxUtil.toFixed(0)}%)${cpuSuffix}`,
           ),
         )}</span>`,
       );
     }
-    for (const u of cpuHeavyUsers) {
-      const dispUser = localizeDynamicText(u.user);
+    for (const { u, hu } of cpuHeavyUsers) {
+      if (!hu) continue;
+      const dispUser = localizeDynamicText(u.displayName || u.user);
       occupantChips.push(
         `<span class="badge badge-neutral mono">${esc(
           tr(
-            `${dispUser} · ${u.cpuCoresUsed.toFixed(1)}核/${u.memUsedGib.toFixed(0)}G${u.topCommand ? ` (${u.topCommand})` : ""}`,
-            `${dispUser} · ${u.cpuCoresUsed.toFixed(1)}c/${u.memUsedGib.toFixed(0)}G${u.topCommand ? ` (${u.topCommand})` : ""}`,
+            `${dispUser} · ${hu.cpuCores.toFixed(1)}核/${hu.memGib.toFixed(0)}G${hu.topCommand ? ` (${hu.topCommand})` : ""}`,
+            `${dispUser} · ${hu.cpuCores.toFixed(1)}c/${hu.memGib.toFixed(0)}G${hu.topCommand ? ` (${hu.topCommand})` : ""}`,
           ),
         )}</span>`,
       );
@@ -1111,7 +1249,7 @@ export function renderClusterCoordinationSection(
             const sshBtnHtml = showSshBtn
               ? `<button type="button" class="btn-copy-ssh mono" data-copy-text="${esc(row.host.sshCommand!)}" title="${esc(tr("一键复制 SSH 登录命令", "Copy SSH login command"))}">${esc(row.host.sshCommand!)}</button>`
               : "";
-            const isSlurmHost = /slurm/i.test(row.host.roleLabel ?? "");
+            const isSlurmHost = Boolean(row.host.scheduler?.partitions?.length) || /slurm/i.test(row.host.roleLabel ?? "");
             const slurmPillHtml = isSlurmHost
               ? `<span class="inv-kind-pill inv-kind-lxc mono" title="${esc(tr("已纳管至 Slurm 统一作业队列，推荐通过 sbatch / srun 投递多核任务", "Managed by Slurm unified scheduler; submit multi-core jobs via sbatch / srun"))}">sbatch / srun</span>`
               : "";
@@ -1151,6 +1289,8 @@ export function renderClusterCoordinationSection(
           <p class="region-subtitle">${esc(tr("按可用空闲资源优先排序，直接展示哪台机器现在能上任务、一键复制 SSH 直连命令，并把公共推理网关与交互训练池清晰解耦", "Ranked by available free capacity with one-click SSH copy, separating dedicated public inference gateways from interactive training nodes"))}</p>
         </div>
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          ${renderDomainStalenessBadge(snap.domains?.compute, "算力", "Compute")}
+          ${renderDomainStalenessBadge(snap.domains?.scheduler, "调度", "Scheduler")}
           ${hostFilterPillsHtml}
           <span class="badge ${totalFreeCards > 0 ? "badge-ok" : "badge-neutral"}">${esc(tr(`立即可用 ${totalFreeCards} 训练卡`, `${totalFreeCards} Training GPUs Free`))}</span>
           ${totalHoldCards > 0 ? `<span class="badge badge-warn">${esc(tr(`低算力占显存 ${totalHoldCards} 卡（可协调）`, `${totalHoldCards} Idle VRAM Hold (Coordinatable)`))}</span>` : ""}
@@ -1182,7 +1322,7 @@ export function renderStoragePoolsSection(
   const rawVols: HomeInfraStorageVolume[] =
     Array.isArray(snap.storageVolumes) && snap.storageVolumes.length > 0
       ? snap.storageVolumes
-      : (snap.pveHosts ?? []).flatMap((h) =>
+      : resolveSnapshotHosts(snap).flatMap((h) =>
           (h.storageVolumes ?? []).map((v) => ({ ...v, hostName: v.hostName ?? h.hostName })),
         );
   if (rawVols.length === 0) return "";
@@ -1202,7 +1342,7 @@ export function renderStoragePoolsSection(
     const isTieredPool = Boolean(v.sharedKey) || Boolean(v.poolRole && v.poolRole !== "local_scratch");
     if (isTieredPool) {
       poolVols.push(v);
-    } else if (v.mount !== "/" && v.label !== ROOT_VOLUME_CN) {
+    } else if (v.mount !== "/" && (v.label || v.shortTitle) !== ROOT_VOLUME_CN) {
       scratchVols.push(v);
     }
   }
@@ -1232,10 +1372,17 @@ export function renderStoragePoolsSection(
     const isHighActive = !isReadOnly && (v.poolRole === "bio_active" || v.usedPct >= 85);
     const cardToneCls = v.poolRole === "ai_primary" ? "is-primary" : isHighActive ? "is-restricted" : "";
 
-    const rawLabel = v.label || v.id;
-    const healthBracketMatch = /^(.*?)\s*\[([^\]]+)\]\s*$/.exec(rawLabel);
-    const cleanTitle = localizeDynamicText(healthBracketMatch ? healthBracketMatch[1]!.trim() : rawLabel);
-    const healthAlertTag = healthBracketMatch ? healthBracketMatch[2]!.trim() : "";
+    const hasStructuredTitle = Boolean(v.fullTitle || v.shortTitle || typeof v.healthTag === "string");
+    const rawLabel = v.fullTitle || v.shortTitle || v.label || v.id;
+    const healthBracketMatch = hasStructuredTitle ? null : /^(.*?)\s*\[([^\]]+)\]\s*$/.exec(rawLabel);
+    const cleanTitle = localizeDynamicText(
+      hasStructuredTitle ? rawLabel : healthBracketMatch ? healthBracketMatch[1]!.trim() : rawLabel,
+    );
+    const healthAlertTag = hasStructuredTitle
+      ? (v.healthTag ?? "").trim()
+      : healthBracketMatch
+        ? healthBracketMatch[2]!.trim()
+        : "";
 
     const roleBadgeHtml =
       v.poolRole === "ai_primary"
@@ -1320,11 +1467,11 @@ export function renderStoragePoolsSection(
           <h2>${esc(tr("分层存储池准入指引与容量余量", "Tiered Storage Pools & Write Guidance"))}</h2>
           <p class="region-subtitle">${esc(tr("明确展示各存储池当前可写余量与数据落盘准入策略（新数据集写哪里、高水位池限写什么、只读归档挂载点）", "Displays remaining writable capacity and data placement rules across active workspace pools and read-only cold archives"))}</p>
         </div>
-        ${
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${renderDomainStalenessBadge(snap.domains?.storage, "存储", "Storage")}${
           writableFreeTotalGib > 0
             ? `<span class="badge badge-ok">${esc(tr(`共享池可写余量 ${fmtStorageGib(writableFreeTotalGib)}`, `${fmtStorageGib(writableFreeTotalGib)} Writable Shared Free`))}</span>`
             : ""
-        }
+        }</div>
       </div>
       ${poolsLayoutHtml}
       ${scratchStripHtml}
@@ -1602,12 +1749,9 @@ function renderPveHostCard(
         const vramPct = hasVram ? Math.min(100, Math.round((g.vramUsedMib! / g.vramTotalMib!) * 100)) : 0;
         const util = typeof g.utilPct === "number" ? Math.max(0, Math.min(100, g.utilPct)) : 0;
         const barPct = Math.max(util, vramPct);
-        const isIdle = !isInferenceService && util < 15 && vramPct < 15;
-        const isLowUtilHold =
-          !isInferenceService &&
-          !isIdle &&
-          util <= 5 &&
-          (vramPct >= 15 || (typeof g.vramUsedMib === "number" && g.vramUsedMib >= 2048));
+        const cardState = classifyGpuCardState(g, isInferenceService);
+        const isIdle = cardState === "free";
+        const isLowUtilHold = cardState === "hold";
         const isBusy = !isInferenceService && (util >= 75 || vramPct >= 85);
 
         const tileCls = [
@@ -1624,13 +1768,17 @@ function renderPveHostCard(
               ? `NPU #${g.index}`
               : `GPU #${g.index}`;
 
+        const extractedOwners = extractGpuCardOwners(g, typeof g.vramUsedMib === "number" ? g.vramUsedMib : 0);
         const rawSvcSlot =
-          isInferenceService && Array.isArray(g.owners) && g.owners.length > 0 ? g.owners[0]!.trim() : "";
+          cardState === "service"
+            ? (extractedOwners[0]?.serviceName || extractedOwners[0]?.label || (g.owners?.[0] ?? "")).trim()
+            : "";
         const specificSvcSlot =
           rawSvcSlot && !GENERIC_SVC_OWNERS.has(rawSvcSlot) ? localizeDynamicText(rawSvcSlot) : "";
-        const rawFirstOwner = !isInferenceService && Array.isArray(g.owners) && g.owners.length > 0 ? g.owners[0]! : "";
-        const parsedOwner = rawFirstOwner ? parseOwnerToken(rawFirstOwner) : null;
-        const ownerShort = parsedOwner ? localizeDynamicText(parsedOwner.user) : "";
+        const ownerShort =
+          cardState !== "service" && extractedOwners.length > 0
+            ? localizeDynamicText(extractedOwners[0]!.label)
+            : "";
 
         const tagText = isInferenceService
           ? specificSvcSlot || tr("推理常驻", "Service")
@@ -1731,7 +1879,7 @@ function renderPveHostCard(
   const extraVolumes = (host.storageVolumes ?? []).filter((v) => v.mount !== "/" && v.label !== ROOT_VOLUME_CN);
   const extraVolumeMetersHtml = extraVolumes
     .map((v) => {
-      const cleanVolName = localizeDynamicText(stripRedundantHostPrefix(v.label, host.hostName));
+      const cleanVolName = localizeDynamicText(stripRedundantHostPrefix(v.label || v.shortTitle || v.id, host.hostName));
       return `
         <div class="collector-meter-item">
           <div class="collector-meter-label"><span title="${esc(`${v.mount} (${cleanVolName})`)}">${esc(tr("本地卷", "Volume"))} · ${esc(cleanVolName)}</span><span class="mono">${esc(fmtStorageGib(v.usedGib))} / ${esc(fmtStorageGib(v.totalGib))} (${v.usedPct.toFixed(0)}%)</span></div>
@@ -1841,7 +1989,7 @@ export function renderBackupsSection(snap: HomeInfraStoredSnapshot): string {
   const resolved = resolveEffectiveTopology(snap.topologyConfig);
   const isComputeCluster =
     snap.sites[0]?.model === "Shared Compute Cluster" ||
-    (snap.pveHosts ?? []).some((h) => (h.gpus?.length ?? 0) > 0);
+    resolveSnapshotHosts(snap).some((h) => (h.gpus?.length ?? 0) > 0);
   const rightMetaLabel = isComputeCluster
     ? tr("集群快照与冷备校验", "Cluster Snapshot & Archive Check")
     : `${resolved.home.unas.defaultName} · NFS / Snapshot`;
@@ -1888,7 +2036,7 @@ export function renderOpsSplitSection(
 ): string {
   const resolved = resolveEffectiveTopology(snap.topologyConfig);
   const canManageHosts = hi.sharedSpace ? hi.sharedSpace.canManage : true;
-  const hosts = Array.isArray(snap.pveHosts) ? snap.pveHosts : [];
+  const hosts = resolveSnapshotHosts(snap);
   const isComputeCluster =
     Boolean(hi.sharedSpace) ||
     hosts.some((h) => (h.gpus?.length ?? 0) > 0) ||

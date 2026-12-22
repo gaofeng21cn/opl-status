@@ -561,27 +561,36 @@ export function sanitizeHomeInfraViewForSharedSpace(
 
   let snapshot = view.snapshot;
   if (snapshot && meta.hideIpForViewers) {
-    snapshot = {
-      ...snapshot,
-      localNodes: snapshot.localNodes.map((n) => ({
+    const redactHostVitals = <T extends { ip: string; sshCommand?: string; serviceSummary?: string }>(
+      hosts: T[],
+    ): T[] =>
+      hosts.map((h) => ({
+        ...h,
+        ip: "已隐藏",
+        sshCommand: undefined,
+        ...(h.serviceSummary
+          ? {
+              serviceSummary: h.serviceSummary.replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, "已隐藏"),
+            }
+          : {}),
+      }));
+    const redactLocalNodes = <T extends { ip: string; metrics?: Record<string, string | number | boolean | null> }>(
+      nodes: T[],
+    ): T[] =>
+      nodes.map((n) => ({
         ...n,
         ip: "已隐藏",
         metrics: sanitizeMetricsForViewer(n.metrics),
-      })),
-      ...(snapshot.pveHosts
-        ? {
-            pveHosts: snapshot.pveHosts.map((h) => ({
-              ...h,
-              ip: "已隐藏",
-              sshCommand: undefined,
-              ...(h.serviceSummary
-                ? {
-                    serviceSummary: h.serviceSummary.replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, "已隐藏"),
-                  }
-                : {}),
-            })),
-          }
+      }));
+
+    snapshot = {
+      ...snapshot,
+      localNodes: redactLocalNodes(snapshot.localNodes),
+      ...(snapshot.foundationServices
+        ? { foundationServices: redactLocalNodes(snapshot.foundationServices) }
         : {}),
+      ...(snapshot.nodes ? { nodes: redactHostVitals(snapshot.nodes) } : {}),
+      ...(snapshot.pveHosts ? { pveHosts: redactHostVitals(snapshot.pveHosts) } : {}),
       sites: snapshot.sites.map((s) => ({
         ...s,
         ...(s.wanMetrics
