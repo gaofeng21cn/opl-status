@@ -34,6 +34,11 @@ export interface AutoCastPageState {
   liveCategoryFilter?: string | null;
   liveStageFilter?: string | null;
   liveNodeFilter?: string | null;
+  liveAccountFilter?: string | null;
+  livePendingActionFilter?: string | null;
+  livePendingExpanded?: boolean;
+  livePendingSearch?: string;
+  expandedPendingSeriesKey?: string | null;
   selectedLiveEpisodeKey?: string | null;
   liveScheduleAccountFilter?: string | null;
   expandedScheduleDayKey?: string | null;

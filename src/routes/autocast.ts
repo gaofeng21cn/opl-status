@@ -25,6 +25,7 @@ import type {
   AutoCastLiveFloorEpisode,
   AutoCastLiveFloorInPlaceWave,
   AutoCastLiveFloorNode,
+  AutoCastLiveFloorNodeAccountRuntime,
   AutoCastLiveFloorPayload,
   AutoCastLiveFloorPremiereDay,
   AutoCastLiveFloorSlotItem,
@@ -1347,27 +1348,291 @@ function deriveV3RunnerState(v3: AutoCastV3DashboardSnapshot): "idle" | "running
   return "idle";
 }
 
+const V3_ACTION_LABELS: Record<string, { zh: string; en: string; stageId: string; stageIndex: number; cat: AutoCastLiveFloorCategory }> = {
+  build_audio: { zh: "AI 配音合成", en: "AI Voiceover", stageId: "audio", stageIndex: 1, cat: "remake" },
+  build_srt: { zh: "字幕时间轴对齐", en: "Subtitle Alignment", stageId: "srt", stageIndex: 2, cat: "remake" },
+  build_video: { zh: "画面渲染封装", en: "Video Rendering", stageId: "video", stageIndex: 3, cat: "remake" },
+  build_cover: { zh: "封面封装与质检", en: "Cover & QA Seal", stageId: "cover", stageIndex: 4, cat: "remake" },
+  publish_new: { zh: "新片首发", en: "New Premiere", stageId: "publish", stageIndex: 5, cat: "new_publish" },
+  swap_cover: { zh: "原位换封面", en: "Cover Swap", stageId: "publish", stageIndex: 5, cat: "in_place_update" },
+  swap_video: { zh: "原位换视频", en: "Video Swap", stageId: "publish", stageIndex: 5, cat: "in_place_update" },
+  republish_deleted: { zh: "重发修复", en: "Republish Repair", stageId: "publish", stageIndex: 5, cat: "in_place_update" },
+};
+
+const V3_STAGE_WORD_REPLACEMENTS: Array<[RegExp, string, string]> = [
+  [/\bbuild_audio\b/gi, "AI 配音合成", "AI Voiceover"],
+  [/\bbuild_srt\b/gi, "字幕时间轴对齐", "Subtitle Alignment"],
+  [/\bbuild_video\b/gi, "画面渲染封装", "Video Rendering"],
+  [/\bbuild_cover\b/gi, "封面封装与质检", "Cover & QA Seal"],
+  [/\bpublish_new\b/gi, "新片首发", "New Premiere"],
+  [/\bswap_video\b/gi, "原位换视频", "In-Place Video Swap"],
+  [/\bswap_cover\b/gi, "原位换封面", "In-Place Cover Swap"],
+  [/\brepublish_deleted\b/gi, "重发修复", "Republish Repair"],
+];
+
 function mapV3ActionToStageMeta(actionKind: string): { stageId: string; stageIndex: number; label: string; labelEn: string; cat: AutoCastLiveFloorCategory } {
-  switch (actionKind) {
-    case "build_audio":
-      return { stageId: "audio", stageIndex: 2, label: "配音合成", labelEn: "Voiceover", cat: "remake" };
-    case "build_srt":
-      return { stageId: "srt", stageIndex: 3, label: "字幕对齐", labelEn: "Subtitles", cat: "remake" };
-    case "build_video":
-      return { stageId: "video", stageIndex: 4, label: "渲染封装", labelEn: "Render", cat: "remake" };
-    case "build_cover":
-      return { stageId: "cover", stageIndex: 5, label: "封面生成", labelEn: "Cover", cat: "remake" };
-    case "publish_new":
-      return { stageId: "publish", stageIndex: 7, label: "新片首发", labelEn: "Premiere", cat: "new_publish" };
-    case "swap_cover":
-      return { stageId: "publish", stageIndex: 7, label: "原位换封面", labelEn: "Cover Swap", cat: "in_place_update" };
-    case "swap_video":
-      return { stageId: "publish", stageIndex: 7, label: "原位换视频", labelEn: "Video Swap", cat: "in_place_update" };
-    case "republish_deleted":
-      return { stageId: "publish", stageIndex: 7, label: "重发修复", labelEn: "Republish", cat: "in_place_update" };
-    default:
-      return { stageId: "video", stageIndex: 4, label: actionKind || "处理中", labelEn: actionKind || "Processing", cat: "remake" };
+  const hit = V3_ACTION_LABELS[actionKind];
+  if (hit) {
+    return { stageId: hit.stageId, stageIndex: hit.stageIndex, label: hit.zh, labelEn: hit.en, cat: hit.cat };
   }
+  return { stageId: "video", stageIndex: 3, label: actionKind || "处理中", labelEn: actionKind || "Processing", cat: "remake" };
+}
+
+function resolveV3AccountLabels(
+  accountId: string,
+  snap: AutoCastV3DashboardSnapshot,
+): { id: string; displayName: string; displayNameEn: string } {
+  const meta = snap.overview?.accounts_meta?.[accountId];
+  const acct = snap.accounts?.[accountId];
+  const zh = (meta?.display_name || acct?.display_name || accountId).trim();
+  const en = (meta?.display_name_en || acct?.display_name_en || meta?.display_name || acct?.display_name || accountId).trim();
+  return { id: accountId, displayName: zh, displayNameEn: en };
+}
+
+function resolveV3SeriesTitle(seriesId: string, snap: AutoCastV3DashboardSnapshot): string {
+  const clean = seriesId.trim();
+  if (!clean) return "";
+  const hit = (snap.overview?.series || []).find((s) => s.series_id === clean);
+  return hit?.display_name || clean;
+}
+
+function replaceInternalActionTerms(text: string, lang: "zh" | "en"): string {
+  let out = text;
+  for (const [re, zh, en] of V3_STAGE_WORD_REPLACEMENTS) {
+    out = out.replace(re, lang === "zh" ? zh : en);
+  }
+  return out;
+}
+
+function classifyV3Bottleneck(b: { code?: string; kind?: string; level?: string }): "performance" | "error" | "capacity" {
+  if (b.kind === "performance" || b.kind === "error" || b.kind === "capacity") return b.kind;
+  const code = String(b.code || "").toLowerCase();
+  if (code.startsWith("slow_")) return "performance";
+  if (code.startsWith("no_online_") || code.startsWith("capacity_")) return "capacity";
+  return "error";
+}
+
+function normalizeV3StageIdFromActionOrStage(raw: string): string {
+  const clean = String(raw || "").trim().toLowerCase();
+  if (clean === "build_audio" || clean === "audio") return "audio";
+  if (clean === "build_srt" || clean === "srt") return "srt";
+  if (clean === "build_video" || clean === "video") return "video";
+  if (clean === "build_cover" || clean === "cover") return "cover";
+  if (clean === "publish_new" || clean === "swap_video" || clean === "swap_cover" || clean === "republish_deleted" || clean === "publish") {
+    return "publish";
+  }
+  return clean;
+}
+
+function humanizeNodeRole(rawRole: string): { zh: string; en: string } {
+  const tokens = String(rawRole || "")
+    .split(/[+,]/)
+    .map((t) => t.trim().toLowerCase())
+    .filter(Boolean);
+  const zhParts: string[] = [];
+  const enParts: string[] = [];
+  for (const t of tokens) {
+    if (t === "state-hub") {
+      zhParts.push("状态中枢");
+      enParts.push("State Hub");
+    } else if (t === "reconciler") {
+      zhParts.push("调度");
+      enParts.push("Scheduler");
+    } else if (t === "tts-worker" || t === "tts") {
+      zhParts.push("AI 配音");
+      enParts.push("AI Voiceover");
+    } else if (t === "render-worker" || t === "render") {
+      zhParts.push("画面渲染");
+      enParts.push("Render");
+    } else if (t === "publisher") {
+      zhParts.push("平台发布");
+      enParts.push("Publisher");
+    } else {
+      zhParts.push(t);
+      enParts.push(t);
+    }
+  }
+  return {
+    zh: zhParts.length > 0 ? zhParts.join(" · ") : "协同节点",
+    en: enParts.length > 0 ? enParts.join(" · ") : "Worker Node",
+  };
+}
+
+function humanizeEncoder(rawEnc: string): { zh: string; en: string } {
+  const clean = rawEnc.trim().toLowerCase();
+  if (clean === "h264_videotoolbox") return { zh: "硬件编码加速", en: "Hardware Encode" };
+  if (clean === "h264_nvenc") return { zh: "NVIDIA 硬件编码", en: "NVENC Encode" };
+  if (clean === "libx264") return { zh: "CPU 软编码", en: "Software Encode" };
+  return { zh: rawEnc, en: rawEnc };
+}
+
+function parseEpisodeSlugLabel(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const m = /^(\d{1,3})_(.+)$/.exec(trimmed);
+  if (m && m[1] && m[2]) return `第 ${Number(m[1])} 集 · ${m[2].replace(/_/g, " ")}`;
+  return trimmed.replace(/_/g, " ");
+}
+
+function parseDispatchRuntimeState(
+  rawState: string,
+  snap: AutoCastV3DashboardSnapshot,
+): {
+  stateKind: "running" | "cooldown" | "warmup" | "idle";
+  stateLabel: string;
+  stateLabelEn: string;
+  actionLabel: string;
+  actionLabelEn: string;
+  currentItem: string | null;
+} {
+  const st = String(rawState || "idle").trim();
+  const lower = st.toLowerCase();
+  if (st.startsWith("editing_live") || st.startsWith("publishing")) {
+    const isEdit = st.startsWith("editing_live");
+    const ref = st.includes(":") ? st.slice(st.indexOf(":") + 1).trim() : "";
+    let itemLabel: string | null = null;
+    if (ref.includes("/")) {
+      const [serSlug, epSlug] = ref.split("/", 2);
+      const serName = resolveV3SeriesTitle(serSlug || "", snap);
+      const epName = parseEpisodeSlugLabel(epSlug || "");
+      itemLabel = [serName, epName].filter(Boolean).join(" / ") || ref;
+    } else if (ref) {
+      itemLabel = parseEpisodeSlugLabel(ref);
+    }
+    return {
+      stateKind: "running",
+      stateLabel: isEdit ? "换新中" : "发布中",
+      stateLabelEn: isEdit ? "Swapping" : "Publishing",
+      actionLabel: isEdit ? "原位换视频" : "新片首发",
+      actionLabelEn: isEdit ? "Video Swap" : "Premiere",
+      currentItem: itemLabel,
+    };
+  }
+  const warmupMatch = /^warmup_silent_seed_until_(\d{4}-\d{2}-\d{2})/i.exec(st);
+  if (warmupMatch?.[1]) {
+    const dateShort = warmupMatch[1].slice(5);
+    return {
+      stateKind: "warmup",
+      stateLabel: `养号至 ${dateShort}`,
+      stateLabelEn: `Warm-up until ${dateShort}`,
+      actionLabel: "养号静默期",
+      actionLabelEn: "Warm-up Silent",
+      currentItem: null,
+    };
+  }
+  if (lower.includes("cooldown") || lower.includes("14000")) {
+    return {
+      stateKind: "cooldown",
+      stateLabel: "频控冷却",
+      stateLabelEn: "Rate Cooldown",
+      actionLabel: "平台频控冷却中",
+      actionLabelEn: "Platform cooldown",
+      currentItem: null,
+    };
+  }
+  if (lower.includes("pause") || lower.includes("silent")) {
+    return {
+      stateKind: "warmup",
+      stateLabel: "静默待命",
+      stateLabelEn: "Silent Standby",
+      actionLabel: "静默待命",
+      actionLabelEn: "Silent standby",
+      currentItem: null,
+    };
+  }
+  if (lower.includes("run") || lower.includes("edit") || lower.includes("publish")) {
+    return {
+      stateKind: "running",
+      stateLabel: "执行中",
+      stateLabelEn: "Running",
+      actionLabel: "发布处理中",
+      actionLabelEn: "Publishing",
+      currentItem: null,
+    };
+  }
+  return {
+    stateKind: "idle",
+    stateLabel: "待命",
+    stateLabelEn: "Standby",
+    actionLabel: "在线待命",
+    actionLabelEn: "Standby",
+    currentItem: null,
+  };
+}
+
+function computeNextDailyWindowIso(baseIso: string): string {
+  const baseMs = Date.parse(baseIso);
+  const nowMs = Number.isFinite(baseMs) ? baseMs : Date.now();
+  const cstOffsetMs = 8 * 3600 * 1000;
+  const cstDate = new Date(nowMs + cstOffsetMs);
+  const y = cstDate.getUTCFullYear();
+  const m = cstDate.getUTCMonth();
+  const d = cstDate.getUTCDate();
+  const todayTargetMs = Date.UTC(y, m, d, 0, 6, 30) - cstOffsetMs;
+  const targetMs = todayTargetMs > nowMs ? todayTargetMs : todayTargetMs + 24 * 3600 * 1000;
+  return new Date(targetMs).toISOString();
+}
+
+const V3_NODE_STATUS_RANK: Record<string, number> = { online: 3, degraded: 2, sleeping: 1, offline: 0 };
+
+function mergeCanonicalV3Nodes(nodes: AutoCastV3DashboardSnapshot["nodes"]): AutoCastV3DashboardSnapshot["nodes"] {
+  const map = new Map<string, AutoCastV3DashboardSnapshot["nodes"][number]>();
+  for (const n of nodes || []) {
+    const key = String(n.node_id || "").trim().toUpperCase();
+    if (!key) continue;
+    const prev = map.get(key);
+    if (!prev) {
+      map.set(key, {
+        ...n,
+        node_id: key,
+        capabilities: Array.isArray(n.capabilities) ? [...n.capabilities] : [],
+        slots: n.slots && typeof n.slots === "object" ? { ...n.slots } : {},
+      });
+      continue;
+    }
+    const roleSet = new Set<string>();
+    for (const raw of [prev.role, n.role]) {
+      for (const seg of String(raw || "").split(/[+,]/)) {
+        const clean = seg.trim();
+        if (clean) roleSet.add(clean);
+      }
+    }
+    const capSet = new Set<string>([...(prev.capabilities || []), ...(n.capabilities || [])]);
+    const mergedSlots: Record<string, unknown> = { ...(prev.slots || {}) };
+    for (const [k, v] of Object.entries(n.slots || {})) {
+      if (v === null || v === undefined) continue;
+      const pv = mergedSlots[k];
+      if (pv === null || pv === undefined) {
+        mergedSlots[k] = v;
+      } else if (Array.isArray(v)) {
+        mergedSlots[k] = v.length > 0 ? v : Array.isArray(pv) ? pv : v;
+      } else if (typeof v === "object" && typeof pv === "object" && !Array.isArray(pv)) {
+        mergedSlots[k] = { ...(pv as Record<string, unknown>), ...(v as Record<string, unknown>) };
+      } else if (k === "render_ok" || k === "tts_ok") {
+        mergedSlots[k] = Boolean(pv || v);
+      } else if (["render_busy", "render_total", "tts_busy", "tts_total", "publish_busy", "publish_profiles", "outbox_pending"].includes(k)) {
+        mergedSlots[k] = Math.max(Number(pv || 0), Number(v || 0));
+      } else {
+        mergedSlots[k] = v;
+      }
+    }
+    const prevRank = V3_NODE_STATUS_RANK[prev.status] ?? 0;
+    const nextRank = V3_NODE_STATUS_RANK[n.status] ?? 0;
+    const prevTs = Date.parse(prev.last_seen_at || "");
+    const nextTs = Date.parse(n.last_seen_at || "");
+    map.set(key, {
+      ...prev,
+      role: [...roleSet].join("+") || prev.role,
+      capabilities: [...capSet],
+      slots: mergedSlots,
+      runtime_manifest_sha256: prev.runtime_manifest_sha256 || n.runtime_manifest_sha256 || null,
+      gpu_temp_c: prev.gpu_temp_c ?? n.gpu_temp_c ?? null,
+      mem_used_gib: prev.mem_used_gib ?? n.mem_used_gib ?? null,
+      status: nextRank > prevRank ? n.status : prev.status,
+      last_seen_at: Number.isFinite(nextTs) && (!Number.isFinite(prevTs) || nextTs >= prevTs) ? n.last_seen_at : prev.last_seen_at,
+    });
+  }
+  return [...map.values()];
 }
 
 function normalizeV3EpisodeStage(raw: string): AutoCastEpisodeStage {
@@ -1492,6 +1757,7 @@ function projectV3AutoCastView(
         title: e.t || e.id,
         episodeDir: e.id,
         stage,
+        ...(e.act ? { pendingAction: e.act } : {}),
         localStyleId: (s.style_id || "papercut_theatre") as AutoCastStyleId,
         liveStyleId: stage === "live_verified" || stage === "live_outdated" ? ((s.style_id || "papercut_theatre") as AutoCastStyleId) : null,
         tier: "papercut_60s",
@@ -1710,7 +1976,7 @@ function projectV3AutoCastView(
   const pubRecent = (v3.recent_events || [])
     .filter((e) => e.event_type === "published_ack")
     .slice(0, 4)
-    .map((e) => `[${e.action_kind}] ${e.series_display_name || e.series_id} · ${e.title || e.episode_key}`);
+    .map((e) => `[${mapV3ActionToStageMeta(e.action_kind).label}] ${e.series_display_name || e.series_id} · ${e.title || e.episode_key}`);
 
   const v3Lanes: AutoCastV3Lanes = {
     workshop: {
@@ -2209,6 +2475,7 @@ export function normalizeV3SnapshotToLiveFloor(
     return null;
   }
   const snap = raw as unknown as AutoCastV3DashboardSnapshot & { collectorHost?: string; collectedAt?: string };
+  const collectedAtIso = (typeof snap.collectedAt === "string" && snap.collectedAt.trim()) || snap.generated_at || nowIso;
   const cc = snap.conservation_check;
   const qd = snap.queue_depth || { vault_pending: 0, live_pending: 0, active_leases: 0, quarantined: 0 };
   const tp = snap.throughput || { window_min: 60, committed_stages: 0, published_acks: 0, ep_per_hour: 0, by_action: {} };
@@ -2216,83 +2483,175 @@ export function normalizeV3SnapshotToLiveFloor(
   const totalBuildAudio = accts.reduce((acc, a) => acc + Number(a.action_breakdown?.build_audio || 0), 0);
   const totalBuildSrt = accts.reduce((acc, a) => acc + Number(a.action_breakdown?.build_srt || 0), 0);
   const totalBuildVideo = accts.reduce((acc, a) => acc + Number(a.action_breakdown?.build_video || 0), 0);
+  const totalBuildCover = accts.reduce((acc, a) => acc + Number(a.action_breakdown?.build_cover || 0), 0);
   const totalPublishNew = accts.reduce((acc, a) => acc + Number(a.action_breakdown?.publish_new || 0), 0);
-  const totalSwap = accts.reduce(
-    (acc, a) => acc + Number(a.action_breakdown?.swap_video || 0) + Number(a.action_breakdown?.swap_cover || 0),
-    0,
-  );
-  const onlineNodes = (snap.nodes || []).filter((n) => n.status === "online");
+  const totalSwapVideo = accts.reduce((acc, a) => acc + Number(a.action_breakdown?.swap_video || 0), 0);
+  const totalSwapCover = accts.reduce((acc, a) => acc + Number(a.action_breakdown?.swap_cover || 0), 0);
+  const totalRepublish = accts.reduce((acc, a) => acc + Number(a.action_breakdown?.republish_deleted || 0), 0);
+  const totalSwap = totalSwapVideo + totalSwapCover + totalRepublish;
 
-  const bnList = Array.isArray(snap.bottlenecks) ? snap.bottlenecks : [];
-  const bnByStage = new Map<string, (typeof bnList)[number]>();
+  const mergedNodes = mergeCanonicalV3Nodes(snap.nodes || []);
+  const onlineNodes = mergedNodes.filter((n) => n.status === "online");
+
+  const rawBnList = Array.isArray(snap.bottlenecks) ? snap.bottlenecks : [];
+  const bnList = rawBnList.map((b) => {
+    const kind = classifyV3Bottleneck(b);
+    const stageNorm = normalizeV3StageIdFromActionOrStage(String(b.stage || ""));
+    const rawTitleZh = String(b.title || b.code || "");
+    const rawTitleEn = String(b.title_en || b.title || b.code || "");
+    const rawDetailZh = String(b.detail || "");
+    const rawDetailEn = String(b.detail_en || b.detail || "");
+    const cleanTitleZh = replaceInternalActionTerms(rawTitleZh, "zh");
+    const cleanTitleEn = replaceInternalActionTerms(rawTitleEn, "en");
+    const cleanDetailZh = replaceInternalActionTerms(rawDetailZh, "zh");
+    const cleanDetailEn = replaceInternalActionTerms(rawDetailEn, "en");
+    return {
+      ...b,
+      kind,
+      stageNorm,
+      level: (kind === "performance" ? "info" : b.level === "critical" ? "critical" : "warn") as "critical" | "warn" | "info",
+      title: cleanTitleZh,
+      title_en: cleanTitleEn,
+      detail: cleanDetailZh,
+      detail_en: cleanDetailEn,
+    };
+  });
+
+  const bnByStage = new Map<string, typeof bnList>();
   for (const b of bnList) {
-    if (b.stage && !bnByStage.has(b.stage)) bnByStage.set(b.stage, b);
+    if (!b.stageNorm) continue;
+    const arr = bnByStage.get(b.stageNorm) ?? [];
+    arr.push(b);
+    bnByStage.set(b.stageNorm, arr);
   }
 
   const mappedAlerts: AutoCastLiveFloorAlert[] = [
     ...(Array.isArray(snap.alerts) ? snap.alerts : []).map((a) => ({
       id: String(a.code || "v3_alert"),
       level: (a.level === "critical" ? "critical" : a.level === "warn" ? "warn" : "ok") as AutoCastLiveFloorAlert["level"],
-      title: String(a.title || a.code || "Status"),
-      ...(a.title_en ? { titleEn: a.title_en } : {}),
-      detail: String(a.detail || ""),
-      ...(a.detail_en ? { detailEn: a.detail_en } : {}),
+      title: replaceInternalActionTerms(String(a.title || a.code || "Status"), "zh"),
+      ...(a.title_en ? { titleEn: replaceInternalActionTerms(a.title_en, "en") } : {}),
+      detail: replaceInternalActionTerms(String(a.detail || ""), "zh"),
+      ...(a.detail_en ? { detailEn: replaceInternalActionTerms(a.detail_en, "en") } : {}),
       timestamp: snap.generated_at || nowIso,
     })),
-    ...bnList.slice(0, 6).map((b) => ({
+    ...bnList.slice(0, 8).map((b) => ({
       id: String(b.code || "v3_bn"),
-      level: (b.level === "critical" ? "critical" : "warn") as AutoCastLiveFloorAlert["level"],
-      title: String(b.title || b.code || "Bottleneck"),
-      ...(b.title_en ? { titleEn: b.title_en } : {}),
-      detail: String(b.detail || ""),
-      ...(b.detail_en ? { detailEn: b.detail_en } : {}),
+      level: (b.kind === "performance" ? "perf" : b.level === "critical" ? "critical" : "warn") as AutoCastLiveFloorAlert["level"],
+      title: b.title,
+      titleEn: b.title_en,
+      detail: b.detail,
+      detailEn: b.detail_en,
       timestamp: snap.generated_at || nowIso,
     })),
   ].slice(0, 12);
 
   const leasesByNode = new Map<string, Array<Record<string, unknown>>>();
+  const leasesByStage = new Map<string, number>();
   for (const lease of snap.active_leases || []) {
-    const wn = String(lease.worker_node || "worker");
-    const arr = leasesByNode.get(wn) ?? [];
+    const wnRaw = String(lease.worker_node || "worker").trim();
+    const wnKey = wnRaw.toUpperCase();
+    const arr = leasesByNode.get(wnKey) ?? [];
     arr.push(lease);
-    leasesByNode.set(wn, arr);
+    leasesByNode.set(wnKey, arr);
+    const meta = mapV3ActionToStageMeta(String(lease.action_kind || ""));
+    leasesByStage.set(meta.stageId, (leasesByStage.get(meta.stageId) || 0) + 1);
   }
 
-  const liveNodes: AutoCastLiveFloorNode[] = (snap.nodes || []).map((n) => {
+  let sumOnlineTtsBusy = 0;
+  let sumOnlineRenderBusy = 0;
+  let sumPubActiveTasks = 0;
+
+  const liveNodes: AutoCastLiveFloorNode[] = mergedNodes.map((n) => {
     const sl = (n.slots || {}) as Record<string, unknown>;
-    const isPub = String(n.role || "").toLowerCase().includes("publisher");
+    const roleLower = String(n.role || "").toLowerCase();
+    const isPub = roleLower.includes("publisher");
+    const hasRenderCap = roleLower.includes("render") || Boolean(sl.render_ok) || Number(sl.render_total || 0) > 0;
     const renderBusy = Number(sl.render_busy || 0);
     const renderTotal = Number(sl.render_total || (isPub ? 2 : 1));
     const ttsBusy = sl.tts_busy !== undefined ? Number(sl.tts_busy || 0) : null;
     const ttsTotal = sl.tts_total !== undefined ? Number(sl.tts_total || 0) : null;
     const pubActive = Array.isArray(sl.active_tasks) ? (sl.active_tasks as Array<Record<string, unknown>>) : [];
-    const nodeLeases = leasesByNode.get(n.node_id) || [];
+    const nodeLeases = leasesByNode.get(n.node_id.toUpperCase()) || [];
+    const isOnline = n.status === "online";
+
+    if (isOnline) {
+      if (ttsBusy && ttsBusy > 0) sumOnlineTtsBusy += ttsBusy;
+      if (hasRenderCap && renderBusy > 0) sumOnlineRenderBusy += renderBusy;
+      if (isPub && pubActive.length > 0) sumPubActiveTasks += pubActive.length;
+    }
+
+    const accountsRuntimeRaw =
+      sl.accounts_runtime && typeof sl.accounts_runtime === "object"
+        ? (sl.accounts_runtime as Record<string, Record<string, unknown>>)
+        : null;
+    const accountsRuntime: AutoCastLiveFloorNodeAccountRuntime[] = accountsRuntimeRaw
+      ? Object.entries(accountsRuntimeRaw).map(([aid, st]) => {
+          const acctLbl = resolveV3AccountLabels(aid, snap);
+          const parsed = parseDispatchRuntimeState(String(st.dispatch_state || "idle"), snap);
+          const rawCur = typeof st.current_item === "string" && st.current_item.trim() ? st.current_item.trim() : null;
+          return {
+            accountId: aid,
+            displayName: acctLbl.displayName,
+            displayNameEn: acctLbl.displayNameEn,
+            stateKind: parsed.stateKind,
+            stateLabel: parsed.stateLabel,
+            stateLabelEn: parsed.stateLabelEn,
+            currentItem: rawCur || parsed.currentItem,
+            sessionVerified: Number(st.live_edits_verified_in_session || 0),
+            loggedIn: Boolean(st.logged_in_verified),
+          };
+        })
+      : [];
 
     const slotItems: AutoCastLiveFloorSlotItem[] = [
-      ...pubActive.map((t) => ({
-        slotLabel: String(t.slot_label || "PUB"),
-        slotLabelEn: String(t.slot_label || "PUB"),
-        busy: Boolean(t.busy ?? true),
-        accountLabel: t.account_id ? String(t.account_id) : null,
-        accountLabelEn: t.account_id ? String(t.account_id) : null,
-        episodeTitle: String(t.episode_title || "Active item"),
-        episodeTitleEn: String(t.episode_title || "Active item"),
-        actionLabel: String(t.action_label || "Publishing"),
-        actionLabelEn: String(t.action_label || "Publishing"),
-        startedAt: typeof t.started_at === "string" ? t.started_at : null,
-      })),
+      ...pubActive.map((t, idx) => {
+        const aid = String(t.account_id || "");
+        const acctLbl = aid ? resolveV3AccountLabels(aid, snap) : { id: "", displayName: "", displayNameEn: "" };
+        const rawDispatch = String(t.dispatch_state || t.action_label || "");
+        const parsed = parseDispatchRuntimeState(rawDispatch, snap);
+        const seriesName = typeof t.series_id === "string" && t.series_id.trim() ? resolveV3SeriesTitle(t.series_id, snap) : "";
+        const epTitleRaw = typeof t.episode_title === "string" ? t.episode_title.trim() : "";
+        const cleanTitle =
+          epTitleRaw && !epTitleRaw.includes("editing_live") && !epTitleRaw.includes("publishing_")
+            ? [seriesName, parseEpisodeSlugLabel(epTitleRaw)].filter(Boolean).join(" / ") || epTitleRaw
+            : parsed.currentItem || "活跃任务";
+        const cleanTitleEn =
+          epTitleRaw && !epTitleRaw.includes("editing_live") && !epTitleRaw.includes("publishing_")
+            ? cleanTitle
+            : parsed.currentItem || "Active item";
+        const rawAction = String(t.action_kind || t.action_label || "");
+        const mappedAct = V3_ACTION_LABELS[rawAction];
+        return {
+          slotLabel: `发布槽 ${idx + 1}`,
+          slotLabelEn: `Pub ${idx + 1}`,
+          busy: Boolean(t.busy ?? true),
+          accountLabel: acctLbl.displayName || null,
+          accountLabelEn: acctLbl.displayNameEn || null,
+          episodeTitle: cleanTitle,
+          episodeTitleEn: cleanTitleEn,
+          actionLabel: mappedAct?.zh || parsed.actionLabel,
+          actionLabelEn: mappedAct?.en || parsed.actionLabelEn,
+          startedAt: typeof t.started_at === "string" ? t.started_at : null,
+        };
+      }),
       ...nodeLeases.map((l, idx) => {
         const meta = mapV3ActionToStageMeta(String(l.action_kind || ""));
         const epKey = String(l.episode_key || "");
         const parts = epKey.split(":");
+        const aid = String(l.account_id || parts[0] || "");
+        const acctLbl = aid ? resolveV3AccountLabels(aid, snap) : { id: "", displayName: "", displayNameEn: "" };
+        const serDisp = String(l.series_display_name || (parts[1] ? resolveV3SeriesTitle(parts[1], snap) : ""));
+        const epDisp = String(l.title || (parts[2] ? parseEpisodeSlugLabel(parts[2]) : epKey));
+        const combinedTitle = serDisp && !epDisp.includes(serDisp) ? `${serDisp} / ${epDisp}` : epDisp;
         return {
-          slotLabel: `${meta.stageId.toUpperCase()}-${idx + 1}`,
-          slotLabelEn: `${meta.stageId.toUpperCase()}-${idx + 1}`,
+          slotLabel: meta.stageId === "audio" ? `配音 ${idx + 1}` : `工位 ${idx + 1}`,
+          slotLabelEn: meta.stageId === "audio" ? `Voice ${idx + 1}` : `Slot ${idx + 1}`,
           busy: true,
-          accountLabel: parts[0] || null,
-          accountLabelEn: parts[0] || null,
-          episodeTitle: parts[2] || epKey,
-          episodeTitleEn: parts[2] || epKey,
+          accountLabel: acctLbl.displayName || null,
+          accountLabelEn: acctLbl.displayNameEn || null,
+          episodeTitle: combinedTitle,
+          episodeTitleEn: combinedTitle,
           actionLabel: meta.label,
           actionLabelEn: meta.labelEn,
           startedAt: typeof l.claimed_at === "string" ? l.claimed_at : null,
@@ -2300,35 +2659,46 @@ export function normalizeV3SnapshotToLiveFloor(
       }),
     ];
 
+    const roleHum = humanizeNodeRole(n.role);
     const summaryParts: string[] = [];
     const summaryPartsEn: string[] = [];
     if (sl.render_encoder) {
-      summaryParts.push(String(sl.render_encoder));
-      summaryPartsEn.push(String(sl.render_encoder));
+      const enc = humanizeEncoder(String(sl.render_encoder));
+      summaryParts.push(enc.zh);
+      summaryPartsEn.push(enc.en);
     }
     if (typeof sl.render_jobs_completed === "number") {
-      summaryParts.push(`累计渲染 ${sl.render_jobs_completed}`);
+      summaryParts.push(`累计渲染 ${sl.render_jobs_completed} 集`);
       summaryPartsEn.push(`${sl.render_jobs_completed} rendered`);
     }
-    if (typeof sl.outbox_pending === "number") {
-      summaryParts.push(`Outbox ${sl.outbox_pending}`);
-      summaryPartsEn.push(`Outbox ${sl.outbox_pending}`);
+    if (typeof sl.outbox_pending === "number" && sl.outbox_pending > 0) {
+      summaryParts.push(`待回传回执 ${sl.outbox_pending} 笔`);
+      summaryPartsEn.push(`${sl.outbox_pending} receipt(s) queued`);
+    }
+    if (typeof sl.host_disk_free_gib === "number") {
+      summaryParts.push(`磁盘余 ${sl.host_disk_free_gib.toFixed(0)}G`);
+      summaryPartsEn.push(`Disk ${sl.host_disk_free_gib.toFixed(0)}G free`);
+    } else if (typeof sl.disk_free_gib === "number") {
+      summaryParts.push(`磁盘余 ${sl.disk_free_gib.toFixed(0)}G`);
+      summaryPartsEn.push(`Disk ${sl.disk_free_gib.toFixed(0)}G free`);
     }
     if (summaryParts.length === 0) {
-      const capStr = (n.capabilities || []).join(", ") || n.role;
-      summaryParts.push(capStr);
-      summaryPartsEn.push(capStr);
+      summaryParts.push(roleHum.zh);
+      summaryPartsEn.push(roleHum.en);
     }
+
+    const statusChipZh = isOnline ? "在线" : n.status === "sleeping" ? "休眠待命" : "离线";
+    const statusChipEn = isOnline ? "ONLINE" : n.status === "sleeping" ? "SLEEPING" : "OFFLINE";
 
     return {
       nodeId: n.node_id,
       title: n.node_id === "WS-M5" || n.node_id === "WS-4090" || n.node_id === "WS-3090" || n.node_id === "WS-M4MAX" || n.node_id === "PUB-03" ? "" : n.node_id,
       titleEn: n.node_id === "WS-M5" || n.node_id === "WS-4090" || n.node_id === "WS-3090" || n.node_id === "WS-M4MAX" || n.node_id === "PUB-03" ? "" : n.node_id,
-      role: n.role,
-      roleEn: n.role,
-      chipLabel: n.status.toUpperCase(),
-      online: n.status === "online",
-      state: n.status === "online" ? "operational" : n.status === "sleeping" ? "unknown" : "degraded",
+      role: roleHum.zh,
+      roleEn: roleHum.en,
+      chipLabel: statusChipEn,
+      online: isOnline,
+      state: isOnline ? "operational" : n.status === "sleeping" ? "unknown" : "degraded",
       busySlots: isPub ? pubActive.length : renderBusy,
       totalSlots: isPub ? Math.max(Number(sl.publish_profiles || 3), 1) : Math.max(renderTotal, 1),
       ...(ttsTotal && ttsTotal > 0 ? { voiceBusy: ttsBusy ?? 0, voiceTotal: ttsTotal } : {}),
@@ -2340,10 +2710,11 @@ export function normalizeV3SnapshotToLiveFloor(
       ...(typeof sl.vram_used_mib === "number" ? { vramUsedMib: sl.vram_used_mib } : {}),
       ...(typeof sl.vram_total_mib === "number" ? { vramTotalMib: sl.vram_total_mib } : {}),
       ...(typeof n.gpu_temp_c === "number" ? { tempC: n.gpu_temp_c } : typeof sl.gpu_temp_c === "number" ? { tempC: sl.gpu_temp_c } : {}),
-      activeTaskSummary: summaryParts.join(" · "),
+      activeTaskSummary: summaryParts.join(" · ") || statusChipZh,
       activeTaskSummaryEn: summaryPartsEn.join(" · "),
       slotLabels: slotItems.map((si) => si.slotLabel),
       slotItems,
+      ...(accountsRuntime.length > 0 ? { accountsRuntime } : {}),
     };
   });
 
@@ -2364,70 +2735,85 @@ export function normalizeV3SnapshotToLiveFloor(
     ...(snap.active_leases || []).map((l) => {
       const epKey = String(l.episode_key || "");
       const parts = epKey.split(":");
+      const aid = String(l.account_id || parts[0] || "default");
+      const acctLbl = resolveV3AccountLabels(aid, snap);
+      const serTitle = String(l.series_display_name || (parts[1] ? resolveV3SeriesTitle(parts[1], snap) : epKey));
+      const epTitle = String(l.title || (parts[2] ? parseEpisodeSlugLabel(parts[2]) : epKey));
       const meta = mapV3ActionToStageMeta(String(l.action_kind || ""));
       return {
         key: `lease:${String(l.lease_id || epKey)}`,
-        accountId: parts[0] || "default",
-        accountLabel: parts[0] || "default",
-        accountLabelEn: parts[0] || "default",
-        seriesTitle: parts[1] || epKey,
-        seriesTitleEn: parts[1] || epKey,
-        episodeTitle: parts[2] || epKey,
-        episodeTitleEn: parts[2] || epKey,
+        accountId: aid,
+        accountLabel: acctLbl.displayName,
+        accountLabelEn: acctLbl.displayNameEn,
+        seriesTitle: serTitle,
+        seriesTitleEn: serTitle,
+        episodeTitle: epTitle,
+        episodeTitleEn: epTitle,
         category: meta.cat,
-        nodeId: String(l.worker_node || "WS-M5"),
+        nodeId: String(l.worker_node || "WS-M5").toUpperCase(),
         stageIndex: meta.stageIndex,
         stageId: meta.stageId,
         stepLabel: meta.label,
         stepLabelEn: meta.labelEn,
         status: "running" as const,
         startedAt: typeof l.claimed_at === "string" ? l.claimed_at : null,
-        detail: `${meta.label} · ${String(l.worker_node || "")}`,
-        detailEn: `${meta.labelEn} · ${String(l.worker_node || "")}`,
+        detail: `${meta.label} · ${String(l.worker_node || "").toUpperCase()}`,
+        detailEn: `${meta.labelEn} · ${String(l.worker_node || "").toUpperCase()}`,
       };
     }),
     ...liveNodes.flatMap((n) =>
       (n.slotItems || [])
         .filter((si) => si.busy && n.nodeId === "PUB-03")
-        .map((si, idx) => ({
-          key: `pub:${n.nodeId}:${si.accountLabel || idx}`,
-          accountId: si.accountLabel || "default",
-          accountLabel: si.accountLabel || "default",
-          accountLabelEn: si.accountLabel || "default",
-          seriesTitle: "PUB-03",
-          seriesTitleEn: "PUB-03",
-          episodeTitle: si.episodeTitle,
-          episodeTitleEn: si.episodeTitleEn || si.episodeTitle,
-          category: "in_place_update" as const,
-          nodeId: n.nodeId,
-          stageIndex: 7,
-          stageId: "publish",
-          stepLabel: si.actionLabel,
-          stepLabelEn: si.actionLabelEn || si.actionLabel,
-          status: "running" as const,
-          startedAt: si.startedAt || null,
-          detail: si.actionLabel,
-          detailEn: si.actionLabelEn || si.actionLabel,
-        })),
+        .map((si, idx) => {
+          const matchedAcct = accts.find((a) => {
+            const lbl = resolveV3AccountLabels(a.account_id, snap);
+            return lbl.displayName === si.accountLabel || lbl.displayNameEn === si.accountLabelEn;
+          });
+          const aid = matchedAcct?.account_id || "default";
+          const acctLbl = matchedAcct
+            ? resolveV3AccountLabels(matchedAcct.account_id, snap)
+            : { id: aid, displayName: si.accountLabel || aid, displayNameEn: si.accountLabelEn || si.accountLabel || aid };
+          return {
+            key: `pub:${n.nodeId}:${aid}:${idx}`,
+            accountId: aid,
+            accountLabel: acctLbl.displayName,
+            accountLabelEn: acctLbl.displayNameEn,
+            seriesTitle: "发布工位",
+            seriesTitleEn: "Publish Station",
+            episodeTitle: si.episodeTitle,
+            episodeTitleEn: si.episodeTitleEn || si.episodeTitle,
+            category: (si.actionLabelEn === "Premiere" ? "new_publish" : "in_place_update") as AutoCastLiveFloorCategory,
+            nodeId: n.nodeId,
+            stageIndex: 5,
+            stageId: "publish",
+            stepLabel: si.actionLabel,
+            stepLabelEn: si.actionLabelEn || si.actionLabel,
+            status: "running" as const,
+            startedAt: si.startedAt || null,
+            detail: `${si.actionLabel} · 后台原位更新中`,
+            detailEn: `${si.actionLabelEn || si.actionLabel} · Updating in background`,
+          };
+        }),
     ),
   ];
 
   const recentFinished: AutoCastLiveFloorEpisode[] = (snap.recent_events || []).map((ev) => {
     const meta = mapV3ActionToStageMeta(ev.action_kind);
+    const acctLbl = resolveV3AccountLabels(ev.account_id, snap);
     const durStr = typeof ev.duration_ms === "number" ? `${(ev.duration_ms / 1000).toFixed(1)}s` : "";
-    const detailZh = [meta.label, durStr, ev.note_id ? `Note ${ev.note_id.slice(0, 8)}` : ""].filter(Boolean).join(" · ");
+    const detailZh = [meta.label, durStr, ev.note_id ? `笔记 ${ev.note_id.slice(0, 8)}` : ""].filter(Boolean).join(" · ");
     const detailEn = [meta.labelEn, durStr, ev.note_id ? `Note ${ev.note_id.slice(0, 8)}` : ""].filter(Boolean).join(" · ");
     return {
       key: `ev:${ev.event_id}`,
       accountId: ev.account_id,
-      accountLabel: ev.account_id,
-      accountLabelEn: ev.account_id,
+      accountLabel: acctLbl.displayName,
+      accountLabelEn: acctLbl.displayNameEn,
       seriesTitle: ev.series_display_name || ev.series_id,
       seriesTitleEn: ev.series_display_name || ev.series_id,
       episodeTitle: ev.title || ev.episode_key,
       episodeTitleEn: ev.title || ev.episode_key,
       category: meta.cat,
-      nodeId: ev.worker_node || "WS-M5",
+      nodeId: String(ev.worker_node || "WS-M5").toUpperCase(),
       stageIndex: meta.stageIndex,
       stageId: meta.stageId,
       stepLabel: meta.label,
@@ -2442,14 +2828,27 @@ export function normalizeV3SnapshotToLiveFloor(
   });
 
   const workerPools: AutoCastLiveFloorWorkerPool[] = accts.flatMap((a) => {
+    const acctLbl = resolveV3AccountLabels(a.account_id, snap);
     const ab = a.action_breakdown || {};
     const out: AutoCastLiveFloorWorkerPool[] = [];
     const buildRem = Number(ab.build_audio || 0) + Number(ab.build_srt || 0) + Number(ab.build_video || 0) + Number(ab.build_cover || 0);
     if (buildRem > 0 || (a.vault_ready_count ?? 0) > 0) {
+      const remPartsZh = [
+        Number(ab.build_audio || 0) > 0 ? `配音 ${ab.build_audio}` : "",
+        Number(ab.build_srt || 0) > 0 ? `字幕 ${ab.build_srt}` : "",
+        Number(ab.build_video || 0) > 0 ? `渲染 ${ab.build_video}` : "",
+        Number(ab.build_cover || 0) > 0 ? `封面 ${ab.build_cover}` : "",
+      ].filter(Boolean);
+      const remPartsEn = [
+        Number(ab.build_audio || 0) > 0 ? `Voice ${ab.build_audio}` : "",
+        Number(ab.build_srt || 0) > 0 ? `Subtitles ${ab.build_srt}` : "",
+        Number(ab.build_video || 0) > 0 ? `Render ${ab.build_video}` : "",
+        Number(ab.build_cover || 0) > 0 ? `Cover ${ab.build_cover}` : "",
+      ].filter(Boolean);
       out.push({
         poolId: `${a.account_id}-vault`,
-        label: `${a.display_name || a.account_id} · Vault Pipeline`,
-        labelEn: `${a.account_id} · Vault Pipeline`,
+        label: `${acctLbl.displayName} · 片库生产`,
+        labelEn: `${acctLbl.displayNameEn} · Vault Production`,
         nodeId: "WS-M5",
         category: "remake",
         state: buildRem > 0 ? "running" : "completed",
@@ -2457,184 +2856,380 @@ export function normalizeV3SnapshotToLiveFloor(
         completedCount: Math.max(0, a.total_active - a.vault_pending_count),
         totalCount: a.total_active,
         restartCount: 0,
-        currentStageId: Number(ab.build_audio || 0) > 0 ? "audio" : Number(ab.build_srt || 0) > 0 ? "srt" : "video",
-        detail: `audio ${ab.build_audio || 0} · srt ${ab.build_srt || 0} · video ${ab.build_video || 0}`,
-        detailEn: `audio ${ab.build_audio || 0} · srt ${ab.build_srt || 0} · video ${ab.build_video || 0}`,
+        currentStageId: Number(ab.build_audio || 0) > 0 ? "audio" : Number(ab.build_srt || 0) > 0 ? "srt" : Number(ab.build_cover || 0) > 0 ? "cover" : "video",
+        detail: remPartsZh.length > 0 ? `待处理：${remPartsZh.join(" · ")}` : "全部母版已就绪入库",
+        detailEn: remPartsEn.length > 0 ? `Pending: ${remPartsEn.join(" · ")}` : "All masters ready in vault",
       });
     }
-    const swapRem = Number(ab.swap_video || 0) + Number(ab.swap_cover || 0);
+    const swapRem = Number(ab.swap_video || 0) + Number(ab.swap_cover || 0) + Number(ab.republish_deleted || 0);
     if (swapRem > 0) {
+      const swapPartsZh = [
+        Number(ab.swap_video || 0) > 0 ? `换视频 ${ab.swap_video}` : "",
+        Number(ab.swap_cover || 0) > 0 ? `换封面 ${ab.swap_cover}` : "",
+        Number(ab.republish_deleted || 0) > 0 ? `重发 ${ab.republish_deleted}` : "",
+      ].filter(Boolean);
+      const swapPartsEn = [
+        Number(ab.swap_video || 0) > 0 ? `Video ${ab.swap_video}` : "",
+        Number(ab.swap_cover || 0) > 0 ? `Cover ${ab.swap_cover}` : "",
+        Number(ab.republish_deleted || 0) > 0 ? `Republish ${ab.republish_deleted}` : "",
+      ].filter(Boolean);
       out.push({
         poolId: `${a.account_id}-swap`,
-        label: `${a.display_name || a.account_id} · Live Swaps`,
-        labelEn: `${a.account_id} · Live Swaps`,
+        label: `${acctLbl.displayName} · 线上换新`,
+        labelEn: `${acctLbl.displayNameEn} · Live Swaps`,
         nodeId: "PUB-03",
         category: "in_place_update",
-        state: snap.activity?.publisher_online ? "running" : "offline",
+        state: (snap.activity?.publisher_online ?? liveNodes.some((n) => n.nodeId === "PUB-03" && n.online)) ? "running" : "offline",
         workers: 1,
         completedCount: a.aligned_count,
         totalCount: a.aligned_count + swapRem,
         restartCount: 0,
         currentStageId: "publish",
-        detail: `swap_video ${ab.swap_video || 0} · swap_cover ${ab.swap_cover || 0}`,
-        detailEn: `swap_video ${ab.swap_video || 0} · swap_cover ${ab.swap_cover || 0}`,
+        detail: swapPartsZh.join(" · "),
+        detailEn: swapPartsEn.join(" · "),
       });
     }
     return out;
   });
 
-  const inPlaceSchedule: AutoCastLiveFloorInPlaceWave[] = (snap.schedules?.in_place || []).map((w, idx) => ({
-    waveId: w.wave_id,
-    order: idx + 1,
-    accountLabel: w.account_label,
-    accountLabelEn: w.account_id,
-    mediaLabel: "Video/Cover",
-    mediaLabelEn: "Video/Cover",
-    waveTitle: w.wave_title,
-    waveTitleEn: w.wave_title_en || w.wave_title,
-    seriesSummary: `${w.completed}/${w.total}`,
-    seriesSummaryEn: `${w.completed}/${w.total}`,
-    total: w.total,
-    completed: w.completed,
-    readyOnVault: w.ready_on_vault,
-    remaining: w.remaining,
-    status: w.status,
-    statusLabel: w.status === "running" ? "推进中" : w.status === "done" ? "已对齐" : "待命",
-    statusLabelEn: w.status === "running" ? "Running" : w.status === "done" ? "Aligned" : "Standby",
-    machineLabel: "PUB-03",
-    machineLabelEn: "PUB-03",
-    etaLabel: w.eta_label,
-    etaLabelEn: w.eta_label_en || w.eta_label,
-  }));
+  const inPlaceSchedule: AutoCastLiveFloorInPlaceWave[] = (snap.schedules?.in_place || []).map((w, idx) => {
+    const acctLbl = resolveV3AccountLabels(w.account_id, snap);
+    return {
+      waveId: w.wave_id,
+      order: idx + 1,
+      accountLabel: w.account_label || acctLbl.displayName,
+      accountLabelEn: w.account_label_en || acctLbl.displayNameEn,
+      mediaLabel: "视频 / 封面",
+      mediaLabelEn: "Video / Cover",
+      waveTitle: w.wave_title,
+      waveTitleEn: w.wave_title_en || w.wave_title,
+      seriesSummary: `已对齐 ${w.completed} / 共 ${w.total} 集`,
+      seriesSummaryEn: `${w.completed} / ${w.total} aligned`,
+      total: w.total,
+      completed: w.completed,
+      readyOnVault: w.ready_on_vault,
+      remaining: w.remaining,
+      status: w.status === "running" ? "swapping_now" : w.status,
+      statusLabel: w.status === "running" ? "推进中" : w.status === "done" ? "已对齐" : "待命",
+      statusLabelEn: w.status === "running" ? "Running" : w.status === "done" ? "Aligned" : "Standby",
+      machineLabel: "MacBook Pro Core i9 · 独立发布站",
+      machineLabelEn: "MacBook Pro Core i9 · Publish Station",
+      etaLabel: w.eta_label,
+      etaLabelEn: w.eta_label_en || w.eta_label,
+    };
+  });
 
-  const premiereSchedule: AutoCastLiveFloorPremiereDay[] = (snap.schedules?.premiere || []).map((p) => ({
-    dayKey: p.day_key,
-    isoDate: p.iso_date,
-    dayOffset: p.day_offset,
-    dateLabel: p.iso_date,
-    dateLabelEn: p.iso_date,
-    accountId: p.account_id,
-    accountLabel: p.account_label,
-    accountLabelEn: p.account_id,
-    episodeCount: p.episode_count,
-    cumulativeAfter: p.cumulative_after,
-    accountTotalQueued: p.account_total_queued,
-    seriesSummary: p.series_summary,
-    seriesSummaryEn: p.series_summary,
-    firstEpisodeTitle: p.first_episode_title,
-    firstEpisodeTitleEn: p.first_episode_title,
-    lastEpisodeTitle: p.last_episode_title,
-    lastEpisodeTitleEn: p.last_episode_title,
-  }));
+  const premiereSchedule: AutoCastLiveFloorPremiereDay[] = (snap.schedules?.premiere || []).map((p) => {
+    const acctLbl = resolveV3AccountLabels(p.account_id, snap);
+    return {
+      dayKey: p.day_key,
+      isoDate: p.iso_date,
+      dayOffset: p.day_offset,
+      dateLabel: p.iso_date,
+      dateLabelEn: p.iso_date,
+      accountId: p.account_id,
+      accountLabel: p.account_label || acctLbl.displayName,
+      accountLabelEn: p.account_label_en || acctLbl.displayNameEn,
+      episodeCount: p.episode_count,
+      cumulativeAfter: p.cumulative_after,
+      accountTotalQueued: p.account_total_queued,
+      seriesSummary: p.series_summary,
+      seriesSummaryEn: p.series_summary,
+      ...(Array.isArray(p.series_breakdown) && p.series_breakdown.length > 0
+        ? { seriesBreakdown: p.series_breakdown, seriesBreakdownEn: p.series_breakdown }
+        : {}),
+      firstEpisodeTitle: p.first_episode_title,
+      firstEpisodeTitleEn: p.first_episode_title,
+      lastEpisodeTitle: p.last_episode_title,
+      lastEpisodeTitleEn: p.last_episode_title,
+    };
+  });
+
+  const audioActive = Math.max(leasesByStage.get("audio") || 0, sumOnlineTtsBusy);
+  const srtActive = leasesByStage.get("srt") || 0;
+  const coverActive = leasesByStage.get("cover") || 0;
+  const videoActive = Math.max(leasesByStage.get("video") || 0, Math.max(0, sumOnlineRenderBusy - srtActive - coverActive));
+  const pubActiveCount = Math.max(leasesByStage.get("publish") || 0, sumPubActiveTasks);
+
+  const stageDiag = (stageId: string, activeCnt: number, capSlots: number): {
+    bottleneck: boolean;
+    bottleneckKind: "capacity" | "slow" | "error" | null;
+    bottleneckLabel: string | null;
+    bottleneckLabelEn: string | null;
+  } => {
+    const items = bnByStage.get(stageId) || [];
+    if (items.some((x) => x.kind === "error")) {
+      return { bottleneck: true, bottleneckKind: "error", bottleneckLabel: "有报错", bottleneckLabelEn: "ERRORS" };
+    }
+    if (activeCnt > 0 && activeCnt >= capSlots) {
+      return { bottleneck: true, bottleneckKind: "capacity", bottleneckLabel: "满载", bottleneckLabelEn: "FULL" };
+    }
+    if (items.some((x) => x.kind === "performance")) {
+      return { bottleneck: true, bottleneckKind: "slow", bottleneckLabel: "耗时偏高", bottleneckLabelEn: "SLOW AVG" };
+    }
+    return { bottleneck: false, bottleneckKind: null, bottleneckLabel: null, bottleneckLabelEn: null };
+  };
+
+  const avgSecFor = (keys: string[]): number | null => {
+    let best: number | null = null;
+    for (const k of keys) {
+      const ms = tp.by_action?.[k]?.avg_duration_ms;
+      if (typeof ms === "number" && Number.isFinite(ms) && ms > 0) {
+        const s = Math.round(ms / 100) / 10;
+        if (best === null || s > best) best = s;
+      }
+    }
+    return best;
+  };
+
+  const winMin = tp.window_min || 60;
+  const audioDone = Number(tp.by_action?.build_audio?.committed || 0);
+  const srtDone = Number(tp.by_action?.build_srt?.committed || 0);
+  const videoDone = Number(tp.by_action?.build_video?.committed || 0);
+  const coverDone = Number(tp.by_action?.build_cover?.committed || 0);
+  const pubDone = Number(tp.published_acks || 0);
+
+  const audioAvg = avgSecFor(["build_audio"]);
+  const srtAvg = avgSecFor(["build_srt"]);
+  const videoAvg = avgSecFor(["build_video"]);
+  const coverAvg = avgSecFor(["build_cover"]);
+  const pubAvg = avgSecFor(["swap_video", "swap_cover", "publish_new"]);
+
+  const audioDiag = stageDiag("audio", audioActive, totalTtsCap);
+  const srtDiag = stageDiag("srt", srtActive, totalRenderCap);
+  const videoDiag = stageDiag("video", videoActive, totalRenderCap);
+  const coverDiag = stageDiag("cover", coverActive, totalRenderCap);
+  const pubDiag = stageDiag("publish", pubActiveCount, totalPubCap);
+
+  const pubBreakdown = [
+    totalSwapVideo > 0 ? { key: "swap_video", label: "换视频", labelEn: "Video swap", count: totalSwapVideo } : null,
+    totalSwapCover > 0 ? { key: "swap_cover", label: "换封面", labelEn: "Cover swap", count: totalSwapCover } : null,
+    totalPublishNew > 0 ? { key: "publish_new", label: "待首发", labelEn: "Premiere", count: totalPublishNew } : null,
+    totalRepublish > 0 ? { key: "republish_deleted", label: "重发", labelEn: "Republish", count: totalRepublish } : null,
+  ].filter((x): x is { key: string; label: string; labelEn: string; count: number } => Boolean(x));
+
+  const pubSampleNames = runningEpisodes
+    .filter((e) => e.stageId === "publish")
+    .map((e) => e.episodeTitle)
+    .slice(0, 2);
+
+  const vaultSubZh = accts.map((a) => {
+    const lbl = resolveV3AccountLabels(a.account_id, snap);
+    const ready = a.total_active - a.vault_pending_count;
+    return `${lbl.displayName}：${ready} / ${a.total_active}${a.vault_pending_count === 0 ? " ✓" : ""}`;
+  });
+  const vaultSubEn = accts.map((a) => {
+    const lbl = resolveV3AccountLabels(a.account_id, snap);
+    const ready = a.total_active - a.vault_pending_count;
+    return `${lbl.displayNameEn}: ${ready} / ${a.total_active}${a.vault_pending_count === 0 ? " ✓" : ""}`;
+  });
+
+  const alignSubZh = accts.map((a) => {
+    const lbl = resolveV3AccountLabels(a.account_id, snap);
+    return `${lbl.displayName}：${a.aligned_count} / ${a.total_active}${a.aligned_count === a.total_active ? " ✓" : ""}`;
+  });
+  const alignSubEn = accts.map((a) => {
+    const lbl = resolveV3AccountLabels(a.account_id, snap);
+    return `${lbl.displayNameEn}: ${a.aligned_count} / ${a.total_active}${a.aligned_count === a.total_active ? " ✓" : ""}`;
+  });
+
+  const swapSubZh = accts
+    .filter((a) => Number(a.action_breakdown?.swap_video || 0) + Number(a.action_breakdown?.swap_cover || 0) + Number(a.action_breakdown?.republish_deleted || 0) > 0)
+    .map((a) => {
+      const lbl = resolveV3AccountLabels(a.account_id, snap);
+      const ab = a.action_breakdown || {};
+      const parts = [
+        Number(ab.swap_video || 0) > 0 ? `视频 ${ab.swap_video}` : "",
+        Number(ab.swap_cover || 0) > 0 ? `封面 ${ab.swap_cover}` : "",
+        Number(ab.republish_deleted || 0) > 0 ? `重发 ${ab.republish_deleted}` : "",
+      ].filter(Boolean);
+      return `${lbl.displayName}：${parts.join(" · ")}`;
+    });
+  const swapSubEn = accts
+    .filter((a) => Number(a.action_breakdown?.swap_video || 0) + Number(a.action_breakdown?.swap_cover || 0) + Number(a.action_breakdown?.republish_deleted || 0) > 0)
+    .map((a) => {
+      const lbl = resolveV3AccountLabels(a.account_id, snap);
+      const ab = a.action_breakdown || {};
+      const parts = [
+        Number(ab.swap_video || 0) > 0 ? `video ${ab.swap_video}` : "",
+        Number(ab.swap_cover || 0) > 0 ? `cover ${ab.swap_cover}` : "",
+        Number(ab.republish_deleted || 0) > 0 ? `republish ${ab.republish_deleted}` : "",
+      ].filter(Boolean);
+      return `${lbl.displayNameEn}: ${parts.join(" · ")}`;
+    });
+
+  const premSubZh = accts
+    .filter((a) => Number(a.action_breakdown?.publish_new || 0) > 0)
+    .map((a) => {
+      const lbl = resolveV3AccountLabels(a.account_id, snap);
+      const warmup = snap.warmup_status?.[a.account_id];
+      const suffix = warmup?.target_unlock_date ? `（${warmup.target_unlock_date.slice(5)} 解锁）` : "";
+      return `${lbl.displayName}：${a.action_breakdown?.publish_new || 0} 集${suffix}`;
+    });
+  const premSubEn = accts
+    .filter((a) => Number(a.action_breakdown?.publish_new || 0) > 0)
+    .map((a) => {
+      const lbl = resolveV3AccountLabels(a.account_id, snap);
+      const warmup = snap.warmup_status?.[a.account_id];
+      const suffix = warmup?.target_unlock_date ? ` (opens ${warmup.target_unlock_date.slice(5)})` : "";
+      return `${lbl.displayNameEn}: ${a.action_breakdown?.publish_new || 0}${suffix}`;
+    });
+
+  const computeInFlight = audioActive + srtActive + videoActive + coverActive;
+  const alignPct = cc.total_active > 0 ? ((cc.aligned_count / cc.total_active) * 100).toFixed(1) : "100.0";
+  const nextWindowIso = computeNextDailyWindowIso(collectedAtIso);
 
   return {
     schema: "opl.autocast.dashboard_snapshot.v3",
     collectorHost: (typeof snap.collectorHost === "string" && snap.collectorHost.trim()) || "OPL-V3-STATE-HUB",
-    collectedAt: (typeof snap.collectedAt === "string" && snap.collectedAt.trim()) || snap.generated_at || nowIso,
-    activeWorkCount: runningEpisodes.length || Number(qd.active_leases || 0),
+    collectedAt: collectedAtIso,
+    activeWorkCount: Math.max(runningEpisodes.length, computeInFlight + pubActiveCount, Number(qd.active_leases || 0)),
     guardian: {
       online: Boolean(snap.invariants_ok),
       vaultMounted: Boolean(snap.vault?.vault_mounted ?? true),
       uptimeSeconds: 0,
-      managedPoolsTotal: Math.max(1, workerPools.length || (snap.nodes || []).length),
+      managedPoolsTotal: Math.max(1, workerPools.length || mergedNodes.length),
       poolsRunning: workerPools.filter((p) => p.state === "running").length || onlineNodes.length,
       poolsCompleted: cc.aligned_count,
       totalAutoHeals: 0,
       lastHealSummary: snap.invariants_ok
-        ? `V3 单一状态面守恒恒等 (${cc.sum_partitions}/${cc.total_active})`
-        : "V3 守恒不变量待复核",
+        ? `状态守恒已校验 (${cc.sum_partitions} / ${cc.total_active})`
+        : "状态守恒待复核",
       lastHealSummaryEn: snap.invariants_ok
-        ? `V3 State Hub Conservation Verified (${cc.sum_partitions}/${cc.total_active})`
-        : "V3 Conservation Check Needs Review",
+        ? `Conservation verified (${cc.sum_partitions} / ${cc.total_active})`
+        : "Conservation check needs review",
     },
     workloads: {
       remake: {
         total: cc.total_active,
         completed: cc.total_active - cc.vault_pending_count,
-        inFlight: Number(qd.active_leases || 0),
+        inFlight: computeInFlight,
         remaining: cc.vault_pending_count,
-        etaLabel: `${tp.ep_per_hour} 集/小时`,
-        etaLabelEn: `${tp.ep_per_hour} ep/h`,
-        reason: `待配音 ${totalBuildAudio} · 待字幕/合成 ${totalBuildSrt + totalBuildVideo}`,
-        reasonEn: `Audio ${totalBuildAudio} · SRT/Render ${totalBuildSrt + totalBuildVideo}`,
+        etaLabel: cc.vault_pending_count === 0 ? "片库母版全部就绪 ✓" : `速率 ${tp.ep_per_hour} 集/小时`,
+        etaLabelEn: cc.vault_pending_count === 0 ? "All vault masters ready ✓" : `${tp.ep_per_hour} ep/h`,
+        reason: `待配音 ${totalBuildAudio} · 待字幕 ${totalBuildSrt} · 待渲染 ${totalBuildVideo} · 待封面 ${totalBuildCover}`,
+        reasonEn: `Voice ${totalBuildAudio} · Subtitles ${totalBuildSrt} · Render ${totalBuildVideo} · Cover ${totalBuildCover}`,
+        subItems: vaultSubZh,
+        subItemsEn: vaultSubEn,
       },
       newProd: {
         total: cc.total_active,
         completed: cc.aligned_count,
-        inFlight: Number(qd.active_leases || 0),
-        remaining: cc.vault_pending_count,
-        etaLabel: snap.invariants_ok ? "守恒恒等" : "待对齐",
-        etaLabelEn: snap.invariants_ok ? "Conserved" : "Reconciling",
-        note: `Early Cutoff 免重算已对齐 ${cc.aligned_count} 集`,
-        noteEn: `Early Cutoff aligned ${cc.aligned_count} eps`,
+        inFlight: computeInFlight + pubActiveCount,
+        remaining: Math.max(0, cc.total_active - cc.aligned_count),
+        etaLabel: `对齐率 ${alignPct}% · ${tp.ep_per_hour} 集/小时`,
+        etaLabelEn: `${alignPct}% aligned · ${tp.ep_per_hour} ep/h`,
+        note: `已核验与片库母版完全一致 ${cc.aligned_count} 集，待同步或待算 ${Math.max(0, cc.total_active - cc.aligned_count)} 集`,
+        noteEn: `${cc.aligned_count} verified in parity with vault masters; ${Math.max(0, cc.total_active - cc.aligned_count)} remaining`,
+        subItems: alignSubZh,
+        subItemsEn: alignSubEn,
       },
       inPlaceUpdate: {
         total: totalSwap + cc.aligned_count,
         completed: cc.aligned_count,
         readyOnVault: totalSwap,
-        inFlight: runningEpisodes.filter((e) => e.category === "in_place_update").length,
+        inFlight: pubActiveCount,
         remaining: totalSwap,
-        etaLabel: `近1h回执 ${tp.published_acks}`,
-        etaLabelEn: `1h acks ${tp.published_acks}`,
-        note: `线上待热替换 ${totalSwap} 集`,
-        noteEn: `Live swap pending ${totalSwap} eps`,
+        etaLabel: `近 ${winMin}m 回执 ${pubDone} 笔`,
+        etaLabelEn: `${pubDone} acks in ${winMin}m`,
+        note: `待换视频 ${totalSwapVideo} · 待换封面 ${totalSwapCover}${totalRepublish > 0 ? ` · 待重发 ${totalRepublish}` : ""}`,
+        noteEn: `Video ${totalSwapVideo} · Cover ${totalSwapCover}${totalRepublish > 0 ? ` · Republish ${totalRepublish}` : ""}`,
+        subItems: swapSubZh,
+        subItemsEn: swapSubEn,
       },
       newPublish: {
         totalQueued: totalPublishNew,
         dailyQuotaPerAccount: 50,
         activeAccounts: accts.length,
-        nextWindowLabel: `待首发队列 ${totalPublishNew} 集`,
-        nextWindowLabelEn: `Queued premiere ${totalPublishNew} eps`,
+        nextWindowIso,
+        nextWindowLabel: `待首发队列 ${totalPublishNew} 集 · 每日 00:06 自动开闸`,
+        nextWindowLabelEn: `${totalPublishNew} queued · 00:06 CST daily rollout`,
+        subItems: premSubZh,
+        subItemsEn: premSubEn,
       },
     },
     stages: [
       {
         id: "audio",
         index: 1,
-        name: "配音合成 (Audio)",
-        nameEn: "Audio Synthesis",
-        activeCount: totalBuildAudio,
-        completedToday: Number(tp.by_action?.build_audio?.committed || 0),
+        name: "AI 配音合成",
+        nameEn: "AI Voiceover",
+        activeCount: audioActive,
+        queuedCount: totalBuildAudio,
+        avgDurationSec: audioAvg,
+        completedToday: audioDone,
+        completedWindowLabel: `近 ${winMin}m 完成 ${audioDone} 集`,
+        completedWindowLabelEn: `${audioDone} in ${winMin}m`,
         capacitySlots: totalTtsCap,
-        bottleneck: bnByStage.has("build_audio") || bnByStage.has("audio"),
-        detail: bnByStage.get("build_audio")?.title || `待重算 ${totalBuildAudio} 集`,
-        detailEn: bnByStage.get("build_audio")?.title_en || `${totalBuildAudio} stale`,
+        ...audioDiag,
+        detail: audioAvg ? `均耗 ${audioAvg}s/集` : `待合成 ${totalBuildAudio} 集`,
+        detailEn: audioAvg ? `Avg ${audioAvg}s/item` : `${totalBuildAudio} queued`,
       },
       {
         id: "srt",
         index: 2,
-        name: "字幕对齐 (SRT)",
-        nameEn: "Subtitle Layout",
-        activeCount: totalBuildSrt,
-        completedToday: Number(tp.by_action?.build_srt?.committed || 0),
+        name: "字幕时间轴对齐",
+        nameEn: "Subtitle Alignment",
+        activeCount: srtActive,
+        queuedCount: totalBuildSrt,
+        avgDurationSec: srtAvg,
+        completedToday: srtDone,
+        completedWindowLabel: `近 ${winMin}m 完成 ${srtDone} 集`,
+        completedWindowLabelEn: `${srtDone} in ${winMin}m`,
         capacitySlots: totalRenderCap,
-        bottleneck: bnByStage.has("build_srt") || bnByStage.has("srt"),
-        detail: bnByStage.get("build_srt")?.title || `待快修 ${totalBuildSrt} 集`,
-        detailEn: bnByStage.get("build_srt")?.title_en || `${totalBuildSrt} stale`,
+        ...srtDiag,
+        detail: srtAvg ? `均耗 ${srtAvg}s/集` : `待对齐 ${totalBuildSrt} 集`,
+        detailEn: srtAvg ? `Avg ${srtAvg}s/item` : `${totalBuildSrt} queued`,
       },
       {
         id: "video",
         index: 3,
-        name: "渲染封装 (Video/Cover)",
-        nameEn: "Render & Cover",
-        activeCount: totalBuildVideo,
-        completedToday: Number(tp.by_action?.build_video?.committed || 0),
+        name: "画面渲染封装",
+        nameEn: "Video Rendering",
+        activeCount: videoActive,
+        queuedCount: totalBuildVideo,
+        avgDurationSec: videoAvg,
+        completedToday: videoDone,
+        completedWindowLabel: `近 ${winMin}m 完成 ${videoDone} 集`,
+        completedWindowLabelEn: `${videoDone} in ${winMin}m`,
         capacitySlots: totalRenderCap,
-        bottleneck: bnByStage.has("build_video") || bnByStage.has("video"),
-        detail: bnByStage.get("build_video")?.title || `待封装 ${totalBuildVideo} 集`,
-        detailEn: bnByStage.get("build_video")?.title_en || `${totalBuildVideo} stale`,
+        ...videoDiag,
+        detail: videoAvg ? `均耗 ${videoAvg}s/集` : `待渲染 ${totalBuildVideo} 集`,
+        detailEn: videoAvg ? `Avg ${videoAvg}s/item` : `${totalBuildVideo} queued`,
+      },
+      {
+        id: "cover",
+        index: 4,
+        name: "封面封装与质检",
+        nameEn: "Cover & QA Seal",
+        activeCount: coverActive,
+        queuedCount: totalBuildCover,
+        avgDurationSec: coverAvg,
+        completedToday: coverDone,
+        completedWindowLabel: `近 ${winMin}m 完成 ${coverDone} 集`,
+        completedWindowLabelEn: `${coverDone} in ${winMin}m`,
+        capacitySlots: totalRenderCap,
+        ...coverDiag,
+        detail: coverAvg ? `均耗 ${coverAvg}s/集` : `待封面质检 ${totalBuildCover} 集`,
+        detailEn: coverAvg ? `Avg ${coverAvg}s/item` : `${totalBuildCover} queued`,
       },
       {
         id: "publish",
-        index: 4,
-        name: "平台发布与回执 (Live)",
+        index: 5,
+        name: "平台发布与同步",
         nameEn: "Platform Live Sync",
-        activeCount: cc.live_pending_count,
-        completedToday: tp.published_acks,
+        activeCount: pubActiveCount,
+        queuedCount: cc.live_pending_count,
+        queuedBreakdown: pubBreakdown,
+        avgDurationSec: pubAvg,
+        completedToday: pubDone,
+        completedWindowLabel: `近 ${winMin}m 回执 ${pubDone} 笔`,
+        completedWindowLabelEn: `${pubDone} acks in ${winMin}m`,
         capacitySlots: totalPubCap,
-        bottleneck: bnByStage.has("swap_video") || bnByStage.has("publish_new"),
-        detail: `近1h回执 ${tp.published_acks} 笔`,
-        detailEn: `${tp.published_acks} acks / 1h`,
+        ...pubDiag,
+        detail: `待同步 ${cc.live_pending_count} 集 · 换视频 ${totalSwapVideo} · 换封面 ${totalSwapCover} · 首发 ${totalPublishNew}`,
+        detailEn: `${cc.live_pending_count} queued · Video ${totalSwapVideo} · Cover ${totalSwapCover} · Premiere ${totalPublishNew}`,
+        ...(pubSampleNames.length > 0 ? { sampleEpisodes: pubSampleNames, sampleEpisodesEn: pubSampleNames } : {}),
       },
     ],
     nodes: liveNodes,

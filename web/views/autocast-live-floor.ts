@@ -4,10 +4,13 @@ import type {
   AutoCastLiveFloorEpisode,
   AutoCastLiveFloorInPlaceWave,
   AutoCastLiveFloorNode,
+  AutoCastLiveFloorNodeAccountRuntime,
   AutoCastLiveFloorPremiereDay,
   AutoCastLiveFloorSlotItem,
   AutoCastLiveFloorStage,
   AutoCastLiveFloorWorkerPool,
+  AutoCastReconciledEpisode,
+  AutoCastReconciledSeries,
   AutoCastStoredLiveFloorSnapshot,
   AutoCastV3DashboardSnapshot,
   AutoCastView,
@@ -117,7 +120,85 @@ function friendlyMachineName(nodeId: string, zh?: string | null, en?: string | n
   }
 }
 
-function shortStepWord(stepIndex: number): string {
+function getActionUiMeta(key: string): { label: string; cls: string } {
+  switch (key) {
+    case "build_audio":
+      return { label: tr("AI 配音合成", "AI Voiceover"), cls: "is-act-build" };
+    case "build_srt":
+      return { label: tr("字幕时间轴对齐", "Subtitle Alignment"), cls: "is-act-build" };
+    case "build_video":
+      return { label: tr("画面渲染封装", "Video Rendering"), cls: "is-act-build" };
+    case "build_cover":
+      return { label: tr("封面封装与质检", "Cover & QA Seal"), cls: "is-act-build" };
+    case "publish_new":
+      return { label: tr("新片待首发", "Premiere Queue"), cls: "is-act-prem" };
+    case "swap_video":
+      return { label: tr("原位换视频", "Video Swap"), cls: "is-act-swap" };
+    case "swap_cover":
+      return { label: tr("原位换封面", "Cover Swap"), cls: "is-act-cover" };
+    case "republish_deleted":
+      return { label: tr("重发修复", "Republish Repair"), cls: "is-act-repub" };
+    default:
+      return { label: humanizeInternalTerms(key), cls: "is-act-build" };
+  }
+}
+
+function humanizeInternalTerms(text: string): string {
+  return text
+    .replace(/\bbuild_audio\b/gi, tr("AI 配音合成", "AI Voiceover"))
+    .replace(/\bbuild_srt\b/gi, tr("字幕时间轴对齐", "Subtitle Alignment"))
+    .replace(/\bbuild_video\b/gi, tr("画面渲染封装", "Video Rendering"))
+    .replace(/\bbuild_cover\b/gi, tr("封面封装与质检", "Cover & QA Seal"))
+    .replace(/\bpublish_new\b/gi, tr("新片首发", "New Premiere"))
+    .replace(/\bswap_video\b/gi, tr("原位换视频", "In-Place Video Swap"))
+    .replace(/\bswap_cover\b/gi, tr("原位换封面", "In-Place Cover Swap"))
+    .replace(/\brepublish_deleted\b/gi, tr("重发修复", "Republish Repair"));
+}
+
+function resolveAccountDisplay(
+  ac: AutoCastView,
+  v3: AutoCastV3DashboardSnapshot | undefined,
+  accountId: string,
+): { id: string; zh: string; en: string; label: string } {
+  const meta = v3?.overview?.accounts_meta?.[accountId];
+  const v3Acct = v3?.accounts?.[accountId];
+  const matAcct = ac.matrix?.accounts.find((a) => a.accountId === accountId);
+  const zh = (meta?.display_name || v3Acct?.display_name || matAcct?.displayName || accountId).trim();
+  const en = (
+    meta?.display_name_en ||
+    v3Acct?.display_name_en ||
+    matAcct?.displayNameEn ||
+    meta?.display_name ||
+    v3Acct?.display_name ||
+    matAcct?.displayName ||
+    accountId
+  ).trim();
+  return { id: accountId, zh, en, label: enSafe(zh, en, accountId) };
+}
+
+function shortStepWord(stepIndex: number, totalSteps = 7, stage?: AutoCastLiveFloorStage): string {
+  if (stage) {
+    const id = String(stage.id || "").toLowerCase();
+    if (id === "audio") return tr("配音", "Voice");
+    if (id === "srt") return tr("字幕", "Sub");
+    if (id === "video") return tr("渲染", "Render");
+    if (id === "cover") return tr("封面", "Cover");
+    if (id === "publish") return tr("发布", "Live");
+  }
+  if (totalSteps <= 5) {
+    switch (stepIndex) {
+      case 1:
+        return tr("配音", "Voice");
+      case 2:
+        return tr("字幕", "Sub");
+      case 3:
+        return tr("渲染", "Render");
+      case 4:
+        return tr("封面", "Cover");
+      default:
+        return tr("发布", "Live");
+    }
+  }
   switch (stepIndex) {
     case 1:
       return tr("剧本", "Prep");
@@ -136,9 +217,42 @@ function shortStepWord(stepIndex: number): string {
   }
 }
 
-function friendlyStageName(stageIdOrIdx: string | number, zh?: string | null, en?: string | null): string {
+function friendlyStageName(
+  stageIdOrIdx: string | number,
+  zh?: string | null,
+  en?: string | null,
+  stages?: AutoCastLiveFloorStage[],
+): string {
   if (zh || en) {
-    return enSafe(zh, en, friendlyStageName(stageIdOrIdx));
+    return enSafe(zh, en, friendlyStageName(stageIdOrIdx, null, null, stages));
+  }
+  if (typeof stageIdOrIdx === "string" && stages && stages.length > 0) {
+    const hit = stages.find((s) => s.id === stageIdOrIdx);
+    if (hit) return enSafe(hit.name, hit.nameEn, hit.id);
+  }
+  if (typeof stageIdOrIdx === "string") {
+    switch (stageIdOrIdx.toLowerCase()) {
+      case "audio":
+      case "build_audio":
+        return tr("AI 配音合成", "AI Voiceover");
+      case "srt":
+      case "build_srt":
+        return tr("字幕时间轴对齐", "Subtitle Alignment");
+      case "video":
+      case "build_video":
+        return tr("画面渲染封装", "Video Rendering");
+      case "cover":
+      case "build_cover":
+        return tr("封面封装与质检", "Cover & QA Seal");
+      case "publish":
+      case "publish_new":
+      case "swap_video":
+      case "swap_cover":
+      case "republish_deleted":
+        return tr("平台发布与同步", "Platform Live Sync");
+      default:
+        break;
+    }
   }
   const idx =
     typeof stageIdOrIdx === "number"
@@ -422,73 +536,361 @@ function isVoiceSlotItem(si: AutoCastLiveFloorSlotItem): boolean {
   return zh.startsWith("\u914d\u97f3") || en.startsWith("voice");
 }
 
-function buildV3StatePlanePanelHtml(v3: AutoCastV3DashboardSnapshot | undefined): string {
+function buildV3StatePlanePanelHtml(
+  ac: AutoCastView,
+  lf: AutoCastStoredLiveFloorSnapshot,
+  state: AutoCastPageState,
+): string {
+  const v3 = lf.v3Snapshot;
   if (!v3 || !v3.conservation_check) return "";
   const cc = v3.conservation_check;
   const tp = v3.throughput;
-  const warmupEntries = Object.entries(v3.warmup_status || {});
-  const primaryWarmup = warmupEntries[0]?.[1] ?? null;
   const qCount = cc.quarantined_count;
+  const activeAcctFilter = state.liveAccountFilter || null;
 
-  const acctChips = Object.values(v3.accounts || {})
-    .map(
-      (a) =>
-        `<span class="ac-arch-chip ${a.conservation_ok ? "is-healthy" : "is-warn"} tabular">` +
-        `${esc(a.account_id)}: ${a.aligned_count}/${a.total_active} ${esc(tr("已对齐", "aligned"))}` +
-        ` (${esc(tr("库待算", "vault"))} ${a.vault_pending_count} · ${esc(tr("待同步", "live"))} ${a.live_pending_count})</span>`,
-    )
+  const runtimeByAcct = new Map<string, AutoCastLiveFloorNodeAccountRuntime>();
+  for (const n of lf.nodes || []) {
+    for (const rt of n.accountsRuntime || []) {
+      runtimeByAcct.set(rt.accountId, rt);
+    }
+  }
+
+  const acctCardsHtml = Object.values(v3.accounts || {})
+    .map((a) => {
+      const disp = resolveAccountDisplay(ac, v3, a.account_id);
+      const rt = runtimeByAcct.get(a.account_id);
+      const ab = a.action_breakdown || {};
+      const swapVid = Number(ab.swap_video || 0);
+      const swapCov = Number(ab.swap_cover || 0);
+      const pubNew = Number(ab.publish_new || 0);
+      const repub = Number(ab.republish_deleted || 0);
+      const pct = a.total_active > 0 ? Math.min(100, Math.round((a.aligned_count / a.total_active) * 100)) : 100;
+      const isSel = activeAcctFilter === a.account_id;
+
+      const rtBadge = rt
+        ? `<span class="ac-lf-acct-rt-pill is-${esc(rt.stateKind)}">${rt.stateKind === "running" ? `<i class="ac-lf-pulse-dot"></i>` : ""}${esc(enSafe(rt.stateLabel, rt.stateLabelEn, rt.stateKind))}</span>`
+        : a.warmup_daily_cap === 0
+          ? `<span class="ac-lf-acct-rt-pill is-warmup">${esc(tr("养号静默期", "Warm-up"))}</span>`
+          : `<span class="ac-lf-acct-rt-pill is-idle">${esc(tr("待命", "Standby"))}</span>`;
+
+      const actionTags = [
+        swapVid > 0 ? `<span class="ac-lf-mini-pill is-swap tabular">${esc(tr(`换视频 ${swapVid}`, `Video ${swapVid}`))}</span>` : "",
+        swapCov > 0 ? `<span class="ac-lf-mini-pill is-cover tabular">${esc(tr(`换封面 ${swapCov}`, `Cover ${swapCov}`))}</span>` : "",
+        pubNew > 0 ? `<span class="ac-lf-mini-pill is-prem tabular">${esc(tr(`待首发 ${pubNew}`, `Premiere ${pubNew}`))}</span>` : "",
+        repub > 0 ? `<span class="ac-lf-mini-pill is-repub tabular">${esc(tr(`重发 ${repub}`, `Republish ${repub}`))}</span>` : "",
+        a.vault_pending_count > 0 ? `<span class="ac-lf-mini-pill is-build tabular">${esc(tr(`库待算 ${a.vault_pending_count}`, `Vault ${a.vault_pending_count}`))}</span>` : "",
+      ]
+        .filter(Boolean)
+        .join("");
+
+      const tipLines = [
+        tr(`内部编号（ID）：${a.account_id}`, `Internal ID: ${a.account_id}`),
+        tr(
+          `对齐进度：${a.aligned_count} / ${a.total_active}（${pct}%） · 库待算 ${a.vault_pending_count} · 平台待同步 ${a.live_pending_count}`,
+          `Aligned: ${a.aligned_count} / ${a.total_active} (${pct}%) · Vault ${a.vault_pending_count} · Live ${a.live_pending_count}`,
+        ),
+        rt?.currentItem ? tr(`当前处理：${rt.currentItem}`, `Current: ${rt.currentItem}`) : "",
+        rt && (rt.sessionVerified ?? 0) > 0
+          ? tr(`本轮已核验：${rt.sessionVerified} 集`, `Verified this session: ${rt.sessionVerified}`)
+          : "",
+      ];
+
+      return `
+        <button type="button" class="ac-lf-v3-acct-card ${isSel ? "is-selected" : ""} ${!a.conservation_ok ? "is-error" : ""}" data-lf-acct="${esc(a.account_id)}" aria-pressed="${isSel ? "true" : "false"}">
+          <div class="ac-lf-v3-acct-head">
+            <div class="ac-lf-v3-acct-identity">
+              <strong class="ac-lf-v3-acct-name">${esc(disp.label)}</strong>
+              <span class="ac-lf-v3-acct-id mono" title="${esc(tr("账号内部 ID", "Internal account ID"))}">${esc(a.account_id)}</span>
+              ${infoTipHtml(disp.label, tipLines)}
+            </div>
+            ${rtBadge}
+          </div>
+          <div class="ac-lf-v3-acct-metrics tabular">
+            <span><strong>${a.aligned_count}</strong> / ${a.total_active} ${esc(tr("已对齐", "aligned"))}</span>
+            <span class="ac-lf-v3-acct-sub">${esc(tr(`库待算 ${a.vault_pending_count} · 待同步 ${a.live_pending_count}`, `Vault ${a.vault_pending_count} · Live ${a.live_pending_count}`))}</span>
+          </div>
+          <div class="ac-progress-track">
+            <div class="ac-progress-seg ac-seg-verified" style="width:${pct}%"></div>
+          </div>
+          <div class="ac-lf-v3-acct-tags">
+            ${actionTags || `<span class="ac-lf-mini-pill is-done">${esc(tr("全部对齐 ✓", "All aligned ✓"))}</span>`}
+          </div>
+        </button>
+      `;
+    })
     .join("");
 
-  const bnChips = (v3.bottlenecks || [])
+  const warmupChips = Object.entries(v3.warmup_status || {})
+    .map(([aid, w]) => {
+      const disp = resolveAccountDisplay(ac, v3, aid);
+      return `<span class="ac-arch-chip ${w.ready_for_d3_unlock ? "is-healthy" : "is-warn"} tabular">
+        ${esc(
+          tr(
+            `${disp.label} 首发储备 ${w.vault_sealed_ready}/${w.total_reserve} (${w.target_unlock_date || "D3"})`,
+            `${disp.label} Launch Reserve ${w.vault_sealed_ready}/${w.total_reserve} (${w.target_unlock_date || "D3"})`,
+          ),
+        )}
+      </span>`;
+    })
+    .join("");
+
+  const vaultChip =
+    v3.vault && typeof v3.vault.free_tib === "number"
+      ? `<span class="ac-arch-chip ${v3.vault.vault_mounted === false ? "is-error" : "is-healthy"} tabular">
+          ${esc(
+            tr(
+              `片库余 ${v3.vault.free_tib.toFixed(1)} / ${(v3.vault.total_tib ?? v3.vault.free_tib).toFixed(1)} TiB`,
+              `Vault ${v3.vault.free_tib.toFixed(1)} / ${(v3.vault.total_tib ?? v3.vault.free_tib).toFixed(1)} TiB free`,
+            ),
+          )}
+        </span>`
+      : "";
+
+  const diagChips = (v3.bottlenecks || [])
     .slice(0, 6)
-    .map(
-      (b) =>
-        `<span class="ac-arch-chip ${b.level === "critical" ? "is-warn" : "is-warn"} tabular" data-tip-body="${esc(enSafe(b.detail, b.detail_en, b.detail))}">` +
-        `${esc(tr("瓶颈", "Bottleneck"))}: ${esc(enSafe(b.title, b.title_en, b.code))}</span>`,
-    )
+    .map((b) => {
+      const codeLower = String(b.code || "").toLowerCase();
+      const isPerf = b.kind === "performance" || codeLower.startsWith("slow_") || b.level === "info";
+      const isCapacity = !isPerf && (b.kind === "capacity" || codeLower.startsWith("no_online_") || codeLower.startsWith("capacity_"));
+      const isError = !isPerf && !isCapacity;
+      const chipCls = isPerf ? "is-perf" : isError ? "is-error" : "is-warn";
+      const prefix = isPerf
+        ? tr("性能提示", "Perf Hint")
+        : isError
+          ? tr("异常报错", "Error")
+          : tr("需关注", "Attention");
+      const titleText = humanizeInternalTerms(enSafe(b.title, b.title_en, b.code));
+      const detailText = humanizeInternalTerms(enSafe(b.detail, b.detail_en, ""));
+      return (
+        `<span class="ac-arch-chip ${chipCls} tabular" data-tip-title="${esc(prefix)}" data-tip-body="${esc(detailText || titleText)}">` +
+        `${esc(prefix)}：${esc(titleText)}</span>`
+      );
+    })
     .join("");
 
   return `
-    <section class="ac-lf-v3-conservation-card" aria-label="${esc(tr("V3 单一状态面守恒与吞吐遥测", "V3 Unified State Plane Conservation & Throughput"))}">
-      <div class="ac-lf-strip-left">
-        <span class="ac-arch-chip ${v3.invariants_ok ? "is-healthy" : "is-warn"} tabular">
-          ${esc(
-            v3.invariants_ok
-              ? tr(
-                  `V3 守恒恒等 · ${cc.aligned_count} 对齐 + ${cc.vault_pending_count} 库待算 + ${cc.live_pending_count} 平台待同步 + ${cc.quarantined_count} 隔离 = ${cc.total_active}`,
-                  `V3 Conserved · ${cc.aligned_count} aligned + ${cc.vault_pending_count} vault + ${cc.live_pending_count} live + ${cc.quarantined_count} quarantined = ${cc.total_active}`,
-                )
-              : tr("V3 守恒不变量异常!", "V3 Invariant Drift!"),
-          )}
-        </span>
-        <span class="ac-arch-chip is-healthy tabular">
-          ${esc(
-            tr(
-              `吞吐率 ${tp.ep_per_hour} 集/小时（近 ${tp.window_min}m 落盘 ${tp.committed_stages} · 发布回执 ${tp.published_acks}）`,
-              `Throughput ${tp.ep_per_hour} ep/h (${tp.window_min}m commits ${tp.committed_stages} · acks ${tp.published_acks})`,
-            ),
-          )}
-        </span>
-        <span class="ac-arch-chip ${qCount === 0 ? "is-healthy" : "is-warn"} tabular">
-          ${esc(qCount === 0 ? tr("隔离区 0 集", "Quarantine 0") : tr(`隔离区 ${qCount} 集`, `Quarantined ${qCount}`))}
-        </span>
-        ${
-          primaryWarmup
-            ? `<span class="ac-arch-chip ${primaryWarmup.ready_for_d3_unlock ? "is-healthy" : "is-warn"} tabular">
-                ${esc(
-                  tr(
-                    `首发储备 ${primaryWarmup.vault_sealed_ready}/${primaryWarmup.total_reserve} (${primaryWarmup.target_unlock_date || "D3"})`,
-                    `Launch Reserve ${primaryWarmup.vault_sealed_ready}/${primaryWarmup.total_reserve} (${primaryWarmup.target_unlock_date || "D3"})`,
-                  ),
-                )}
-              </span>`
-            : ""
-        }
+    <section class="ac-lf-v3-conservation-card" aria-label="${esc(tr("状态守恒总控与分账号实时账本", "State Conservation & Account Ledgers"))}">
+      <div class="ac-lf-v3-summary-row">
+        <div class="ac-lf-strip-left">
+          <span class="ac-arch-chip ${v3.invariants_ok ? "is-healthy" : "is-error"} tabular">
+            ${esc(
+              v3.invariants_ok
+                ? tr(
+                    `守恒恒等 · ${cc.aligned_count} 对齐 + ${cc.vault_pending_count} 库待算 + ${cc.live_pending_count} 待同步 + ${cc.quarantined_count} 隔离 = ${cc.total_active}`,
+                    `Conserved · ${cc.aligned_count} aligned + ${cc.vault_pending_count} vault + ${cc.live_pending_count} live + ${cc.quarantined_count} quarantined = ${cc.total_active}`,
+                  )
+                : tr("守恒不变量异常！", "Invariant Drift!"),
+            )}
+          </span>
+          <span class="ac-arch-chip is-healthy tabular">
+            ${esc(
+              tr(
+                `吞吐 ${tp.ep_per_hour} 集/小时（近 ${tp.window_min}m 完成 ${tp.committed_stages} · 回执 ${tp.published_acks}）`,
+                `Throughput ${tp.ep_per_hour} ep/h (${tp.window_min}m commits ${tp.committed_stages} · acks ${tp.published_acks})`,
+              ),
+            )}
+          </span>
+          <span class="ac-arch-chip ${qCount === 0 ? "is-healthy" : "is-error"} tabular">
+            ${esc(qCount === 0 ? tr("隔离区 0 集", "Quarantine 0") : tr(`隔离区 ${qCount} 集`, `Quarantined ${qCount}`))}
+          </span>
+          ${vaultChip}
+          ${warmupChips}
+        </div>
       </div>
-      <div class="ac-lf-strip-left" style="margin-top:6px;">
-        ${acctChips}
+      ${acctCardsHtml ? `<div class="ac-lf-v3-acct-grid">${acctCardsHtml}</div>` : ""}
+      ${diagChips ? `<div class="ac-lf-v3-diag-row">${diagChips}</div>` : ""}
+    </section>
+  `;
+}
+
+interface PendingEpisodeRow {
+  seriesKey: string;
+  seriesName: string;
+  accountId: string;
+  accountLabel: string;
+  episode: AutoCastReconciledEpisode;
+  actionKey: string;
+  actionLabel: string;
+  actionCls: string;
+}
+
+function resolveEpisodePendingAction(ep: AutoCastReconciledEpisode): string {
+  if (ep.pendingAction) return ep.pendingAction;
+  if (ep.stage === "live_outdated") return "swap_video";
+  if (ep.stage === "staged_pending_publish") return "publish_new";
+  if (ep.stage === "local_sealed_only") return "build_video";
+  return "build_video";
+}
+
+function buildPendingQueueDrilldownHtml(
+  ac: AutoCastView,
+  v3: AutoCastV3DashboardSnapshot | undefined,
+  state: AutoCastPageState,
+): string {
+  const allSeries: AutoCastReconciledSeries[] = ac.reconciledSeries || [];
+  if (allSeries.length === 0) return "";
+
+  const activeAcct = state.liveAccountFilter || null;
+  const activeAct = state.livePendingActionFilter || null;
+  const searchRaw = (state.livePendingSearch || "").trim();
+  const searchLower = searchRaw.toLowerCase();
+
+  const rows: PendingEpisodeRow[] = [];
+  const countsByAction = new Map<string, number>();
+
+  for (const s of allSeries) {
+    const aid = s.accountId || "default";
+    if (activeAcct && aid !== activeAcct) continue;
+    const acctDisp = resolveAccountDisplay(ac, v3, aid).label;
+    for (const ep of s.episodes || []) {
+      if (ep.stage === "live_verified") continue;
+      const actKey = resolveEpisodePendingAction(ep);
+      countsByAction.set(actKey, (countsByAction.get(actKey) || 0) + 1);
+      if (activeAct && actKey !== activeAct) continue;
+      if (searchLower) {
+        const hay = `${s.displayName} ${ep.title} ${acctDisp} ${ep.noteId || ""}`.toLowerCase();
+        if (!hay.includes(searchLower)) continue;
+      }
+      const meta = getActionUiMeta(actKey);
+      rows.push({
+        seriesKey: `${aid}::${s.seriesId}`,
+        seriesName: s.displayName || s.seriesId,
+        accountId: aid,
+        accountLabel: acctDisp,
+        episode: ep,
+        actionKey: actKey,
+        actionLabel: meta.label,
+        actionCls: meta.cls,
+      });
+    }
+  }
+
+  const totalUnfiltered = [...countsByAction.values()].reduce((acc, n) => acc + n, 0);
+  if (totalUnfiltered === 0 && !activeAct && !searchRaw) return "";
+
+  // Group filtered rows by series
+  const groupsMap = new Map<
+    string,
+    {
+      seriesKey: string;
+      seriesName: string;
+      accountId: string;
+      accountLabel: string;
+      items: PendingEpisodeRow[];
+      actCounts: Map<string, number>;
+    }
+  >();
+  for (const r of rows) {
+    let g = groupsMap.get(r.seriesKey);
+    if (!g) {
+      g = {
+        seriesKey: r.seriesKey,
+        seriesName: r.seriesName,
+        accountId: r.accountId,
+        accountLabel: r.accountLabel,
+        items: [],
+        actCounts: new Map(),
+      };
+      groupsMap.set(r.seriesKey, g);
+    }
+    g.items.push(r);
+    g.actCounts.set(r.actionKey, (g.actCounts.get(r.actionKey) || 0) + 1);
+  }
+  const groups = [...groupsMap.values()].sort((a, b) => b.items.length - a.items.length);
+  const DEFAULT_SERIES_LIMIT = 8;
+  const showAll = Boolean(state.livePendingExpanded) || Boolean(searchRaw);
+  const visibleGroups = showAll ? groups : groups.slice(0, DEFAULT_SERIES_LIMIT);
+
+  const actionOrder = ["swap_video", "swap_cover", "publish_new", "republish_deleted", "build_audio", "build_srt", "build_video", "build_cover"];
+  const actionKeys = [
+    ...actionOrder.filter((k) => (countsByAction.get(k) || 0) > 0),
+    ...[...countsByAction.keys()].filter((k) => !actionOrder.includes(k)),
+  ];
+  const filterPillsHtml = [
+    `<button type="button" class="ac-lf-q-pill ${!activeAct ? "is-active" : ""}" data-lf-pend-act="">${esc(tr(`全部待处理 (${totalUnfiltered})`, `All Pending (${totalUnfiltered})`))}</button>`,
+    ...actionKeys.map((k) => {
+      const m = getActionUiMeta(k);
+      const cnt = countsByAction.get(k) || 0;
+      return `<button type="button" class="ac-lf-q-pill ${activeAct === k ? "is-active" : ""}" data-lf-pend-act="${esc(k)}">${esc(m.label)} (${cnt})</button>`;
+    }),
+  ].join("");
+
+  const groupsHtml =
+    visibleGroups.length > 0
+      ? visibleGroups
+          .map((g) => {
+            const isExp = state.expandedPendingSeriesKey === g.seriesKey;
+            const actSummary = [...g.actCounts.entries()]
+              .map(([k, cnt]) => {
+                const m = getActionUiMeta(k);
+                return `<span class="ac-lf-mini-pill ${esc(m.cls)} tabular">${esc(m.label)} ${cnt}</span>`;
+              })
+              .join("");
+            const epListHtml = isExp
+              ? `<div class="ac-lf-queue-ep-list">${g.items
+                  .map((it) => {
+                    const ep = it.episode;
+                    const durTxt = typeof ep.durationSeconds === "number" ? `${ep.durationSeconds.toFixed(0)}s` : "";
+                    const qaTxt = typeof ep.qaScore50 === "number" ? tr(`审片 ${ep.qaScore50.toFixed(1)}`, `QA ${ep.qaScore50.toFixed(1)}`) : "";
+                    const noteTxt = ep.noteId ? tr(`笔记 ${ep.noteId.slice(0, 8)}`, `Note ${ep.noteId.slice(0, 8)}`) : "";
+                    const metaTxt = [qaTxt, durTxt, noteTxt].filter(Boolean).join(" · ");
+                    return `
+                      <div class="ac-lf-queue-ep-row">
+                        <span class="ac-lf-queue-ep-num tabular">#${String(ep.number || 1).padStart(2, "0")}</span>
+                        <span class="ac-lf-queue-ep-title" title="${esc(ep.title)}">${esc(ep.title)}</span>
+                        <span class="ac-lf-mini-pill ${esc(it.actionCls)}">${esc(it.actionLabel)}</span>
+                        ${metaTxt ? `<span class="ac-lf-queue-ep-meta tabular">${esc(metaTxt)}</span>` : ""}
+                      </div>
+                    `;
+                  })
+                  .join("")}</div>`
+              : "";
+            return `
+              <div class="ac-lf-queue-series-wrap ${isExp ? "is-expanded" : ""}">
+                <button type="button" class="ac-lf-queue-series-row" data-lf-pend-series="${esc(g.seriesKey)}" aria-expanded="${isExp ? "true" : "false"}">
+                  <div class="ac-lf-queue-series-main">
+                    <span class="ac-mini-tag">${esc(g.accountLabel)}</span>
+                    <strong class="ac-lf-queue-series-name">${esc(g.seriesName)}</strong>
+                  </div>
+                  <div class="ac-lf-queue-series-right">
+                    <div class="ac-lf-queue-series-acts">${actSummary}</div>
+                    <span class="ac-lf-queue-series-count tabular">${esc(tr(`${g.items.length} 集`, `${g.items.length} ep`))} ${isExp ? "▴" : "▾"}</span>
+                  </div>
+                </button>
+                ${epListHtml}
+              </div>
+            `;
+          })
+          .join("")
+      : `<div class="ac-lf-slot-idle-note">${esc(tr("当前筛选条件下暂无待处理单集", "No pending episodes match this filter"))}</div>`;
+
+  const canToggleMore = !searchRaw && groups.length > DEFAULT_SERIES_LIMIT;
+  return `
+    <section id="ac-lf-pending-queue" class="section-card ac-lf-section ac-lf-queue-panel" aria-label="${esc(tr("待处理与待同步队列明细", "Pending Queue Breakdown"))}">
+      <div class="ac-lf-sec-head">
+        <h2>
+          <span>${esc(tr(`待处理与待同步队列明细（${rows.length} 集 · ${groups.length} 个专题）`, `Pending Queue Breakdown (${rows.length} items · ${groups.length} series)`))}</span>
+          ${infoTipHtml(tr("队列下钻说明", "Queue Drill-down Guide"), [
+            tr("此处完整列出尚未与片库定版完全对齐的每一集（含原位换视频、原位换封面、新片待首发、重发修复及库待算），点击任一专题可展开单集明细。", "Lists every episode not yet aligned with its vault master (video swaps, cover swaps, premieres, republish repairs, and builds). Click any series to expand episodes."),
+          ])}
+        </h2>
+        <div class="ac-lf-queue-search-wrap">
+          <input type="search" id="ac-lf-pending-search" class="ac-lf-queue-search" placeholder="${esc(tr("搜专题名 / 剧集标题 / 笔记 ID…", "Search series / title / note ID…"))}" value="${esc(searchRaw)}" aria-label="${esc(tr("筛选待处理队列", "Filter pending queue"))}" />
+        </div>
       </div>
-      ${bnChips ? `<div class="ac-lf-strip-left" style="margin-top:6px;">${bnChips}</div>` : ""}
+      <div class="ac-lf-queue-toolbar" role="group" aria-label="${esc(tr("按待执行动作筛选", "Filter by pending action"))}">
+        ${filterPillsHtml}
+      </div>
+      <div class="ac-lf-queue-groups">${groupsHtml}</div>
+      ${
+        canToggleMore
+          ? `<div class="ac-lf-queue-more-row">
+              <button type="button" id="ac-lf-toggle-pending-series-btn" class="btn btn-sm">
+                ${esc(showAll ? tr(`收起至前 ${DEFAULT_SERIES_LIMIT} 个专题`, `Show Top ${DEFAULT_SERIES_LIMIT} Series`) : tr(`展开全部 ${groups.length} 个专题`, `Show All ${groups.length} Series`))}
+              </button>
+            </div>`
+          : ""
+      }
     </section>
   `;
 }
@@ -571,7 +973,8 @@ export function buildAutoCastLiveFloorHtml(
     </section>
   `;
 
-  const v3PanelHtml = buildV3StatePlanePanelHtml(lf.v3Snapshot);
+  const v3PanelHtml = buildV3StatePlanePanelHtml(ac, lf, state);
+  const isV3Floor = Boolean(lf.v3Snapshot);
 
   // Proactive Milestone & Anomaly Alert Center (Zone 1)
   const v3FallbackAlerts: AutoCastLiveFloorAlert[] =
@@ -596,16 +999,18 @@ export function buildAutoCastLiveFloorHtml(
             ? alertsList
                 .map((a) => {
                   const lvl = a.level || "ok";
-                  const aTitle = stripRedundantAlertPrefix(enSafe(a.title, a.titleEn, "Status Update"));
-                  const aDetail = enSafe(a.detail, a.detailEn, "");
+                  const aTitle = humanizeInternalTerms(stripRedundantAlertPrefix(enSafe(a.title, a.titleEn, "Status Update")));
+                  const aDetail = humanizeInternalTerms(enSafe(a.detail, a.detailEn, ""));
                   const tagText =
                     lvl === "critical"
-                      ? tr("紧急异常", "CRITICAL")
-                      : lvl === "warn"
-                        ? tr("需留意", "ATTENTION")
-                        : lvl === "milestone"
-                          ? tr("完工播报", "MILESTONE")
-                          : tr("巡检正常", "HEALTHY");
+                      ? tr("异常报错", "ERROR")
+                      : lvl === "perf"
+                        ? tr("性能提示", "PERF HINT")
+                        : lvl === "warn"
+                          ? tr("需留意", "ATTENTION")
+                          : lvl === "milestone"
+                            ? tr("完工播报", "MILESTONE")
+                            : tr("巡检正常", "HEALTHY");
                   return `
                     <div class="ac-lf-alert-item is-${esc(lvl)}">
                       <span class="ac-lf-alert-badge is-${esc(lvl)}">${esc(tagText)}</span>
@@ -695,13 +1100,13 @@ export function buildAutoCastLiveFloorHtml(
       <article role="button" tabindex="0" class="ac-lf-work-card is-remake ${activeCat === "remake" ? "is-selected" : ""}" data-lf-cat="remake" aria-pressed="${activeCat === "remake" ? "true" : "false"}">
         <div class="ac-kpi-head">
           <span class="ac-lf-title-with-tip">
-            <span class="ac-lf-title-text">${esc(tr("1 · 旧片升级重做", "1 · Legacy Video Remakes"))}</span>
-            ${infoTipHtml(tr("旧片升级重做说明", "Video & Voice Remake Scope"), [remakeReason, remakeEtaFull])}
+            <span class="ac-lf-title-text">${esc(isV3Floor ? tr("1 · 片库生产与重算", "1 · Vault Production") : tr("1 · 旧片升级重做", "1 · Legacy Video Remakes"))}</span>
+            ${infoTipHtml(isV3Floor ? tr("片库生产与重算说明", "Vault Production Scope") : tr("旧片升级重做说明", "Video & Voice Remake Scope"), [remakeReason, remakeEtaFull])}
           </span>
-          <span class="badge ${wl.remake.inFlight > 0 ? "badge-ok" : "badge-neutral"}">${esc(wl.remake.inFlight > 0 ? tr(`制作中 ${wl.remake.inFlight} 集`, `${wl.remake.inFlight} active`) : tr("批次扫描", "Scanning"))}</span>
+          <span class="badge ${wl.remake.inFlight > 0 ? "badge-ok" : wl.remake.remaining === 0 ? "badge-ok" : "badge-neutral"}">${esc(wl.remake.inFlight > 0 ? tr(`运行中 ${wl.remake.inFlight} 集`, `${wl.remake.inFlight} active`) : wl.remake.remaining === 0 ? tr("全部就绪 ✓", "All ready ✓") : tr("待算队列", "Queued"))}</span>
         </div>
         <div class="ac-lf-kpi-row tabular">
-          <span class="ac-lf-kpi-main">${esc(tr(`还剩 ${wl.remake.remaining} 集`, `${wl.remake.remaining} left`))}</span>
+          <span class="ac-lf-kpi-main">${esc(isV3Floor && wl.remake.remaining === 0 ? tr("待算 0 集 ✓", "0 pending ✓") : tr(`还剩 ${wl.remake.remaining} 集`, `${wl.remake.remaining} left`))}</span>
           <span class="ac-lf-kpi-sub">${esc(tr(`已完成 ${wl.remake.completed} / ${wl.remake.total}`, `${wl.remake.completed} / ${wl.remake.total} done`))}</span>
         </div>
         <div class="ac-lf-eta-row">
@@ -721,14 +1126,14 @@ export function buildAutoCastLiveFloorHtml(
       <article role="button" tabindex="0" class="ac-lf-work-card is-newprod ${activeCat === "new_prod" ? "is-selected" : ""}" data-lf-cat="new_prod" aria-pressed="${activeCat === "new_prod" ? "true" : "false"}">
         <div class="ac-kpi-head">
           <span class="ac-lf-title-with-tip">
-            <span class="ac-lf-title-text">${esc(tr("2 · 新系列内容制作", "2 · New Series Production"))}</span>
-            ${infoTipHtml(tr("新系列排产规划", "New Series Roadmap"), [newProdNote, newProdEtaFull])}
+            <span class="ac-lf-title-text">${esc(isV3Floor ? tr("2 · 全矩阵核验对齐", "2 · Matrix Parity Check") : tr("2 · 新系列内容制作", "2 · New Series Production"))}</span>
+            ${infoTipHtml(isV3Floor ? tr("全矩阵核验对齐说明", "Matrix Parity Scope") : tr("新系列排产规划", "New Series Roadmap"), [newProdNote, newProdEtaFull])}
           </span>
-          <span class="badge ${wl.newProd.inFlight > 0 ? "badge-ok" : "badge-neutral"}">${esc(wl.newProd.inFlight > 0 ? tr(`制作中 ${wl.newProd.inFlight} 篇`, `${wl.newProd.inFlight} active`) : tr("本波完工", "Wave done"))}</span>
+          <span class="badge ${wl.newProd.inFlight > 0 ? "badge-ok" : "badge-neutral"}">${esc(wl.newProd.inFlight > 0 ? tr(`处理中 ${wl.newProd.inFlight} 集`, `${wl.newProd.inFlight} active`) : isV3Floor ? tr("持续校验", "Verifying") : tr("本波完工", "Wave done"))}</span>
         </div>
         <div class="ac-lf-kpi-row tabular">
-          <span class="ac-lf-kpi-main">${esc(tr(`已做好 ${wl.newProd.completed} 篇`, `${wl.newProd.completed} done`))}</span>
-          <span class="ac-lf-kpi-sub">${esc(tr(`共 ${wl.newProd.total} · 待产 ${wl.newProd.remaining}`, `${wl.newProd.total} total · ${wl.newProd.remaining} staged`))}</span>
+          <span class="ac-lf-kpi-main">${esc(isV3Floor ? tr(`已对齐 ${wl.newProd.completed} 集`, `${wl.newProd.completed} aligned`) : tr(`已做好 ${wl.newProd.completed} 篇`, `${wl.newProd.completed} done`))}</span>
+          <span class="ac-lf-kpi-sub">${esc(tr(`共 ${wl.newProd.total} · 待对齐 ${wl.newProd.remaining}`, `${wl.newProd.total} total · ${wl.newProd.remaining} left`))}</span>
         </div>
         <div class="ac-lf-eta-row">
           <span class="ac-lf-eta-pill" data-tip-body="${esc(newProdEtaFull)}">${esc(compactEtaText(newProdEtaFull))}</span>
@@ -737,18 +1142,18 @@ export function buildAutoCastLiveFloorHtml(
           <div class="ac-progress-seg ac-seg-staged" style="width:${newProdPct.toFixed(1)}%"></div>
         </div>
         ${renderSubItemsList(
-          wl.newProd.subItems && wl.newProd.subItems.length === 2
+          !isV3Floor && wl.newProd.subItems && wl.newProd.subItems.length === 2
             ? [...wl.newProd.subItems, tr(`下一波待排产储备：${wl.newProd.remaining} 篇`, `Next-wave staged reserve: ${wl.newProd.remaining} items`)]
             : wl.newProd.subItems,
-          wl.newProd.subItemsEn && wl.newProd.subItemsEn.length === 2
+          !isV3Floor && wl.newProd.subItemsEn && wl.newProd.subItemsEn.length === 2
             ? [...wl.newProd.subItemsEn, `Next-wave staged reserve: ${wl.newProd.remaining} items`]
             : wl.newProd.subItemsEn,
           [
             tr(`已完工入库：${wl.newProd.completed} 篇`, `Completed: ${wl.newProd.completed}`),
             tr(`规划总规模：${wl.newProd.total} 篇`, `Planned total: ${wl.newProd.total}`),
-            tr(`下一波待排产储备：${wl.newProd.remaining} 篇`, `Next-wave staged reserve: ${wl.newProd.remaining} items`),
+            tr(`剩余待处理：${wl.newProd.remaining} 篇`, `Remaining: ${wl.newProd.remaining}`),
           ],
-          [`Completed: ${wl.newProd.completed}`, `Planned total: ${wl.newProd.total}`, `Next-wave staged reserve: ${wl.newProd.remaining} items`],
+          [`Completed: ${wl.newProd.completed}`, `Planned total: ${wl.newProd.total}`, `Remaining: ${wl.newProd.remaining}`],
         )}
       </article>
 
@@ -816,77 +1221,140 @@ export function buildAutoCastLiveFloorHtml(
     </section>
   `;
 
-  // Zone 2: Live Interactive Floor — 7 Steps -> Filter Banner -> Active Episodes (Zero Interruption!) -> Workstations
+  // Zone 2: Live Interactive Floor — Dynamic N Steps -> Filter Banner -> Active Episodes -> Pending Queue Drill-down -> Workstations
   const activeStage = state.liveStageFilter || null;
   const activeNode = state.liveNodeFilter || null;
-  const hasFilter = Boolean(activeCat || activeStage || activeNode);
+  const activeAcct = state.liveAccountFilter || null;
+  const activePendAct = state.livePendingActionFilter || null;
+  const hasFilter = Boolean(activeCat || activeStage || activeNode || activeAcct || activePendAct);
+  const stageCount = Math.max(1, lf.stages.length);
 
   const conveyorNodesHtml = lf.stages
     .map((st: AutoCastLiveFloorStage) => {
       const isSel = activeStage === st.id;
       const isBusy = st.activeCount > 0;
+      const queuedCnt = Math.max(0, Number(st.queuedCount ?? 0));
+      const hasQueue = queuedCnt > 0;
       const cap = Math.max(st.capacitySlots, st.activeCount, 1);
       const fillPct = Math.min(100, Math.round((st.activeCount / cap) * 100));
-      const stName = friendlyStageName(st.index, st.name, st.nameEn);
-      const stDetail = enSafe(st.detail, st.detailEn, stName);
+      const stName = friendlyStageName(st.index, st.name, st.nameEn, lf.stages);
+      const stDetail = humanizeInternalTerms(enSafe(st.detail, st.detailEn, stName));
       const samples =
         getUiLocale() === "en"
           ? (st.sampleEpisodesEn || []).filter((x) => !CJK_RE.test(x))
           : st.sampleEpisodes || [];
       const sampleLine = compactDisplayTitle(samples[0] || "");
-      const tipBody = [stDetail, ...samples].filter(Boolean).join("\n");
+      const bdParts = (st.queuedBreakdown || [])
+        .map((it) => `${getUiLocale() === "en" ? (it.labelEn || it.label) : it.label} ${it.count}`)
+        .join(" · ");
+      const bnKind = st.bottleneckKind ?? (st.bottleneck ? "capacity" : null);
+      const bnTagText =
+        bnKind === "slow"
+          ? enSafe(st.bottleneckLabel, st.bottleneckLabelEn, tr("耗时偏高", "SLOW AVG"))
+          : bnKind === "error"
+            ? enSafe(st.bottleneckLabel, st.bottleneckLabelEn, tr("有报错", "ERRORS"))
+            : bnKind === "capacity"
+              ? enSafe(st.bottleneckLabel, st.bottleneckLabelEn, tr("满载", "FULL"))
+              : "";
+      const cardStateCls = [
+        isBusy ? "is-busy" : hasQueue ? "is-queued" : "",
+        bnKind === "error" ? "is-error" : bnKind === "slow" ? "is-slow" : bnKind === "capacity" ? "is-bottleneck" : "",
+        isSel ? "is-selected" : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const topRightHtml = isBusy
+        ? `<i class="ac-lf-pulse-dot"></i>${esc(tr(`${st.activeCount} 集运行中`, `${st.activeCount} active`))}`
+        : hasQueue
+          ? `<span class="ac-lf-stage-queued-text">${esc(tr(`待处理 ${queuedCnt} 集`, `${queuedCnt} queued`))}</span>`
+          : `<small>${esc(tr("空闲", "Idle"))}</small>`;
+      const midText =
+        sampleLine && hasQueue && isBusy
+          ? `${sampleLine} · ${tr(`待处理 ${queuedCnt} 集`, `${queuedCnt} queued`)}`
+          : sampleLine ||
+            bdParts ||
+            (isBusy
+              ? stDetail
+              : st.avgDurationSec
+                ? tr(`均耗 ${st.avgDurationSec}s/集`, `Avg ${st.avgDurationSec}s/item`)
+                : tr(`容量 ${cap} 工位`, `${cap} slot capacity`));
+      const midIsMuted = !sampleLine && !bdParts && !isBusy;
+      const footLeft = st.completedWindowLabel || st.completedWindowLabelEn
+        ? enSafe(st.completedWindowLabel, st.completedWindowLabelEn, tr(`完成 ${st.completedToday} 集`, `${st.completedToday} done`))
+        : tr(`今日 ${st.completedToday} 集`, `Today ${st.completedToday}`);
+      const tipBody = [
+        stDetail,
+        hasQueue ? tr(`待处理队列：${queuedCnt} 集${bdParts ? `（${bdParts}）` : ""}`, `Queued backlog: ${queuedCnt}${bdParts ? ` (${bdParts})` : ""}`) : "",
+        typeof st.avgDurationSec === "number" ? tr(`近窗口平均耗时：${st.avgDurationSec}s/集`, `Avg duration: ${st.avgDurationSec}s/item`) : "",
+        ...samples,
+      ]
+        .filter(Boolean)
+        .join("\n");
 
       return `
-        <button type="button" class="ac-lf-stage-card ${isBusy ? "is-busy" : ""} ${st.bottleneck ? "is-bottleneck" : ""} ${isSel ? "is-selected" : ""}" data-lf-stage="${esc(st.id)}" aria-pressed="${isSel ? "true" : "false"}" data-tip-title="${esc(stName)}" data-tip-body="${esc(tipBody)}">
+        <button type="button" class="ac-lf-stage-card ${cardStateCls}" data-lf-stage="${esc(st.id)}" aria-pressed="${isSel ? "true" : "false"}" data-tip-title="${esc(stName)}" data-tip-body="${esc(tipBody)}">
           <div class="ac-lf-stage-top">
             <span class="ac-lf-stage-code">${esc(tr(`第 ${st.index} 步`, `Step ${st.index}`))}</span>
             <span class="ac-lf-stage-wip tabular ${isBusy ? "is-live" : ""}">
-              ${isBusy ? `<i class="ac-lf-pulse-dot"></i>${esc(tr(`${st.activeCount} 集在跑`, `${st.activeCount} active`))}` : `<small>${esc(tr("空闲", "Idle"))}</small>`}
+              ${topRightHtml}
             </span>
           </div>
           <div class="ac-lf-stage-name">${esc(stName)}</div>
-          <div class="ac-lf-stage-bar">
-            <div class="ac-lf-stage-bar-fill" style="width:${fillPct}%"></div>
+          <div class="ac-lf-stage-bar" title="${esc(tr(`工位占用 ${st.activeCount}/${cap}`, `Slots ${st.activeCount}/${cap}`))}">
+            <div class="ac-lf-stage-bar-fill ${bnKind === "slow" && !isBusy ? "is-slow" : ""}" style="width:${fillPct}%"></div>
           </div>
-          ${
-            sampleLine
-              ? `<div class="ac-lf-stage-sample">${esc(sampleLine)}</div>`
-              : `<div class="ac-lf-stage-sample is-muted">${esc(isBusy ? stDetail : tr(`容量 ${cap} 工位`, `${cap} slot capacity`))}</div>`
-          }
+          <div class="ac-lf-stage-sample ${midIsMuted ? "is-muted" : ""}">${esc(midText)}</div>
           <div class="ac-lf-stage-foot">
-            <span class="tabular">${esc(tr(`今日 ${st.completedToday} 集`, `Today ${st.completedToday}`))}</span>
-            ${st.bottleneck ? `<span class="ac-lf-bneck-tag">${esc(tr("满载", "FULL"))}</span>` : ""}
+            <span class="tabular">${esc(footLeft)}</span>
+            ${bnTagText ? `<span class="ac-lf-bneck-tag is-${esc(bnKind || "capacity")}">${esc(bnTagText)}</span>` : ""}
           </div>
         </button>
       `;
     })
     .join("");
 
+  const pipelineHeading =
+    stageCount === 7
+      ? tr("7 个制作环节实时分布", "7 Production Steps Live Status")
+      : tr(`${stageCount} 个产线环节实时分布`, `${stageCount} Pipeline Stages Live Status`);
+  const pipelineGuideLines =
+    stageCount === 7
+      ? [
+          tr("一集动画依次经过剧本分镜、AI 配音、配乐字幕、24fps 画面渲染、50 分动作审片、NAS 入库与小红书发布。", "Each episode flows through Storyboard, AI Voiceover, Mix & Subtitles, 24fps Render, 50pt QA, NAS Vault, and RedNote Publish."),
+          tr("点击任意环节或工作站卡片，紧邻下方的在制单集列表会即时筛选联动。", "Click any step or workstation card to filter the active episodes immediately below."),
+        ]
+      : [
+          tr("一集内容在产线中依次经过 AI 配音合成、字幕时间轴对齐、画面渲染封装、封面封装与质检、平台发布与同步。", "Each episode flows through AI Voiceover, Subtitle Alignment, Video Rendering, Cover & QA Seal, and Platform Live Sync."),
+          tr("「运行中」代表此刻占用的实时工位；「待处理」代表队列待办数，二者严格区分，不再混淆。「耗时偏高」仅表示性能参考（蓝色），「满载」为工位饱和（琥珀），「有报错」才是异常（红色）。", "Running counts live active slots, distinct from queued backlog. Slow Avg (blue) is a performance hint, Full (amber) means saturated slots, and Errors (red) indicates real failures."),
+        ];
+
   const conveyorSectionHtml = `
-    <section class="section-card ac-lf-section" aria-label="${esc(tr("7 个制作环节实时分布", "7 Production Steps Live Status"))}">
+    <section class="section-card ac-lf-section" aria-label="${esc(pipelineHeading)}">
       <div class="ac-lf-sec-head">
         <h2>
-          <span>${esc(tr("7 个制作环节实时分布", "7 Production Steps Live Status"))}</span>
-          ${infoTipHtml(tr("7 步流水线说明", "7-Step Pipeline Guide"), [
-            tr("一集动画依次经过剧本分镜、AI 配音、配乐字幕、24fps 画面渲染、50 分动作审片、NAS 入库与小红书发布。", "Each episode flows through Storyboard, AI Voiceover, Mix & Subtitles, 24fps Render, 50pt QA, NAS Vault, and RedNote Publish."),
-            tr("点击任意环节或工作站卡片，紧邻下方的在制单集列表会即时筛选联动。", "Click any step or workstation card to filter the active episodes immediately below."),
-          ])}
+          <span>${esc(pipelineHeading)}</span>
+          ${infoTipHtml(tr("流水线环节与状态色说明", "Pipeline Guide & Status Colors"), pipelineGuideLines)}
         </h2>
-        <span class="badge ${runningEpisodes.length > 0 ? "badge-ok" : "badge-neutral"} tabular">
-          ${esc(runningEpisodes.length > 0 ? tr(`${runningEpisodes.length} 集在制/在发`, `${runningEpisodes.length} Active`) : tr("批次切换中", "Switching batch"))}
-        </span>
+        <div class="ac-lf-sec-badges tabular">
+          <span class="badge ${runningEpisodes.length > 0 ? "badge-ok" : "badge-neutral"}">
+            ${esc(runningEpisodes.length > 0 ? tr(`${runningEpisodes.length} 集实时运行`, `${runningEpisodes.length} Running Now`) : tr("当前无占用槽位", "0 Active Slots"))}
+          </span>
+        </div>
       </div>
-      <div class="ac-lf-conveyor-grid">${conveyorNodesHtml}</div>
+      <div class="ac-lf-conveyor-grid" style="--lf-stage-cols:${Math.max(1, Math.min(stageCount, 7))}">${conveyorNodesHtml}</div>
     </section>
   `;
 
+  const activeAcctLabel = activeAcct ? resolveAccountDisplay(ac, lf.v3Snapshot, activeAcct).label : "";
   const filterStripHtml = hasFilter
     ? `
       <div class="ac-scope-banner" style="margin-bottom:14px" role="region" aria-label="${esc(tr("当前筛选条件", "Active Filters"))}">
         <div class="ac-scope-tags">
           <strong>${esc(tr("当前只看：", "Filtering by:"))}</strong>
+          ${activeAcctLabel ? `<span class="badge badge-ok">${esc(activeAcctLabel)}</span>` : ""}
           ${activeCat ? `<span class="badge badge-ok">${esc(categoryMeta(activeCat as AutoCastLiveFloorCategory).label)}</span>` : ""}
-          ${activeStage ? `<span class="badge badge-ok">${esc(friendlyStageName(activeStage))}</span>` : ""}
+          ${activeStage ? `<span class="badge badge-ok">${esc(friendlyStageName(activeStage, null, null, lf.stages))}</span>` : ""}
+          ${activePendAct ? `<span class="badge badge-ok">${esc(getActionUiMeta(activePendAct).label)}</span>` : ""}
           ${activeNode ? `<span class="badge badge-ok">${esc(friendlyMachineName(activeNode))}</span>` : ""}
         </div>
         <button type="button" id="ac-lf-clear-filters-btn" class="btn btn-sm">${esc(tr("查看全部剧集", "Show All Episodes"))}</button>
@@ -895,6 +1363,7 @@ export function buildAutoCastLiveFloorHtml(
     : "";
 
   const filterEpisode = (ep: AutoCastLiveFloorEpisode): boolean => {
+    if (activeAcct && ep.accountId !== activeAcct) return false;
     if (activeCat && ep.category !== activeCat) return false;
     if (activeStage && ep.stageId !== activeStage) return false;
     if (activeNode && ep.nodeId !== activeNode) return false;
@@ -945,8 +1414,11 @@ export function buildAutoCastLiveFloorHtml(
     const eDetail = isRunningRow ? rawDetail : compactFinishedDetail(rawDetail, Boolean(ep.noteId));
     const mName = friendlyMachineName(ep.nodeId, ep.machineLabel, ep.machineLabelEn);
 
-    const stepsTrackHtml = [1, 2, 3, 4, 5, 6, 7]
-      .map((idx) => {
+    const trackStages = lf.stages.length > 0 ? lf.stages : [];
+    const totalTrackSteps = trackStages.length > 0 ? trackStages.length : 7;
+    const stepsTrackHtml = (trackStages.length > 0 ? trackStages.map((s) => s.index) : [1, 2, 3, 4, 5, 6, 7])
+      .map((idx, pos) => {
+        const stObj = trackStages[pos];
         const cls =
           !isRunningRow && idx <= ep.stageIndex
             ? "is-done"
@@ -955,9 +1427,9 @@ export function buildAutoCastLiveFloorHtml(
               : idx === ep.stageIndex
                 ? "is-current"
                 : "is-pending";
-        const word = shortStepWord(idx);
+        const word = shortStepWord(idx, totalTrackSteps, stObj);
         const prefix = cls === "is-done" ? "✓" : cls === "is-current" ? "● " : "";
-        return `<span class="ac-lf-step-chip ${cls}" data-tip-body="${esc(friendlyStageName(idx))}">${esc(`${prefix}${word}`)}</span>`;
+        return `<span class="ac-lf-step-chip ${cls}" data-tip-body="${esc(friendlyStageName(stObj?.id ?? idx, stObj?.name, stObj?.nameEn, lf.stages))}">${esc(`${prefix}${word}`)}</span>`;
       })
       .join("");
 
@@ -995,7 +1467,7 @@ export function buildAutoCastLiveFloorHtml(
         <h2>
           <span>${esc(tr(`正在制作的单集（${filteredRunning.length} 集）`, `Active Episodes (${filteredRunning.length})`))}</span>
           ${infoTipHtml(tr("实时单集列表说明", "Active Episodes Guide"), [
-            tr("紧贴上方 7 个环节排布：点击上方任意环节或下方任意工作站即可即时筛选；点击单集行可查看校验码与分镜详情。", "Linked directly to the 7 steps above and workstations below; click any episode row to inspect SHA-256 hash and shot details."),
+            tr("紧贴上方环节分布排布：点击上方任意环节、账号卡或下方任意工作站即可即时筛选；点击单集行可查看校验码与分镜详情。", "Linked directly to the steps above and workstations below; click any episode row to inspect hash and shot details."),
           ])}
         </h2>
       </div>
@@ -1009,6 +1481,8 @@ export function buildAutoCastLiveFloorHtml(
       </div>
     </section>
   `;
+
+  const pendingQueueSectionHtml = buildPendingQueueDrilldownHtml(ac, lf.v3Snapshot, state);
 
   // Workstations Grid — Explicitly separating Render Slots vs GPU Voice Shards
   const nodesSectionHtml =
@@ -1065,6 +1539,35 @@ export function buildAutoCastLiveFloorHtml(
               const busyRenderItemsCnt = slotItems.filter((si) => si.busy && !isVoiceSlotItem(si)).length;
               const idleRemaining = Math.max(0, n.totalSlots - Math.max(n.busySlots, busyRenderItemsCnt));
 
+              const acctRuntimeList = n.accountsRuntime || [];
+              const acctRuntimeHtml =
+                acctRuntimeList.length > 0
+                  ? `<div class="ac-lf-acct-rt-list">
+                      ${acctRuntimeList
+                        .map((rt) => {
+                          const rtDisp = enSafe(rt.displayName, rt.displayNameEn, rt.accountId);
+                          const stTxt = enSafe(rt.stateLabel, rt.stateLabelEn, rt.stateKind);
+                          const extraInfo = rt.currentItem
+                            ? rt.currentItem
+                            : (rt.sessionVerified ?? 0) > 0
+                              ? tr(`本轮已核验 ${rt.sessionVerified} 集`, `${rt.sessionVerified} verified`)
+                              : rt.loggedIn
+                                ? tr("登录有效", "Signed in")
+                                : "";
+                          return `
+                            <div class="ac-lf-acct-rt-row">
+                              <div class="ac-lf-acct-rt-left">
+                                <span class="ac-lf-acct-rt-name">${esc(rtDisp)}</span>
+                                ${extraInfo ? `<span class="ac-lf-acct-rt-detail" title="${esc(extraInfo)}">${esc(extraInfo)}</span>` : ""}
+                              </div>
+                              <span class="ac-lf-acct-rt-pill is-${esc(rt.stateKind)}">${rt.stateKind === "running" ? `<i class="ac-lf-pulse-dot"></i>` : ""}${esc(stTxt)}</span>
+                            </div>
+                          `;
+                        })
+                        .join("")}
+                    </div>`
+                  : "";
+
               const slotRowsHtml =
                 slotItems.length > 0
                   ? `
@@ -1115,7 +1618,13 @@ export function buildAutoCastLiveFloorHtml(
                       }
                     </div>
                   `
-                  : `<div class="ac-lf-slot-idle-note">${esc(n.online ? tr(`全部 ${n.totalSlots} 个工位在线待命`, `All ${n.totalSlots} slots online & ready`) : tr("节能休眠待命（有批次自动唤醒）", "Power-saving standby (auto-wakes on batch)"))}</div>`;
+                  : `<div class="ac-lf-slot-idle-note">${esc(
+                      !n.online
+                        ? tr("节能休眠待命（有批次自动唤醒）", "Power-saving standby (auto-wakes on batch)")
+                        : n.busySlots > 0
+                          ? tr(`${n.busySlots} / ${n.totalSlots} 个工位实时运行中`, `${n.busySlots} / ${n.totalSlots} slot(s) actively running`)
+                          : tr(`全部 ${n.totalSlots} 个工位在线待命`, `All ${n.totalSlots} slots online & ready`),
+                    )}</div>`;
 
               const nodeBadgesHtml =
                 n.nodeId === "PUB-03"
@@ -1140,6 +1649,7 @@ export function buildAutoCastLiveFloorHtml(
                     ${nodeBadgesHtml}
                   </div>
                   ${slotRowsHtml}
+                  ${acctRuntimeHtml}
                   <div class="ac-lf-node-vitals tabular">
                     ${
                       hwMetrics.length > 0
@@ -1166,6 +1676,7 @@ export function buildAutoCastLiveFloorHtml(
       ${conveyorSectionHtml}
       ${filterStripHtml}
       ${runningSectionHtml}
+      ${pendingQueueSectionHtml}
       ${nodesSectionHtml}
     </div>
   `;
@@ -1212,9 +1723,25 @@ export function buildAutoCastLiveFloorHtml(
   const filteredPremRows = schedAcctFilter
     ? premRows.filter((r) => r.accountId === schedAcctFilter)
     : premRows;
-  const taPremCount = premRows.filter((r) => r.accountId === "traveling-anthropologist").reduce((acc, r) => acc + r.episodeCount, 0);
-  const dmPremCount = premRows.filter((r) => r.accountId === "dr-mie").reduce((acc, r) => acc + r.episodeCount, 0);
-  const totalPremCount = taPremCount + dmPremCount;
+  const schedAcctGroups = new Map<string, { id: string; label: string; count: number }>();
+  let totalPremCount = 0;
+  for (const r of premRows) {
+    totalPremCount += r.episodeCount;
+    const prev = schedAcctGroups.get(r.accountId);
+    const lbl = enSafe(r.accountLabel, r.accountLabelEn, resolveAccountDisplay(ac, lf.v3Snapshot, r.accountId).label);
+    if (prev) {
+      prev.count += r.episodeCount;
+    } else {
+      schedAcctGroups.set(r.accountId, { id: r.accountId, label: lbl, count: r.episodeCount });
+    }
+  }
+  const schedFilterButtonsHtml = [
+    `<button type="button" class="btn btn-sm ${schedAcctFilter === "" ? "is-active-filter" : ""}" data-lf-sched-acct="">${esc(tr(`全部 (${totalPremCount})`, `All (${totalPremCount})`))}</button>`,
+    ...[...schedAcctGroups.values()].map(
+      (g) =>
+        `<button type="button" class="btn btn-sm ${schedAcctFilter === g.id ? "is-active-filter" : ""}" data-lf-sched-acct="${esc(g.id)}">${esc(g.label)} (${g.count})</button>`,
+    ),
+  ].join("");
   const todayIsoKey = wl.newPublish.todayDate || "";
 
   const premiereScheduleHtml =
@@ -1230,15 +1757,7 @@ export function buildAutoCastLiveFloorHtml(
             ])}
           </h2>
           <div class="ac-lf-sched-toolbar" role="tablist" aria-label="${esc(tr("按账号筛选排期", "Filter schedule by account"))}">
-            <button type="button" class="btn btn-sm ${schedAcctFilter === "" ? "is-active-filter" : ""}" data-lf-sched-acct="">
-              ${esc(tr(`全部 (${totalPremCount})`, `All (${totalPremCount})`))}
-            </button>
-            <button type="button" class="btn btn-sm ${schedAcctFilter === "traveling-anthropologist" ? "is-active-filter" : ""}" data-lf-sched-acct="traveling-anthropologist">
-              ${esc(tr(`旅行中的人类学家 (${taPremCount})`, `Anthropologist (${taPremCount})`))}
-            </button>
-            <button type="button" class="btn btn-sm ${schedAcctFilter === "dr-mie" ? "is-active-filter" : ""}" data-lf-sched-acct="dr-mie">
-              ${esc(tr(`Dr.咩 (${dmPremCount})`, `Dr. Mie (${dmPremCount})`))}
-            </button>
+            ${schedFilterButtonsHtml}
           </div>
         </div>
         <div class="ac-table-wrap">
@@ -1430,7 +1949,7 @@ export function buildAutoCastLiveFloorHtml(
             const pLabel = enSafe(p.label, p.labelEn, p.poolId);
             const pDetail = enSafe(p.detail, p.detailEn, p.state);
             const mName = friendlyMachineName(p.nodeId, p.machineLabel, p.machineLabelEn);
-            const stLabel = friendlyStageName(p.currentStageId);
+            const stLabel = friendlyStageName(p.currentStageId, null, null, lf.stages);
             return `
               <tr>
                 <td>
@@ -1558,7 +2077,13 @@ export function bindAutoCastLiveFloorEvents(
     btn.addEventListener("click", (ev) => {
       if (isInfoBtnTarget(ev)) return;
       const st = btn.dataset.lfStage || "";
-      state.liveStageFilter = state.liveStageFilter === st ? null : st;
+      const next = state.liveStageFilter === st ? null : st;
+      state.liveStageFilter = next;
+      if (next === "audio") state.livePendingActionFilter = "build_audio";
+      else if (next === "srt") state.livePendingActionFilter = "build_srt";
+      else if (next === "video") state.livePendingActionFilter = "build_video";
+      else if (next === "cover") state.livePendingActionFilter = "build_cover";
+      else if (next === null) state.livePendingActionFilter = null;
       callbacks.onStateChange();
     });
   });
@@ -1584,10 +2109,58 @@ export function bindAutoCastLiveFloorEvents(
     });
   });
 
+  root.querySelectorAll<HTMLButtonElement>("[data-lf-acct]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      if (isInfoBtnTarget(ev)) return;
+      const aid = btn.dataset.lfAcct || "";
+      state.liveAccountFilter = state.liveAccountFilter === aid ? null : aid;
+      callbacks.onStateChange();
+    });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-lf-pend-act]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const act = btn.dataset.lfPendAct || "";
+      state.livePendingActionFilter = act || null;
+      callbacks.onStateChange();
+    });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-lf-pend-series]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.lfPendSeries || null;
+      state.expandedPendingSeriesKey = state.expandedPendingSeriesKey === key ? null : key;
+      callbacks.onStateChange();
+    });
+  });
+
+  root.querySelector<HTMLButtonElement>("#ac-lf-toggle-pending-series-btn")?.addEventListener("click", () => {
+    state.livePendingExpanded = !state.livePendingExpanded;
+    callbacks.onStateChange();
+  });
+
+  root.querySelector<HTMLInputElement>("#ac-lf-pending-search")?.addEventListener("input", (ev) => {
+    const val = (ev.currentTarget as HTMLInputElement).value;
+    state.livePendingSearch = val;
+    callbacks.onStateChange();
+    const el = document.getElementById("ac-lf-pending-search") as HTMLInputElement | null;
+    if (el) {
+      el.focus();
+      try {
+        el.setSelectionRange(val.length, val.length);
+      } catch {
+        // Ignore selection errors
+      }
+    }
+  });
+
   root.querySelector<HTMLButtonElement>("#ac-lf-clear-filters-btn")?.addEventListener("click", () => {
     state.liveCategoryFilter = null;
     state.liveStageFilter = null;
     state.liveNodeFilter = null;
+    state.liveAccountFilter = null;
+    state.livePendingActionFilter = null;
+    state.livePendingSearch = "";
     callbacks.onStateChange();
   });
 
