@@ -439,6 +439,15 @@ function buildV3StatePlanePanelHtml(v3: AutoCastV3DashboardSnapshot | undefined)
     )
     .join("");
 
+  const bnChips = (v3.bottlenecks || [])
+    .slice(0, 6)
+    .map(
+      (b) =>
+        `<span class="ac-arch-chip ${b.level === "critical" ? "is-warn" : "is-warn"} tabular" data-tip-body="${esc(enSafe(b.detail, b.detail_en, b.detail))}">` +
+        `${esc(tr("瓶颈", "Bottleneck"))}: ${esc(enSafe(b.title, b.title_en, b.code))}</span>`,
+    )
+    .join("");
+
   return `
     <section class="ac-lf-v3-conservation-card" aria-label="${esc(tr("V3 单一状态面守恒与吞吐遥测", "V3 Unified State Plane Conservation & Throughput"))}">
       <div class="ac-lf-strip-left">
@@ -479,6 +488,7 @@ function buildV3StatePlanePanelHtml(v3: AutoCastV3DashboardSnapshot | undefined)
       <div class="ac-lf-strip-left" style="margin-top:6px;">
         ${acctChips}
       </div>
+      ${bnChips ? `<div class="ac-lf-strip-left" style="margin-top:6px;">${bnChips}</div>` : ""}
     </section>
   `;
 }

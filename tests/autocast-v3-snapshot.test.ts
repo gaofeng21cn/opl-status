@@ -561,4 +561,299 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(root.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
     setUiLocale("zh-CN");
   });
+
+  it("projects full V3.2 observability (node vitals/slots, active tasks, recent events, bottlenecks, schedules, overview series & traffic) in zh-CN and en", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      TENANT_VAULT_KEY: "test-v32-full-obs-vault-key-32-bytes!",
+    });
+    const nowMs = Date.parse("2026-12-22T09:30:00Z");
+    const nowIso = new Date(nowMs).toISOString();
+    const space = await ensureTenantSpace(
+      env,
+      { tenantSub: "88", tenantEmail: "obs@example.org" },
+      nowIso,
+    );
+    const target = { tenantSub: "88", tenantEmail: "obs@example.org", space };
+
+    const rawV32 = {
+      ...buildSampleV3Snapshot(),
+      generated_at: nowIso,
+      health: {
+        state: "operational",
+        headline: "V3 状态中枢运行平稳 · 近 60 分钟落盘 18 / 发布回执 24（42 集/小时）",
+        headline_en: "V3 State Hub healthy · 18 commits / 24 publish acks in 60m (42 ep/h)",
+        subheadline: "守恒恒等 60/100 已对齐 · 库待算 15 · 平台待同步 25 · 隔离 0",
+        subheadline_en: "Conserved 60/100 aligned · Vault pending 15 · Live pending 25 · Quarantined 0",
+        reasons: [],
+      },
+      alerts: [],
+      activity: {
+        last_committed_at: nowIso,
+        last_published_ack_at: nowIso,
+        publisher_online: true,
+        publisher_last_seen_at: nowIso,
+        publisher_node_count: 1,
+      },
+      vault: {
+        vault_id: "demo-vault",
+        vault_mounted: true,
+        total_vault_gib: 34.5,
+        total_tib: 54.5,
+        free_tib: 34.7,
+      },
+      nodes: [
+        {
+          node_id: "WS-M5",
+          role: "state-hub+render-worker",
+          capabilities: ["render", "tts"],
+          status: "online",
+          gpu_temp_c: 52,
+          mem_used_gib: 34.0,
+          slots: {
+            render_ok: true,
+            render_busy: 2,
+            render_total: 3,
+            tts_ok: true,
+            tts_busy: 1,
+            tts_total: 1,
+            cpu_load1: 4.5,
+            mem_total_gib: 64.0,
+            gpu_util_pct: 68,
+            vram_used_mib: 12288,
+            vram_total_mib: 24576,
+            host_disk_free_gib: 240.0,
+            host_disk_used_pct: 48.0,
+            render_encoder: "h264_videotoolbox",
+            render_jobs_completed: 839,
+          },
+          last_seen_at: nowIso,
+        },
+        {
+          node_id: "PUB-03",
+          role: "publisher+render-worker",
+          capabilities: ["publisher"],
+          status: "online",
+          slots: {
+            outbox_pending: 0,
+            publish_profiles: 3,
+            disk_free_gib: 180.0,
+            disk_used_pct: 36.0,
+            active_tasks: [
+              {
+                account_id: "acct-alpha",
+                slot_label: "acct-alpha",
+                episode_title: "Sample Live Swap Episode",
+                action_label: "edit_running",
+                started_at: nowIso,
+                busy: true,
+              },
+            ],
+          },
+          last_seen_at: nowIso,
+        },
+      ],
+      recent_events: [
+        {
+          event_id: 101,
+          episode_key: "acct-alpha:ser-a:01",
+          account_id: "acct-alpha",
+          series_id: "ser-a",
+          series_display_name: "Series Alpha",
+          title: "Episode Alpha 01",
+          action_kind: "swap_video",
+          event_type: "published_ack",
+          worker_node: "PUB-03",
+          duration_ms: 18500,
+          qa_score: 48.6,
+          note_id: "note1234567890",
+          created_at: nowIso,
+        },
+      ],
+      bottlenecks: [
+        {
+          code: "slow_build_srt",
+          stage: "build_srt",
+          level: "warn",
+          title: "build_srt avg latency high (42.5s/item)",
+          title_en: "build_srt avg latency high (42.5s/item)",
+          detail: "Inspect alignment stage",
+          detail_en: "Inspect alignment stage",
+          metric_value: 42.5,
+        },
+      ],
+      schedules: {
+        in_place: [
+          {
+            wave_id: "acct-alpha-in-place",
+            account_id: "acct-alpha",
+            account_label: "Alpha",
+            wave_title: "In-place swap (video 12 · cover 6)",
+            wave_title_en: "In-place swap (video 12 · cover 6)",
+            total: 58,
+            completed: 40,
+            ready_on_vault: 18,
+            remaining: 18,
+            status: "running",
+            eta_label: "~0.8h at 24/h",
+            eta_label_en: "~0.8h at 24/h",
+          },
+        ],
+        premiere: [
+          {
+            day_key: "acct-pro:2026-12-23",
+            iso_date: "2026-12-23",
+            day_offset: 1,
+            account_id: "acct-pro",
+            account_label: "Pro",
+            episode_count: 2,
+            cumulative_after: 2,
+            account_total_queued: 7,
+            series_summary: "Series Pro",
+            first_episode_title: "Ep 01",
+            last_episode_title: "Ep 02",
+          },
+        ],
+      },
+      overview: {
+        matrix_meta: {
+          matrix_id: "demo-matrix",
+          registered_engines: ["opl-autocast"],
+          dashboard_contract: { panel_title: "Content Matrix", panel_title_en: "Content Matrix" },
+          workshops: [{ workshop_id: "WS-01", name: "Workshop 01", name_en: "Workshop 01", engines: ["opl-autocast"] }],
+          publish_stations: [{ station_id: "PUB-03", name: "Station 03", name_en: "Station 03", role: "primary_unified" }],
+        },
+        accounts_meta: {
+          "acct-alpha": {
+            account_id: "acct-alpha",
+            display_name: "Alpha Channel",
+            display_name_en: "Alpha Channel",
+            status: "active",
+            workshop_id: "WS-01",
+            publish_station_id: "PUB-03",
+            primary_platform: "xiaohongshu",
+            secondary_platforms: [],
+            vault_gib: 24.5,
+            attributes: [
+              { key: "persona_voice", label: "Persona", labelEn: "Persona", value: "Host A", valueEn: "Host A" },
+              { key: "content_focus", label: "Focus", labelEn: "Focus", value: "Science", valueEn: "Science" },
+              { key: "target_audience", label: "Audience", labelEn: "Audience", value: "General", valueEn: "General" },
+              { key: "animation_spec", label: "Spec", labelEn: "Spec", value: "2.5D", valueEn: "2.5D" },
+            ],
+            metrics: {
+              total_views: 150000,
+              total_collects: 12000,
+              total_likes: 9000,
+              total_comments: 300,
+              total_shares: 800,
+              total_rise_fans: 1200,
+              account_inventory_total: 58,
+            },
+          },
+          "acct-pro": {
+            account_id: "acct-pro",
+            display_name: "Pro Channel",
+            display_name_en: "Pro Channel",
+            status: "active",
+            workshop_id: "WS-01",
+            publish_station_id: "PUB-03",
+            primary_platform: "xiaohongshu",
+            secondary_platforms: [],
+            vault_gib: 10.0,
+          },
+        },
+        series: [
+          {
+            account_id: "acct-alpha",
+            series_id: "ser-a",
+            display_name: "Series Alpha",
+            style_id: "papercut_theatre",
+            engine_id: "opl-autocast",
+            media_kind: "video",
+            topic_domain_id: "science_demo",
+            topic_domain_label: "Science Demo",
+            topic_domain_label_en: "Science Demo",
+            planned_count: 1,
+            sealed_count: 1,
+            live_verified_count: 1,
+            live_outdated_count: 0,
+            staged_pending_count: 0,
+            local_only_count: 0,
+            views: 150000,
+            collects: 12000,
+            likes: 9000,
+            rise_fans: 1200,
+            episodes: [{ id: "01", n: 1, t: "Episode Alpha 01", st: "live_verified", nid: "note1234", qa: 48.6, dur: 62.5, sha: "abcdef123456" }],
+          },
+        ],
+        top_episodes: [
+          {
+            account_id: "acct-alpha",
+            series_display_name: "Series Alpha",
+            title: "Episode Alpha 01",
+            views: 150000,
+            collects: 12000,
+            likes: 9000,
+            rise_fans: 1200,
+            avg_view_time_sec: 44.2,
+          },
+        ],
+        metrics_refreshed_at: nowIso,
+      },
+    };
+
+    await ingestRawAutoCastLiveFloorSnapshot(env, rawV32, nowMs, target, { skipAlertDispatch: true });
+    const view = await buildAutoCastView(env, nowMs + 10_000, { sub: "88", email: "obs@example.org" });
+    expect(view).toBeDefined();
+    expect(view?.reconciledSeries.length).toBe(1);
+    expect(view?.matrix?.topicDomains.length).toBe(1);
+    expect(view?.matrix?.vault?.freeTib).toBe(34.7);
+    expect(view?.topEpisodes?.length).toBe(1);
+    expect(view?.v3Lanes?.workshop?.busyRenderSlots).toBe(2);
+    expect(view?.v3Lanes?.publisher?.activeTasksCount).toBe(1);
+    expect(view?.liveFloor?.inPlaceSchedule?.length).toBe(1);
+    expect(view?.liveFloor?.premiereSchedule?.length).toBe(1);
+    expect(view?.liveFloor?.activeEpisodes.length).toBe(2);
+
+    const root = {
+      innerHTML: "",
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    } as unknown as HTMLElement;
+
+    setUiLocale("zh-CN");
+    renderAutoCastPage(
+      root,
+      { generatedAt: new Date(nowMs + 10_000).toISOString(), autoCast: view! },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).toContain("GPU 68%");
+    expect(root.innerHTML).toContain("CPU 4.5");
+    expect(root.innerHTML).toContain("build_srt avg latency high");
+    expect(root.innerHTML).toContain("Sample Live Swap Episode");
+    expect(root.innerHTML).toContain("Episode Alpha 01");
+    expect(root.innerHTML).toContain("2026-12-23");
+
+    renderAutoCastPage(
+      root,
+      { generatedAt: new Date(nowMs + 10_000).toISOString(), autoCast: view! },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "overview" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).toContain("Series Alpha");
+    expect(root.innerHTML).toContain("Science Demo");
+    expect(root.innerHTML).toContain("34.7 / 54.5 TiB");
+    expect(root.innerHTML).toContain("15.0万");
+
+    setUiLocale("en");
+    renderAutoCastPage(
+      root,
+      { generatedAt: new Date(nowMs + 10_000).toISOString(), autoCast: view! },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
+    setUiLocale("zh-CN");
+  });
 });
