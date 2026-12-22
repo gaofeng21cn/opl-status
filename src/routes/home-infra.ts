@@ -425,25 +425,188 @@ function appendDeadmanEvent(
   return [ev, ...events].slice(0, 20);
 }
 
+export function normalizeInboundHomeInfraPayload(raw: Partial<HomeInfraPayload>): HomeInfraPayload {
+  if (!raw || !isV2Payload(raw as HomeInfraPayload)) {
+    return raw as HomeInfraPayload;
+  }
+  const rec = raw as Record<string, unknown>;
+  const normalizedNodes: HomeInfraPveHostVitals[] | undefined = Array.isArray(raw.nodes)
+    ? raw.nodes.map((h) => {
+        const hRec = h as unknown as Record<string, unknown>;
+        const cpuCoresTotal =
+          typeof h.cpuCoresTotal === "number"
+            ? h.cpuCoresTotal
+            : typeof hRec.cpuCores === "number"
+              ? (hRec.cpuCores as number)
+              : null;
+        const memTotalGib = typeof hRec.memoryTotalGib === "number" ? (hRec.memoryTotalGib as number) : null;
+        const memUsedGib = typeof hRec.memoryUsedGib === "number" ? (hRec.memoryUsedGib as number) : 0;
+        const memTotalMib =
+          typeof h.memTotalMib === "number" && h.memTotalMib > 0
+            ? h.memTotalMib
+            : memTotalGib !== null
+              ? Math.round(memTotalGib * 1024)
+              : 0;
+        const memAvailMib =
+          typeof h.memAvailMib === "number" && typeof h.memTotalMib === "number" && h.memTotalMib > 0
+            ? h.memAvailMib
+            : memTotalGib !== null
+              ? Math.max(0, Math.round((memTotalGib - memUsedGib) * 1024))
+              : 0;
+        const gpus: HomeInfraGpuVital[] | undefined = Array.isArray(h.gpus)
+          ? h.gpus.map((g) => {
+              const gRec = g as unknown as Record<string, unknown>;
+              return {
+                ...g,
+                vramUsedMib:
+                  typeof g.vramUsedMib === "number"
+                    ? g.vramUsedMib
+                    : typeof gRec.memUsedMib === "number"
+                      ? (gRec.memUsedMib as number)
+                      : g.vramUsedMib,
+                vramTotalMib:
+                  typeof g.vramTotalMib === "number"
+                    ? g.vramTotalMib
+                    : typeof gRec.memTotalMib === "number"
+                      ? (gRec.memTotalMib as number)
+                      : g.vramTotalMib,
+              };
+            })
+          : undefined;
+        return {
+          ...h,
+          id: h.id || h.nodeId || h.hostName,
+          nodeId: h.nodeId || h.id || h.hostName,
+          hostName: h.hostName || h.nodeId || h.id,
+          displayName: h.displayName || h.hostName || h.nodeId || h.id,
+          roleLabel: h.roleLabel || "",
+          ip: h.ip || "--",
+          cpuCoresTotal,
+          load1: typeof h.load1 === "number" ? h.load1 : 0,
+          load5: typeof h.load5 === "number" ? h.load5 : 0,
+          load15: typeof h.load15 === "number" ? h.load15 : 0,
+          memAvailMib,
+          memTotalMib,
+          diskUsedPct: typeof h.diskUsedPct === "number" ? h.diskUsedPct : 0,
+          ...(gpus ? { gpus } : {}),
+        };
+      })
+    : undefined;
+
+  const normalizedUsers: HomeInfraUserResourceUsage[] | undefined = Array.isArray(raw.userResources)
+    ? raw.userResources.map((u) => {
+        const uRec = u as unknown as Record<string, unknown>;
+        const aiCardCount =
+          typeof u.aiCardCount === "number"
+            ? u.aiCardCount
+            : typeof uRec.gpuCards === "number"
+              ? (uRec.gpuCards as number)
+              : 0;
+        const aiVramUsedGib =
+          typeof u.aiVramUsedGib === "number"
+            ? u.aiVramUsedGib
+            : typeof uRec.gpuVramGib === "number"
+              ? (uRec.gpuVramGib as number)
+              : 0;
+        const cpuCoresUsed = typeof u.cpuCoresUsed === "number" ? u.cpuCoresUsed : 0;
+        const dispUser = String(u.user || u.displayName || u.account || u.userId || "unknown");
+        return {
+          ...u,
+          user: dispUser,
+          cpuCoresUsed,
+          cpuPct: typeof u.cpuPct === "number" ? u.cpuPct : Math.round(cpuCoresUsed * 100 * 10) / 10,
+          memUsedGib: typeof u.memUsedGib === "number" ? u.memUsedGib : 0,
+          aiCardCount,
+          aiVramUsedGib,
+          storageUsedGib: typeof u.storageUsedGib === "number" ? u.storageUsedGib : null,
+          procCount: typeof u.procCount === "number" ? u.procCount : 0,
+          activeHosts: Array.isArray(u.activeHosts) ? u.activeHosts : [],
+        };
+      })
+    : undefined;
+
+  const foundationServices = Array.isArray(raw.foundationServices)
+    ? raw.foundationServices.map((svc) => ({
+        ...svc,
+        category: "service" as const,
+        ip: svc.ip || "--",
+        ok: Boolean(svc.ok),
+        state: (svc.state || (svc.ok ? "operational" : "outage")) as HealthState,
+        summary: svc.summary || svc.name,
+      }))
+    : undefined;
+
+  const localNodes: HomeInfraLocalNode[] = Array.isArray(raw.localNodes)
+    ? raw.localNodes
+    : [
+        ...(foundationServices ?? []),
+        ...(normalizedNodes ?? []).map((n) => ({
+          id: n.nodeId || n.id,
+          name: n.displayName || n.hostName || n.id,
+          category: "pve" as const,
+          ip: n.ip || "--",
+          ok: Boolean(n.ok),
+          state: (n.state || (n.ok ? "operational" : "outage")) as HealthState,
+          summary: n.roleLabel || n.hostName || n.id,
+        })),
+      ];
+
+  const onlineCount = localNodes.filter((n) => n.ok).length;
+  const sites: HomeInfraSiteSummary[] = Array.isArray(raw.sites)
+    ? raw.sites
+    : [
+        {
+          id: "primary-home",
+          name: String(rec.clusterName || "共享算力集群"),
+          model: "Shared Compute Cluster",
+          connected: localNodes.length === 0 || onlineCount > 0,
+          state:
+            localNodes.length === 0 || onlineCount === localNodes.length
+              ? "operational"
+              : onlineCount > 0
+                ? "degraded"
+                : "outage",
+          deviceTotal: localNodes.length,
+          deviceOnline: onlineCount,
+          coreDevices: [],
+          devices: [],
+        },
+      ];
+
+  return {
+    ...(raw as HomeInfraPayload),
+    schemaVersion: 2,
+    ...(foundationServices ? { foundationServices } : {}),
+    localNodes,
+    sites,
+    backups: Array.isArray(raw.backups) ? raw.backups : [],
+    ...(normalizedNodes ? { nodes: normalizedNodes } : {}),
+    ...(normalizedUsers ? { userResources: normalizedUsers } : {}),
+  };
+}
+
 function deriveHomeInfraState(payload: HomeInfraPayload): HealthState {
   const criticalIds = new Set<string>(
     Array.isArray(payload.criticalNodeIds) && payload.criticalNodeIds.length > 0
       ? payload.criticalNodeIds
       : INSTANCE_CONFIG.homeInfra.criticalNodeIds,
   );
-  const nonFriendSites = payload.sites.filter((s) => !s.managedFriend);
+  const sites = Array.isArray(payload.sites) ? payload.sites : [];
+  const localNodes = Array.isArray(payload.localNodes) ? payload.localNodes : [];
+  const backups = Array.isArray(payload.backups) ? payload.backups : [];
+  const nonFriendSites = sites.filter((s) => !s.managedFriend);
   const homeSite = nonFriendSites.find((s) => /home/i.test(s.id) || /home/i.test(s.name));
   if (homeSite && !homeSite.connected) {
     return "outage";
   }
-  for (const node of payload.localNodes) {
+  for (const node of localNodes) {
     if (criticalIds.has(node.id) && !node.ok) {
       return "outage";
     }
   }
-  const hasDegradedNode = payload.localNodes.some((n) => !n.ok || n.state !== "operational");
+  const hasDegradedNode = localNodes.some((n) => !n.ok || n.state !== "operational");
   const hasDegradedSite = nonFriendSites.some((s) => !s.connected || s.state !== "operational");
-  const hasDegradedBackup = payload.backups.some((b) => !b.ok);
+  const hasDegradedBackup = backups.some((b) => !b.ok);
   if (hasDegradedNode || hasDegradedSite || hasDegradedBackup) {
     return "degraded";
   }
@@ -464,9 +627,12 @@ export function mergeCollectorSnapshots(
         typeof e.collectorHost === "string" &&
         !isReservedOrSyntheticCollectorHost(e.collectorHost) &&
         e.payload &&
-        Array.isArray(e.payload.localNodes),
+        (Array.isArray(e.payload.localNodes) || isV2Payload(e.payload)),
     )
-    .map(([, e]) => e);
+    .map(([, e]) => ({
+      ...e,
+      payload: normalizeInboundHomeInfraPayload(e.payload),
+    }));
   if (rawEntries.length === 0) return null;
 
   const thresholdMs = Math.max(1, staleThresholdMinutes) * 60_000;
@@ -1877,22 +2043,25 @@ export async function handleIngestHomeInfra(request: Request, env: Env): Promise
     return jsonResponse({ error: auth.error }, auth.status);
   }
 
-  let body: HomeInfraPayload;
+  let rawBody: Partial<HomeInfraPayload>;
   try {
-    body = (await request.json()) as HomeInfraPayload;
+    rawBody = (await request.json()) as Partial<HomeInfraPayload>;
   } catch {
     return jsonResponse({ error: "invalid_json" }, 400);
   }
+  const incomingIsV2 = isV2Payload(rawBody as HomeInfraPayload);
   if (
-    !body ||
-    typeof body.collectorHost !== "string" ||
-    !body.collectorHost.trim() ||
-    typeof body.collectedAt !== "string" ||
-    !Array.isArray(body.localNodes) ||
-    !Array.isArray(body.sites)
+    !rawBody ||
+    typeof rawBody.collectorHost !== "string" ||
+    !rawBody.collectorHost.trim() ||
+    typeof rawBody.collectedAt !== "string" ||
+    (incomingIsV2
+      ? !Array.isArray(rawBody.nodes) && !Array.isArray(rawBody.localNodes)
+      : !Array.isArray(rawBody.localNodes) || !Array.isArray(rawBody.sites))
   ) {
     return jsonResponse({ error: "missing_required_fields" }, 400);
   }
+  const body = normalizeInboundHomeInfraPayload(rawBody);
 
   const res = await persistTenantHomeInfraSnapshot(env, auth, body, nowMs);
   return jsonResponse({

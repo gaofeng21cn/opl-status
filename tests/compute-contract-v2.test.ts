@@ -367,4 +367,78 @@ print(json.dumps({"payload": payload, "cg": cg_stats}))
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("ingests and renders pure Contract v2 snapshots without retired v1 shell fields across modular panels", async () => {
+    const { normalizeInboundHomeInfraPayload } = await import("../src/routes/home-infra.ts");
+    const { renderClusterServicesStrip, renderClusterCoordinationSection: renderCoordDirect } = await import(
+      "../web/home-infra/compute-coordination.ts"
+    );
+    const { renderStoragePoolsSection: renderStorageDirect } = await import("../web/home-infra/storage-pools.ts");
+    const { renderUserResourcesSection: renderUsersDirect } = await import("../web/home-infra/user-resources.ts");
+    const { renderOpsSplitSection } = await import("../web/home-infra/panels.ts");
+
+    const fixturePath = path.resolve(__dirname, "./fixtures/compute-snapshot.v2.json");
+    const pureV2 = JSON.parse(fs.readFileSync(fixturePath, "utf-8")) as Partial<HomeInfraPayload>;
+    expect((pureV2 as Record<string, unknown>).pveHosts).toBeUndefined();
+    expect((pureV2 as Record<string, unknown>).localNodes).toBeUndefined();
+    expect((pureV2 as Record<string, unknown>).sites).toBeUndefined();
+
+    const normalized = normalizeInboundHomeInfraPayload(pureV2);
+    expect(normalized.schemaVersion).toBe(2);
+    expect(normalized.localNodes.length).toBe(3);
+    expect(normalized.sites[0]?.name).toBe("Example Shared Cluster");
+
+    const nowMs = Date.parse("2026-12-22T06:00:10Z");
+    const merged = mergeCollectorSnapshots(
+      {
+        "ctrl-01": {
+          collectorHost: "ctrl-01.example.test",
+          receivedAt: "2026-12-22T06:00:05Z",
+          payload: pureV2 as HomeInfraPayload,
+        },
+      },
+      10,
+      nowMs,
+    )!;
+    expect(merged.derivedState).toBe("operational");
+    expect(merged.nodes?.[0]?.cpuCoresTotal).toBe(64);
+    expect(merged.nodes?.[0]?.memTotalMib).toBe(262144);
+    expect(merged.nodes?.[0]?.gpus?.[0]?.vramUsedMib).toBe(32768);
+    expect(merged.userResources?.[0]?.aiCardCount).toBe(1);
+
+    setUiLocale("zh-CN");
+    const svcHtml = renderClusterServicesStrip(merged, { isSharedCompute: true });
+    expect(svcHtml).toContain("Slurm Scheduler HA");
+
+    // Verify 10m sliding-window hold state ("hold") is honored even when instantaneous utilPct is 9.0% (> 5%)
+    const coordHtml = renderCoordDirect(merged, { isSharedCompute: true });
+    expect(coordHtml).toContain("Bob · 占1卡 32.0G (算力9%·可协调) + 8.0核/32G");
+
+    const storageHtml = renderStorageDirect(merged, { isSharedCompute: true });
+    expect(storageHtml).toContain("Primary Work Pool (500.0 TiB)");
+
+    const usersHtml = renderUsersDirect(
+      merged,
+      { userSortBy: "ai", showAllUsers: false },
+      { isSharedCompute: true },
+    );
+    expect(usersHtml).toContain("Bob");
+    expect(usersHtml).toContain("32.0 GiB");
+
+    const opsView: HomeInfraView = {
+      tenantSub: "shared:demo",
+      ownerEmail: "demo@example.test",
+      staleThresholdMinutes: 10,
+      staleMinutes: 0.1,
+      isStale: false,
+      overallState: "operational",
+      snapshot: merged,
+      history: [],
+      deadman: { status: "ok", staleSince: null, lastAlertAt: null, lastRecoveryAt: null, recentEvents: [] },
+    };
+    const opsHtml = renderOpsSplitSection(opsView, merged, "2026-12-22T06:00:10Z", () => ["2026-12-22"]);
+    expect(opsHtml).toContain("空闲 1/2 卡");
+    expect(opsHtml).toContain("gpu-slot-tile is-hold");
+    expect(opsHtml).toContain("Bob · 可协调");
+  });
 });
