@@ -1,0 +1,215 @@
+{
+  "schemaVersion": 2,
+  "collectedAt": "2026-12-22T06:00:00Z",
+  "collectorHost": "ctrl-01.example.test",
+  "clusterName": "Example Shared Cluster",
+  "derivedState": "operational",
+  "domains": {
+    "compute": {
+      "status": "ok",
+      "collectedAt": "2026-12-22T06:00:00Z",
+      "ageSec": 8,
+      "staleAfterSec": 180,
+      "error": ""
+    },
+    "scheduler": {
+      "status": "ok",
+      "collectedAt": "2026-12-22T06:00:00Z",
+      "ageSec": 8,
+      "staleAfterSec": 180,
+      "error": ""
+    },
+    "storage": {
+      "status": "ok",
+      "collectedAt": "2026-12-22T05:58:00Z",
+      "ageSec": 128,
+      "staleAfterSec": 1200,
+      "error": ""
+    }
+  },
+  "foundationServices": [
+    {
+      "id": "svc-slurm",
+      "name": "Slurm Scheduler HA",
+      "category": "service",
+      "ip": "192.0.2.86",
+      "ok": true,
+      "state": "operational",
+      "summary": "Idle 224/352 cores · 4 running jobs",
+      "metrics": {
+        "角色": "统一作业调度"
+      }
+    }
+  ],
+  "scheduler": {
+    "kind": "slurm",
+    "ok": true,
+    "state": "operational",
+    "summary": {
+      "totalNodes": 2,
+      "onlineNodes": 2,
+      "allocCores": 128,
+      "idleCores": 224,
+      "downCores": 0,
+      "totalCores": 352,
+      "runningJobs": 4,
+      "pendingJobs": 0
+    },
+    "partitions": [
+      {
+        "id": "cpu",
+        "displayName": "CPU Queue",
+        "isDefault": true,
+        "isSubsetOf": null,
+        "nodeIds": [
+          "cpu-node-01"
+        ],
+        "onlineNodes": 1,
+        "totalNodes": 1,
+        "allocCores": 96,
+        "idleCores": 160,
+        "downCores": 0,
+        "totalCores": 256,
+        "runningJobs": 2,
+        "pendingJobs": 0
+      }
+    ]
+  },
+  "hardwareGroups": [
+    {
+      "id": "hw-accel",
+      "displayName": "Accelerator Nodes",
+      "kind": "accelerator",
+      "nodeIds": [
+        "gpu-node-01"
+      ]
+    },
+    {
+      "id": "hw-cpu",
+      "displayName": "CPU Nodes",
+      "kind": "cpu",
+      "nodeIds": [
+        "cpu-node-01"
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "id": "gpu-node-01",
+      "nodeId": "gpu-node-01",
+      "hostName": "gpu-node-01",
+      "displayName": "Accelerator 01",
+      "hardwareGroup": "hw-accel",
+      "roleLabel": "2x 80GB GPU",
+      "nodeMode": "interactive",
+      "ip": "192.0.2.11",
+      "sshCommand": "ssh 192.0.2.11",
+      "ok": true,
+      "state": "operational",
+      "cpuCores": 64,
+      "cpuUtilPct1m": 18.5,
+      "load1": 12.0,
+      "load5": 10.0,
+      "load15": 8.0,
+      "memoryUsedGib": 64.0,
+      "memoryTotalGib": 256.0,
+      "diskUsedPct": 28.0,
+      "gpus": [
+        {
+          "index": 0,
+          "name": "Example-GPU-80G",
+          "vendor": "nvidia",
+          "state": "hold",
+          "utilPct": 9.0,
+          "utilPct10mAvg": 2.1,
+          "memUsedMib": 32768,
+          "memTotalMib": 81920,
+          "ownerDetails": [
+            {
+              "userId": "bob",
+              "displayName": "Bob",
+              "vramMib": 32768,
+              "source": "cgroup_v2"
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "name": "Example-GPU-80G",
+          "vendor": "nvidia",
+          "state": "free",
+          "utilPct": 0.0,
+          "memUsedMib": 0,
+          "memTotalMib": 81920,
+          "ownerDetails": []
+        }
+      ]
+    },
+    {
+      "id": "cpu-node-01",
+      "nodeId": "cpu-node-01",
+      "hostName": "cpu-node-01",
+      "displayName": "CPU Node 01",
+      "hardwareGroup": "hw-cpu",
+      "roleLabel": "256C CPU",
+      "nodeMode": "interactive",
+      "ip": "192.0.2.21",
+      "sshCommand": "ssh 192.0.2.21",
+      "ok": true,
+      "state": "operational",
+      "cpuCores": 256,
+      "cpuUtilPct1m": 37.5,
+      "load1": 96.0,
+      "load5": 90.0,
+      "load15": 84.0,
+      "memoryUsedGib": 320.0,
+      "memoryTotalGib": 1024.0,
+      "diskUsedPct": 31.0,
+      "gpus": []
+    }
+  ],
+  "storageVolumes": [
+    {
+      "id": "vol-primary",
+      "mount": "/mnt/pool-primary",
+      "shortTitle": "Primary Work Pool",
+      "fullTitle": "Primary Work Pool (500.0 TiB)",
+      "capacityLabel": "500.0 TiB",
+      "healthTag": "",
+      "poolRole": "ai_primary",
+      "sharedKey": "shared:primary",
+      "readOnly": false,
+      "usedGib": 180000.0,
+      "totalGib": 512000.0,
+      "usedPct": 35.2
+    }
+  ],
+  "userResources": [
+    {
+      "userId": "bob",
+      "account": "bob",
+      "displayName": "Bob",
+      "cpuCoresUsed": 8.0,
+      "memUsedGib": 32.0,
+      "gpuCards": 1,
+      "gpuVramGib": 32.0,
+      "storageUsedGib": 1024.0,
+      "procCount": 2,
+      "activeHosts": [
+        "gpu-node-01"
+      ],
+      "topCommand": "python3",
+      "hostUsage": {
+        "gpu-node-01": {
+          "cpuCores": 8.0,
+          "memGib": 32.0,
+          "gpuCards": 1,
+          "gpuVramMib": 32768.0,
+          "procCount": 2,
+          "topCommand": "python3",
+          "source": "cgroup_v2"
+        }
+      }
+    }
+  ]
+}
