@@ -12,8 +12,11 @@ import type {
   AutoCastReconciledEpisode,
   AutoCastReconciledSeries,
   AutoCastStoredLiveFloorSnapshot,
+  AutoCastV3AccountEditionTelemetry,
   AutoCastV3DashboardSnapshot,
+  AutoCastV3EditionTelemetry,
   AutoCastV3PreprodTask,
+  AutoCastV3SubEngineSummary,
   AutoCastView,
 } from "../../src/types.ts";
 import { esc, fmtLocalTime } from "../shared/format.ts";
@@ -22,6 +25,90 @@ import type { AutoCastPageState, AutoCastRenderCallbacks } from "./autocast.ts";
 
 const CJK_RE = /[\u4e00-\u9fff]/;
 const DEFAULT_FINISHED_LIMIT = 6;
+export const FACTORY_ORDER_STORAGE_KEY = "opl-autocast-factory-order-v1";
+export const FACTORY_COLLAPSED_STORAGE_KEY = "opl-autocast-factory-collapsed-v1";
+export const DEFAULT_FACTORY_CARD_ORDER = [
+  "alerts",
+  "workloads",
+  "conveyor",
+  "running",
+  "nodes",
+  "finished",
+  "v3_plane",
+  "pending_queue",
+  "premiere_schedule",
+  "inplace_schedule",
+  "preprod",
+  "sub_engines",
+  "pools",
+] as const;
+export const DEFAULT_FACTORY_COLLAPSED_CARDS = [
+  "preprod",
+  "sub_engines",
+  "pools",
+] as const;
+
+type FactoryCardId = (typeof DEFAULT_FACTORY_CARD_ORDER)[number];
+
+interface FactoryDeckCardItem {
+  id: FactoryCardId;
+  title: string;
+  summary: string;
+  bodyHtml: string;
+  forceExpanded?: boolean;
+}
+
+function resolveOrderedFactoryCardIds(customOrder?: string[]): FactoryCardId[] {
+  const valid = new Set<string>(DEFAULT_FACTORY_CARD_ORDER);
+  const out: FactoryCardId[] = [];
+  const seen = new Set<string>();
+  if (Array.isArray(customOrder)) {
+    for (const raw of customOrder) {
+      if (valid.has(raw) && !seen.has(raw)) {
+        out.push(raw as FactoryCardId);
+        seen.add(raw);
+      }
+    }
+  }
+  for (const id of DEFAULT_FACTORY_CARD_ORDER) {
+    if (!seen.has(id)) out.push(id);
+  }
+  return out;
+}
+
+function resolveCollapsedCardSet(state: AutoCastPageState): Set<string> {
+  if (Array.isArray(state.factoryCollapsedCards)) {
+    return new Set(state.factoryCollapsedCards);
+  }
+  const defaults = new Set<string>(DEFAULT_FACTORY_COLLAPSED_CARDS);
+  if (state.livePoolsExpanded === true) {
+    defaults.delete("pools");
+  }
+  return defaults;
+}
+
+function persistFactoryLayout(state: AutoCastPageState): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    if (Array.isArray(state.factoryCardOrder)) {
+      localStorage.setItem(FACTORY_ORDER_STORAGE_KEY, JSON.stringify(state.factoryCardOrder));
+    }
+    if (Array.isArray(state.factoryCollapsedCards)) {
+      localStorage.setItem(FACTORY_COLLAPSED_STORAGE_KEY, JSON.stringify(state.factoryCollapsedCards));
+    }
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function announceDeckUpdate(root: HTMLElement, message: string): void {
+  const region = root.querySelector<HTMLElement>("#ac-lf-live-region");
+  if (!region) return;
+  region.textContent = "";
+  requestAnimationFrame(() => {
+    region.textContent = message;
+  });
+}
 
 const INFO_ICON_SVG = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6.35"/><path d="M8 7.2v4.1"/><circle cx="8" cy="4.75" r="0.6" fill="currentColor" stroke="none"/></svg>`;
 
@@ -95,6 +182,19 @@ function fmtUptime(sec: number | null | undefined): string {
   const h = Math.floor(sec / 3600);
   const m = Math.floor((sec % 3600) / 60);
   return m > 0 ? tr(`${h} 小时 ${m} 分`, `${h}h ${m}m`) : tr(`${h} 小时`, `${h}h`);
+}
+
+function rankLiveFloorNode(n: AutoCastLiveFloorNode): number {
+  const id = String(n.nodeId || "").trim().toUpperCase();
+  const r = String(n.role || "").toLowerCase();
+  if (id === "WS-M5" || ((r.includes("state-hub") || r.includes("master")) && id !== "PUB-03")) return 0;
+  if (id === "WS-4090") return 1;
+  if (id === "WS-3090") return 2;
+  if (id === "PUB-03" || r.includes("publisher")) return 3;
+  if (id === "WS-M4MAX") return 4;
+  if (id === "WS-M1MAX") return 5;
+  if (id === "WS-IMAC") return 6;
+  return n.online ? 50 : 60;
 }
 
 function friendlyMachineName(nodeId: string, zh?: string | null, en?: string | null): string {
@@ -627,7 +727,15 @@ function buildV3StatePlanePanelHtml(
           ? `<span class="ac-lf-acct-rt-pill is-warmup">${esc(tr("养号静默期", "Warm-up"))}</span>`
           : `<span class="ac-lf-acct-rt-pill is-idle">${esc(tr("待命", "Standby"))}</span>`;
 
+      const acctEd = v3.edition_telemetry?.accounts?.[a.account_id];
+      const headCode = acctEd?.headTargetEditionCode || (acctEd?.headTargetEdition ? `Std ${acctEd.headTargetEdition}` : "");
+      const editionTag =
+        acctEd && acctEd.totalAnimations > 0 && headCode
+          ? `<span class="ac-lf-mini-pill ${acctEd.vaultBelowHeadCount === 0 ? "is-edition-head" : "is-edition"} tabular">${esc(`${headCode} ${acctEd.vaultAtHeadCount}/${acctEd.totalAnimations}`)}</span>`
+          : "";
+
       const actionTags = [
+        editionTag,
         swapVid > 0 ? `<span class="ac-lf-mini-pill is-swap tabular">${esc(tr(`换视频 ${swapVid}`, `Video ${swapVid}`))}</span>` : "",
         swapCov > 0 ? `<span class="ac-lf-mini-pill is-cover tabular">${esc(tr(`换封面 ${swapCov}`, `Cover ${swapCov}`))}</span>` : "",
         pubNew > 0 ? `<span class="ac-lf-mini-pill is-prem tabular">${esc(tr(`待首发 ${pubNew}`, `Premiere ${pubNew}`))}</span>` : "",
@@ -643,6 +751,12 @@ function buildV3StatePlanePanelHtml(
           `对齐进度：${a.aligned_count} / ${a.total_active}（${pct}%） · 库待算 ${a.vault_pending_count} · 平台待同步 ${a.live_pending_count}`,
           `Aligned: ${a.aligned_count} / ${a.total_active} (${pct}%) · Vault ${a.vault_pending_count} · Live ${a.live_pending_count}`,
         ),
+        acctEd && acctEd.totalAnimations > 0
+          ? tr(
+              `总版本水位：${headCode || "Std 2.6"} ${acctEd.vaultAtHeadCount}/${acctEd.totalAnimations} 集（基线 Std ${acctEd.targetEdition} ${acctEd.vaultAtTargetCount}/${acctEd.totalAnimations}）`,
+              `Edition Watermark: ${headCode || "Std 2.6"} ${acctEd.vaultAtHeadCount}/${acctEd.totalAnimations} (Floor Std ${acctEd.targetEdition} ${acctEd.vaultAtTargetCount}/${acctEd.totalAnimations})`,
+            )
+          : "",
         rt?.currentItem ? tr(`当前处理：${rt.currentItem}`, `Current: ${rt.currentItem}`) : "",
         rt && (rt.sessionVerified ?? 0) > 0
           ? tr(`本轮已核验：${rt.sessionVerified} 集`, `Verified this session: ${rt.sessionVerified}`)
@@ -1059,11 +1173,15 @@ export function buildAutoCastLiveFloorHtml(
         }
       </div>
       <div class="ac-lf-strip-right tabular">
-        <nav class="ac-lf-jump-pills" aria-label="${esc(tr("三屏分区跳转", "Three-Zone Jump"))}">
-          <button type="button" class="ac-lf-jump-btn" data-lf-jump="ac-lf-zone-overview">${esc(tr("① 今日总账", "1 · Ledgers"))}</button>
-          <button type="button" class="ac-lf-jump-btn" data-lf-jump="ac-lf-zone-workshop">${esc(tr("② 实时车间", "2 · Live Floor"))}</button>
-          <button type="button" class="ac-lf-jump-btn" data-lf-jump="ac-lf-zone-handoff">${esc(tr("③ 交接排期", "3 · Schedules"))}</button>
+        <nav class="ac-lf-jump-pills" aria-label="${esc(tr("分区快速定位", "Quick Jump"))}">
+          <button type="button" class="ac-lf-jump-btn" data-lf-jump="ac-lf-zone-overview">${esc(tr("① 总览", "1 · Overview"))}</button>
+          <button type="button" class="ac-lf-jump-btn" data-lf-jump="ac-lf-card-conveyor">${esc(tr("② 流水线", "2 · Pipeline"))}</button>
+          <button type="button" class="ac-lf-jump-btn" data-lf-jump="ac-lf-card-finished">${esc(tr("③ 完工排期", "3 · Finished"))}</button>
         </nav>
+        <div class="ac-lf-layout-controls" role="group" aria-label="${esc(tr("卡片布局控制", "Card Layout Controls"))}">
+          <button type="button" id="ac-lf-toggle-all-cards-btn" class="ac-lf-jump-btn" data-lf-toggle-all-mode="collapse" aria-expanded="true">${esc(tr("全部收起", "Collapse All"))}</button>
+          <button type="button" id="ac-lf-reset-layout-btn" class="ac-lf-jump-btn">${esc(tr("恢复默认布局", "Reset Layout"))}</button>
+        </div>
         <span class="ac-lf-clock">${esc(tr("更新：", "Updated: "))}${fmtLocalTime(lf.collectedAt)}</span>
         ${
           syncSec !== null && transport !== "local_sse"
@@ -1071,10 +1189,12 @@ export function buildAutoCastLiveFloorHtml(
             : ""
         }
       </div>
+      <div id="ac-lf-live-region" class="ac-lf-sr-only" aria-live="polite" aria-atomic="true"></div>
     </section>
   `;
 
   const v3PanelHtml = buildV3StatePlanePanelHtml(ac, lf, state);
+  const v3EditionPanelHtml = buildV3SubEngineEditionPanelHtml(ac, lf, state);
   const isV3Floor = Boolean(lf.v3Snapshot);
 
   // Proactive Milestone & Anomaly Alert Center (Zone 1)
@@ -1820,7 +1940,13 @@ export function buildAutoCastLiveFloorHtml(
           </h2>
         </div>
         <div class="ac-lf-nodes-grid">
-          ${lf.nodes
+          ${[...lf.nodes]
+            .sort((a, b) => {
+              const ra = rankLiveFloorNode(a);
+              const rb = rankLiveFloorNode(b);
+              if (ra !== rb) return ra - rb;
+              return a.nodeId.localeCompare(b.nodeId);
+            })
             .map((n: AutoCastLiveFloorNode) => {
               const isSel = activeNode === n.nodeId;
               const nTitle = enSafe(n.title, n.titleEn, friendlyMachineName(n.nodeId));
@@ -1942,9 +2068,15 @@ export function buildAutoCastLiveFloorHtml(
                   : `<div class="ac-lf-slot-idle-note">${esc(
                       !n.online
                         ? tr("节能休眠待命（有批次自动唤醒）", "Power-saving standby (auto-wakes on batch)")
-                        : n.busySlots > 0
-                          ? tr(`${n.busySlots} / ${n.totalSlots} 个工位实时运行中`, `${n.busySlots} / ${n.totalSlots} slot(s) actively running`)
-                          : tr(`全部 ${n.totalSlots} 个工位在线待命`, `All ${n.totalSlots} slots online & ready`),
+                        : voiceBusyCnt > 0 && n.busySlots > 0
+                          ? tr(`渲染 ${n.busySlots}/${n.totalSlots} · 配音 ${voiceBusyCnt}/${voiceTotCnt || voiceBusyCnt} 实时运行中`, `Render ${n.busySlots}/${n.totalSlots} · Voice ${voiceBusyCnt}/${voiceTotCnt || voiceBusyCnt} actively running`)
+                          : voiceBusyCnt > 0
+                            ? tr(`AI 配音分片 ${voiceBusyCnt}/${voiceTotCnt || voiceBusyCnt} 实时运行中${typeof n.gpuUtilPct === "number" ? `（GPU ${n.gpuUtilPct.toFixed(0)}%）` : ""}`, `AI Voice shard ${voiceBusyCnt}/${voiceTotCnt || voiceBusyCnt} active${typeof n.gpuUtilPct === "number" ? ` (GPU ${n.gpuUtilPct.toFixed(0)}%)` : ""}`)
+                            : n.busySlots > 0
+                              ? tr(`${n.busySlots} / ${n.totalSlots} 个工位实时运行中`, `${n.busySlots} / ${n.totalSlots} slot(s) actively running`)
+                              : typeof n.gpuUtilPct === "number" && n.gpuUtilPct >= 20
+                                ? tr(`GPU 负载 ${n.gpuUtilPct.toFixed(0)}% · 后台任务运行中`, `GPU ${n.gpuUtilPct.toFixed(0)}% · Background job active`)
+                                : tr(`全部 ${n.totalSlots} 个工位在线待命`, `All ${n.totalSlots} slots online & ready`),
                     )}</div>`;
 
               const nodeBadgesHtml =
@@ -2008,11 +2140,23 @@ export function buildAutoCastLiveFloorHtml(
   const visibleFinished = showAllFinished ? filteredFinished : filteredFinished.slice(0, DEFAULT_FINISHED_LIMIT);
   const canToggleFinished = !hasFilter && filteredFinished.length > DEFAULT_FINISHED_LIMIT;
 
+  const isFinishedFilteredOut =
+    filteredFinished.length === 0 && recentFinishedEpisodes.length > 0 && hasFilter;
+  const finishedHeading = isFinishedFilteredOut
+    ? tr(
+        `最新完工入库（筛选命中 0 / 共 ${recentFinishedEpisodes.length} 集）`,
+        `Recently Finished & Saved (0 / ${recentFinishedEpisodes.length} matching)`,
+      )
+    : tr(
+        `最新完工入库（最近 ${filteredFinished.length} 集）`,
+        `Recently Finished & Saved (${filteredFinished.length})`,
+      );
+
   const finishedSectionHtml = `
     <section class="section-card ac-lf-section" aria-label="${esc(tr("最新完工入库成片", "Recently Finished Episodes Saved to NAS"))}">
       <div class="ac-lf-sec-head">
         <h2>
-          <span>${esc(tr(`最新完工入库（最近 ${filteredFinished.length} 集）`, `Recently Finished & Saved (${filteredFinished.length})`))}</span>
+          <span>${esc(finishedHeading)}</span>
           ${infoTipHtml(tr("成片入库与交接规则", "NAS Handoff & Dispatch Rule"), [
             tr("成片通过 50 分审片后自动写入 NAS 片库：已发旧帖移交独立发布工作站排队原位换新，未发新片排入每日首发日程。", "Episodes passing 50pt QA are sealed to NAS: live notes go to MacBook Pro Core i9 for in-place replacement; new episodes enter the daily premiere queue."),
           ])}
@@ -2032,7 +2176,12 @@ export function buildAutoCastLiveFloorHtml(
         ${
           visibleFinished.length > 0
             ? visibleFinished.map((ep) => renderEpisodeRow(ep, false)).join("")
-            : `<div class="ac-kpi-sub" style="padding:10px 0">${esc(tr("暂无匹配的最近完工记录", "No recently finished episodes match this filter"))}</div>`
+            : isFinishedFilteredOut
+              ? `<div class="ac-lf-finished-empty">
+                  <span class="ac-kpi-sub">${esc(tr(`当前筛选条件未命中最近完工记录（库内共有 ${recentFinishedEpisodes.length} 集近期记录）`, `No recent completions match the current filter (${recentFinishedEpisodes.length} total available)`))}</span>
+                  <button type="button" id="ac-lf-show-all-finished-btn" class="btn btn-sm">${esc(tr("查看全部最近完工", "Show All Recent Completions"))}</button>
+                </div>`
+              : `<div class="ac-kpi-sub" style="padding:10px 0">${esc(tr("暂无匹配的最近完工记录", "No recently finished episodes match this filter"))}</div>`
         }
       </div>
     </section>
@@ -2296,22 +2445,19 @@ export function buildAutoCastLiveFloorHtml(
       : `<tr><td colspan="7" class="ac-kpi-sub">${esc(tr("当前筛选条件下无匹配的任务批次", "No task batches match the active filter"))}</td></tr>`;
 
   const poolsSectionHtml = `
-    <details id="ac-lf-pools-details" class="section-card ac-lf-section ac-lf-pools-disclosure" aria-label="${esc(tr("各批次任务总进度表", "Task Batches Progress Summary"))}" ${isPoolsOpen ? "open" : ""}>
-      <summary class="ac-lf-pools-summary">
-        <div class="ac-lf-pools-summary-left">
-          <h2>
-            <span>${esc(tr("各批次任务总进度表", "Task Batches Progress Summary"))}</span>
-            ${infoTipHtml(tr("后台批次自动守护机制", "Auto-Guarded Worker Pools"), [
-              tr("汇总重做、新制与发布全部后台工作池的完工进度；机器休眠唤醒、网络波动或进程退出后均由守护服务从断点自动续跑。", "Tracks completion across all remake, new series, and publish pools with automatic crash, sleep, and network recovery."),
-            ])}
-          </h2>
-        </div>
-        <div class="ac-lf-pools-summary-right tabular">
+    <section class="section-card ac-lf-section ac-lf-pools-disclosure" aria-label="${esc(tr("各批次任务总进度表", "Task Batches Progress Summary"))}">
+      <div class="ac-lf-sec-head">
+        <h2>
+          <span>${esc(tr("各批次任务总进度表", "Task Batches Progress Summary"))}</span>
+          ${infoTipHtml(tr("后台批次自动守护机制", "Auto-Guarded Worker Pools"), [
+            tr("汇总重做、新制与发布全部后台工作池的完工进度；机器休眠唤醒、网络波动或进程退出后均由守护服务从断点自动续跑。", "Tracks completion across all remake, new series, and publish pools with automatic crash, sleep, and network recovery."),
+          ])}
+        </h2>
+        <div class="ac-lf-sec-badges tabular">
           <span class="badge ${runningPoolsCount > 0 ? "badge-ok" : "badge-neutral"}">${esc(tr(`${runningPoolsCount} 运行中`, `${runningPoolsCount} Running`))}</span>
           <span class="badge badge-neutral">${esc(tr(`${completedPoolsCount} 已完工 ✓`, `${completedPoolsCount} Finished ✓`))}</span>
-          <span class="ac-lf-pools-chevron">${esc(isPoolsOpen ? tr("收起明细 ▴", "Collapse ▴") : tr("展开明细 ▾", "Expand ▾"))}</span>
         </div>
-      </summary>
+      </div>
       <div class="ac-table-wrap" style="margin-top:12px">
         <table class="ac-table">
           <thead>
@@ -2328,30 +2474,470 @@ export function buildAutoCastLiveFloorHtml(
           <tbody>${poolsRowsHtml}</tbody>
         </table>
       </div>
-    </details>
+    </section>
   `;
 
-  const zoneHandoffHtml = `
-    <div id="ac-lf-zone-handoff" class="ac-lf-zone">
-      <div class="ac-lf-zone-head">
-        <span class="ac-lf-zone-kicker">${esc(tr("第三屏 · 成片交接、排期日历与守护批次", "Zone 3 · Finished Handoff, Schedules & Guarded Pools"))}</span>
-        <span class="ac-lf-zone-hint">${esc(tr("含今日剩余首发批次、按日 00:06 连发计划与原位换新波次", "Includes today's active premiere batch, 00:06 daily rollout & live note swaps"))}</span>
-      </div>
-      ${finishedSectionHtml}
-      ${premiereScheduleHtml}
-      ${inPlaceScheduleHtml}
-      ${poolsSectionHtml}
-    </div>
-  `;
+  const etHead = lf.v3Snapshot?.edition_telemetry;
+  const subEngineSummary = etHead
+    ? `${etHead.headTargetEditionCode || `Std ${etHead.headTargetEdition || "2.6"}`} ${etHead.vaultAtHeadCount}/${etHead.totalAnimations}`
+    : "";
+  const v3Summary = lf.v3Snapshot?.conservation_check
+    ? `${lf.v3Snapshot.conservation_check.aligned_count}/${lf.v3Snapshot.conservation_check.total_active}`
+    : "";
+  const activeAlertsCount = alertsList.filter((a) => a.level === "critical" || a.level === "warn").length;
+  const cardRegistry = new Map<FactoryCardId, FactoryDeckCardItem>();
+  cardRegistry.set("alerts", {
+    id: "alerts",
+    title: tr("告警与里程碑播报", "Alerts & Milestones"),
+    summary:
+      activeAlertsCount > 0
+        ? tr(`${activeAlertsCount} 条待关注`, `${activeAlertsCount} active`)
+        : tr("巡检正常", "Healthy"),
+    bodyHtml: alertSectionHtml,
+  });
+  cardRegistry.set("workloads", {
+    id: "workloads",
+    title: tr("四类任务总进度", "Four Task Ledgers"),
+    summary: tr(`待同步 ${wl.inPlaceUpdate.remaining} · 待首发 ${wl.newPublish.totalQueued}`, `Swap ${wl.inPlaceUpdate.remaining} · Queue ${wl.newPublish.totalQueued}`),
+    bodyHtml: workloadsHtml,
+  });
+  cardRegistry.set("conveyor", {
+    id: "conveyor",
+    title: pipelineHeading,
+    summary: pipelineActiveSlots > 0 ? tr(`${pipelineActiveSlots} 集运行中`, `${pipelineActiveSlots} active`) : tr("空闲", "Idle"),
+    bodyHtml: conveyorSectionHtml,
+  });
+  cardRegistry.set("running", {
+    id: "running",
+    title: tr("正在制作的单集", "Active Episodes"),
+    summary: tr(`${filteredRunning.length} 集`, `${filteredRunning.length}`),
+    bodyHtml: runningSectionHtml,
+  });
+  cardRegistry.set("nodes", {
+    id: "nodes",
+    title: tr("协同工作站实时工位", "Workstation Live Slots"),
+    summary: tr(`${lf.nodes.filter((n) => n.online).length}/${lf.nodes.length} 在线`, `${lf.nodes.filter((n) => n.online).length}/${lf.nodes.length} online`),
+    bodyHtml: nodesSectionHtml,
+  });
+  cardRegistry.set("finished", {
+    id: "finished",
+    title: tr("最新完工入库", "Recently Finished & Saved"),
+    summary: isFinishedFilteredOut
+      ? `0 / ${recentFinishedEpisodes.length}`
+      : tr(`${filteredFinished.length} 集`, `${filteredFinished.length}`),
+    bodyHtml: finishedSectionHtml,
+  });
+  if (v3PanelHtml) {
+    cardRegistry.set("v3_plane", {
+      id: "v3_plane",
+      title: tr("状态守恒总控与分账号账本", "State Conservation & Account Ledgers"),
+      summary: v3Summary,
+      bodyHtml: v3PanelHtml,
+    });
+  }
+  if (pendingQueueSectionHtml) {
+    cardRegistry.set("pending_queue", {
+      id: "pending_queue",
+      title: tr("待处理与待同步队列明细", "Pending Queue Breakdown"),
+      summary: "",
+      bodyHtml: pendingQueueSectionHtml,
+    });
+  }
+  if (premiereScheduleHtml) {
+    cardRegistry.set("premiere_schedule", {
+      id: "premiere_schedule",
+      title: tr("新片首发每日排期表", "Daily Premiere Schedule"),
+      summary: tr(`${totalPremCount} 集待发`, `${totalPremCount} queued`),
+      bodyHtml: premiereScheduleHtml,
+    });
+  }
+  if (inPlaceScheduleHtml) {
+    cardRegistry.set("inplace_schedule", {
+      id: "inplace_schedule",
+      title: tr("已发旧帖原位换新排期表", "In-Place Replacement Schedule"),
+      summary: tr(`${inplaceWaves.length} 波次`, `${inplaceWaves.length} wave(s)`),
+      bodyHtml: inPlaceScheduleHtml,
+    });
+  }
+  if (preprodPanelHtml) {
+    cardRegistry.set("preprod", {
+      id: "preprod",
+      title: tr("前期筹备与素材登记台账", "Pre-Production & Asset Registry"),
+      summary: tr(`${filteredPreprodTasks.length} 项`, `${filteredPreprodTasks.length}`),
+      bodyHtml: preprodPanelHtml,
+      forceExpanded: isPreprodStageSelected,
+    });
+  }
+  if (v3EditionPanelHtml) {
+    cardRegistry.set("sub_engines", {
+      id: "sub_engines",
+      title: tr("六大子引擎 SemVer 水位与最小代价升级路由", "6-Sub-Engine SemVer Watermarks & Routing"),
+      summary: subEngineSummary,
+      bodyHtml: v3EditionPanelHtml,
+    });
+  }
+  cardRegistry.set("pools", {
+    id: "pools",
+    title: tr("各批次任务总进度表", "Task Batches Progress Summary"),
+    summary: tr(`${runningPoolsCount} 运行 / ${completedPoolsCount} 完工`, `${runningPoolsCount} active / ${completedPoolsCount} done`),
+    bodyHtml: poolsSectionHtml,
+    forceExpanded: hasFilter,
+  });
+
+  const orderedIds = resolveOrderedFactoryCardIds(state.factoryCardOrder);
+  const collapsedSet = resolveCollapsedCardSet(state);
+  const visibleCards = orderedIds
+    .map((id) => cardRegistry.get(id))
+    .filter((c): c is FactoryDeckCardItem => Boolean(c));
+  const allCollapsedNow =
+    visibleCards.length > 0 && visibleCards.every((c) => !c.forceExpanded && collapsedSet.has(c.id));
+
+  const renderedStripHtml = guardianStripHtml.replace(
+    'data-lf-toggle-all-mode="collapse" aria-expanded="true">' + esc(tr("全部收起", "Collapse All")),
+    allCollapsedNow
+      ? 'data-lf-toggle-all-mode="expand" aria-expanded="false">' + esc(tr("全部展开", "Expand All"))
+      : 'data-lf-toggle-all-mode="collapse" aria-expanded="true">' + esc(tr("全部收起", "Collapse All")),
+  );
+
+  const deckCardsHtml = visibleCards
+    .map((card, idx) => {
+      const isCollapsed = !card.forceExpanded && collapsedSet.has(card.id);
+      const bodyId = card.id === "pools" ? "ac-lf-pools-details" : `ac-lf-card-body-${card.id}`;
+      return `
+        <div id="ac-lf-card-${esc(card.id)}" class="ac-lf-deck-card ${isCollapsed ? "is-collapsed" : ""}" data-lf-card="${esc(card.id)}">
+          <div class="ac-lf-deck-bar">
+            <button type="button" class="ac-lf-drag-handle" data-lf-drag-handle="${esc(card.id)}" aria-label="${esc(tr(`拖拽调整「${card.title}」顺序`, `Drag to reorder ${card.title}`))}" title="${esc(tr("按住拖拽调整卡片顺序", "Drag to reorder card"))}">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true">
+                <circle cx="5.5" cy="4" r="1.2"/><circle cx="10.5" cy="4" r="1.2"/>
+                <circle cx="5.5" cy="8" r="1.2"/><circle cx="10.5" cy="8" r="1.2"/>
+                <circle cx="5.5" cy="12" r="1.2"/><circle cx="10.5" cy="12" r="1.2"/>
+              </svg>
+            </button>
+            <button type="button" class="ac-lf-deck-title-btn" data-lf-card-toggle="${esc(card.id)}" aria-expanded="${isCollapsed ? "false" : "true"}" aria-controls="${esc(bodyId)}">
+              <span class="ac-lf-deck-title">${esc(card.title)}</span>
+              ${card.summary ? `<span class="ac-lf-deck-summary tabular">${esc(card.summary)}</span>` : ""}
+            </button>
+            <div class="ac-lf-card-actions">
+              <button type="button" class="ac-lf-icon-btn" data-lf-card-move="${esc(card.id)}" data-lf-move-dir="-1" aria-label="${esc(tr(`上移「${card.title}」`, `Move ${card.title} up`))}" ${idx === 0 ? "disabled" : ""}>↑</button>
+              <button type="button" class="ac-lf-icon-btn" data-lf-card-move="${esc(card.id)}" data-lf-move-dir="1" aria-label="${esc(tr(`下移「${card.title}」`, `Move ${card.title} down`))}" ${idx === visibleCards.length - 1 ? "disabled" : ""}>↓</button>
+              <button type="button" class="ac-lf-icon-btn ac-lf-collapse-btn" data-lf-card-toggle="${esc(card.id)}" aria-expanded="${isCollapsed ? "false" : "true"}" aria-controls="${esc(bodyId)}" aria-label="${esc(isCollapsed ? tr(`展开「${card.title}」`, `Expand ${card.title}`) : tr(`收起「${card.title}」`, `Collapse ${card.title}`))}">
+                <span class="ac-lf-chevron" aria-hidden="true">▾</span>
+              </button>
+            </div>
+          </div>
+          <div id="${esc(bodyId)}" class="ac-lf-deck-body" ${isCollapsed ? 'hidden="until-found"' : ""}>
+            ${card.bodyHtml}
+          </div>
+        </div>
+      `;
+    })
+    .join("");
 
   return [
-    guardianStripHtml,
-    v3PanelHtml,
-    alertSectionHtml,
-    workloadsHtml,
-    zoneWorkshopHtml,
-    zoneHandoffHtml,
+    renderedStripHtml,
+    filterStripHtml,
+    `<div id="ac-lf-card-deck" class="ac-lf-deck">${deckCardsHtml}</div>`,
   ].join("");
+}
+
+const CANONICAL_SUB_ENGINES_ORDER = [
+  "asset_engine",
+  "stage_engine",
+  "voice_engine",
+  "subtitle_engine",
+  "qa_engine",
+  "package_engine",
+] as const;
+
+const CANONICAL_SURGICAL_ACTIONS_ORDER = [
+  "no_op",
+  "publish_swap_only",
+  "metadata_or_qa_only",
+  "cover_only",
+  "subtitle_and_film_only",
+  "stage_and_film_only",
+  "revoice_and_render",
+] as const;
+
+function resolveSubEngineUiMeta(engineId: string, entry?: AutoCastV3SubEngineSummary): {
+  label: string;
+  costShort: string;
+} {
+  let label = engineId;
+  let costFallback = "metadata_or_qa_only";
+  switch (engineId) {
+    case "asset_engine":
+      label = enSafe(entry?.labelZh, entry?.labelEn, tr("剪纸视觉资产引擎", "Papercut & Skeletal Asset Engine"));
+      costFallback = "stage_and_film_only";
+      break;
+    case "stage_engine":
+      label = enSafe(entry?.labelZh, entry?.labelEn, tr("舞台动画与运镜引擎", "2.5D Stage & Camera Engine"));
+      costFallback = "stage_and_film_only";
+      break;
+    case "voice_engine":
+      label = enSafe(entry?.labelZh, entry?.labelEn, tr("配音与韵律母带引擎", "VoxCPM2 Voice & Prosody Engine"));
+      costFallback = "revoice_and_render";
+      break;
+    case "subtitle_engine":
+      label = enSafe(entry?.labelZh, entry?.labelEn, tr("字幕对齐与多语排版引擎", "Verbatim & Micro-Badge Subtitle Engine"));
+      costFallback = "subtitle_and_film_only";
+      break;
+    case "qa_engine":
+      label = enSafe(entry?.labelZh, entry?.labelEn, tr("质控与平台合规引擎", "50-Pt Motion QA & Compliance Engine"));
+      costFallback = "metadata_or_qa_only";
+      break;
+    case "package_engine":
+      label = enSafe(entry?.labelZh, entry?.labelEn, tr("封面与交付封装引擎", "4:3 Locked Poster & Packaging Engine"));
+      costFallback = "cover_only";
+      break;
+    default:
+      label = enSafe(entry?.labelZh || engineId, entry?.labelEn || engineId, engineId);
+      break;
+  }
+  const costKey = entry?.upgradeCostAction || costFallback;
+  const costMeta = resolveSurgicalActionUiMeta(costKey);
+  return { label, costShort: costMeta.label };
+}
+
+function resolveSurgicalActionUiMeta(
+  actionId: string,
+  et?: AutoCastV3EditionTelemetry,
+): { label: string; tier: string; chipKind: "clean" | "swap" | "work" } {
+  const cat = et?.surgicalActionsCatalog?.[actionId];
+  switch (actionId) {
+    case "no_op":
+      return {
+        label: enSafe(cat?.labelZh, cat?.labelEn, tr("已达标免操作", "Up-to-Date (No-Op)")),
+        tier: tr("免算力", "0 Compute"),
+        chipKind: "clean",
+      };
+    case "publish_swap_only":
+      return {
+        label: enSafe(cat?.labelZh, cat?.labelEn, tr("仅线上后台换片/换封面", "In-Place Live Swap Only")),
+        tier: tr("零重算", "0 Render"),
+        chipKind: "swap",
+      };
+    case "metadata_or_qa_only":
+      return {
+        label: enSafe(cat?.labelZh, cat?.labelEn, tr("仅质控重审/溯源补签", "QA Re-Audit / Provenance")),
+        tier: tr("纯 CPU", "CPU Meta"),
+        chipKind: "work",
+      };
+    case "cover_only":
+      return {
+        label: enSafe(cat?.labelZh, cat?.labelEn, tr("仅 4:3 海报封面重出", "4:3 Poster Cover Only")),
+        tier: tr("极速封面", "Fast Cover"),
+        chipKind: "work",
+      };
+    case "subtitle_and_film_only":
+      return {
+        label: enSafe(cat?.labelZh, cat?.labelEn, tr("零配音字幕对齐/微铭牌重拍", "Zero-TTS Subtitle & Filming")),
+        tier: tr("零配音", "Zero-TTS"),
+        chipKind: "work",
+      };
+    case "stage_and_film_only":
+      return {
+        label: enSafe(cat?.labelZh, cat?.labelEn, tr("零配音剪纸/舞台升级重拍", "Zero-TTS Stage & Filming")),
+        tier: tr("零配音", "Zero-TTS"),
+        chipKind: "work",
+      };
+    case "revoice_and_render":
+      return {
+        label: enSafe(cat?.labelZh, cat?.labelEn, tr("重配音+全画面重制", "Re-Voice & Full Render")),
+        tier: tr("GPU 配音", "GPU TTS"),
+        chipKind: "work",
+      };
+    default:
+      return {
+        label: enSafe(cat?.labelZh || actionId, cat?.labelEn || actionId, actionId),
+        tier: tr("增量", "Delta"),
+        chipKind: "work",
+      };
+  }
+}
+
+function buildV3SubEngineEditionPanelHtml(
+  ac: AutoCastView,
+  lf: AutoCastStoredLiveFloorSnapshot,
+  state: AutoCastPageState,
+): string {
+  const v3 = lf.v3Snapshot;
+  const et = v3?.edition_telemetry;
+  if (!et || !(et.totalAnimations > 0)) return "";
+
+  const activeAcct =
+    state.liveAccountFilter && et.accounts && et.accounts[state.liveAccountFilter]
+      ? state.liveAccountFilter
+      : null;
+  const scopedAcct: AutoCastV3AccountEditionTelemetry | null = activeAcct ? et.accounts[activeAcct] || null : null;
+
+  const tot = scopedAcct ? scopedAcct.totalAnimations : et.totalAnimations;
+  const atTarget = scopedAcct ? scopedAcct.vaultAtTargetCount : et.vaultAtTargetCount;
+  const atHead = scopedAcct ? scopedAcct.vaultAtHeadCount : et.vaultAtHeadCount;
+  const headPct =
+    tot > 0
+      ? typeof (scopedAcct ? scopedAcct.vaultAtHeadPct : et.vaultAtHeadPct) === "number"
+        ? Number((scopedAcct ? scopedAcct.vaultAtHeadPct : et.vaultAtHeadPct)!.toFixed(1))
+        : Number(((atHead / tot) * 100).toFixed(1))
+      : 100;
+  const headCode =
+    (scopedAcct ? scopedAcct.headTargetEditionCode : et.headTargetEditionCode) ||
+    `Std ${(scopedAcct ? scopedAcct.headTargetEdition : et.headTargetEdition) || "2.6"}`;
+  const targetCode =
+    (scopedAcct ? scopedAcct.targetEditionCode : et.targetEditionCode) ||
+    `Std ${(scopedAcct ? scopedAcct.targetEdition : et.targetEdition) || "2.4"}`;
+
+  const byEditionMap = (scopedAcct ? scopedAcct.vaultByEdition : et.vaultByEdition) || {};
+  const planCounts = (scopedAcct ? scopedAcct.subEngineUpgradePlanCounts : et.subEngineUpgradePlanCounts) || {};
+  const subEnginesMap = (scopedAcct ? scopedAcct.subEngines : et.subEngines) || {};
+  const subOrder =
+    Array.isArray(et.subEnginesOrder) && et.subEnginesOrder.length > 0
+      ? et.subEnginesOrder
+      : [...CANONICAL_SUB_ENGINES_ORDER];
+  const actionsOrder =
+    Array.isArray(et.surgicalActionsOrder) && et.surgicalActionsOrder.length > 0
+      ? et.surgicalActionsOrder
+      : [...CANONICAL_SURGICAL_ACTIONS_ORDER];
+
+  const revoiceDebt = Number(planCounts.revoice_and_render || 0);
+  const scopeLabel = activeAcct
+    ? resolveAccountDisplay(ac, v3, activeAcct).label
+    : tr("全矩阵三账号", "All Matrix Accounts");
+
+  const acctButtonsHtml = [
+    `<button type="button" class="ac-lf-ed-scope-btn ${!activeAcct ? "is-active" : ""} tabular" data-lf-acct="" aria-pressed="${!activeAcct ? "true" : "false"}">${esc(tr(`全矩阵 (${et.totalAnimations})`, `All (${et.totalAnimations})`))}</button>`,
+    ...Object.entries(et.accounts || {}).map(([aid, aEd]) => {
+      const disp = resolveAccountDisplay(ac, v3, aid);
+      const sel = activeAcct === aid;
+      return `<button type="button" class="ac-lf-ed-scope-btn ${sel ? "is-active" : ""} tabular" data-lf-acct="${esc(aid)}" aria-pressed="${sel ? "true" : "false"}">${esc(`${disp.label} (${aEd.vaultAtHeadCount}/${aEd.totalAnimations})`)}</button>`;
+    }),
+  ].join("");
+
+  const editionDistPills = Object.entries(byEditionMap)
+    .filter(([, cnt]) => Number(cnt) > 0)
+    .sort(([a], [b]) => b.localeCompare(a, undefined, { numeric: true }))
+    .map(([edKey, cnt]) => {
+      const label = edKey.startsWith("0.0") ? tr("待封存", "Unsealed") : `Std ${edKey}`;
+      const isHeadPill = !edKey.startsWith("0.0") && Number.parseFloat(edKey) >= 2.6;
+      return `<span class="ac-lf-mini-pill ${isHeadPill ? "is-edition-head" : "is-edition"} tabular">${esc(`${label}: ${cnt}`)}</span>`;
+    })
+    .join("");
+
+  const subEngineCardsHtml = subOrder
+    .map((engId) => {
+      const entry = subEnginesMap[engId];
+      const ui = resolveSubEngineUiMeta(engId, entry);
+      const totalC = entry ? entry.totalCount : tot;
+      const readyC = entry ? entry.readyCount : tot;
+      const lagC = entry ? entry.laggingCount : 0;
+      const rPct = totalC > 0 ? Math.min(100, Number(((readyC / totalC) * 100).toFixed(1))) : 100;
+      const latestBadge = entry?.latestSemverLabel || (entry?.latestSemver ? `v${entry.latestSemver}` : "v2.5.0");
+      const semverEntries = Object.entries(entry?.bySemver || {})
+        .filter(([, c]) => Number(c) > 0)
+        .slice(0, 4);
+      const semverPillsHtml = semverEntries
+        .map(([sv, c]) => `<span class="ac-lf-semver-pill mono tabular">${esc(`v${sv} · ${c}`)}</span>`)
+        .join("");
+
+      return `
+        <article class="ac-lf-subengine-card ${lagC === 0 ? "is-ready" : "is-lagging"}" data-sub-engine="${esc(engId)}">
+          <div class="ac-lf-se-top">
+            <div class="ac-lf-se-name-wrap">
+              <strong class="ac-lf-se-name">${esc(ui.label)}</strong>
+              <span class="ac-lf-se-id mono">${esc(engId)}</span>
+            </div>
+            <span class="ac-lf-se-latest mono tabular" title="${esc(tr("最新引擎目标版本", "Latest Target SemVer"))}">${esc(latestBadge)}</span>
+          </div>
+          <div class="ac-lf-se-waterline">
+            <div class="ac-lf-se-counts tabular">
+              <span><strong>${readyC}</strong> / ${totalC} ${esc(tr(`达标 (${rPct}%)`, `ready (${rPct}%)`))}</span>
+              <span class="ac-lf-se-lag-tag ${lagC === 0 ? "is-ok" : "is-warn"}">${esc(lagC === 0 ? tr("满贯 ✓", "100% Ready") : tr(`待升级 ${lagC}`, `${lagC} Lagging`))}</span>
+            </div>
+            <div class="ac-progress-track">
+              <div class="ac-progress-seg ${lagC === 0 ? "ac-seg-verified" : "ac-seg-staged"}" style="width:${Math.round(rPct)}%"></div>
+            </div>
+          </div>
+          <div class="ac-lf-semver-pills">
+            ${semverPillsHtml || `<span class="ac-lf-semver-pill mono tabular">${esc(latestBadge)}</span>`}
+          </div>
+          <div class="ac-lf-se-foot">
+            <span>${esc(tr("升级路由", "Upgrade Route"))}</span>
+            <span class="tabular">${esc(ui.costShort)}</span>
+          </div>
+        </article>
+      `;
+    })
+    .join("");
+
+  const hasPlanData = Object.keys(planCounts).length > 0;
+  const routingChipsHtml = hasPlanData
+    ? actionsOrder
+        .map((actId) => {
+          const cnt = Number(planCounts[actId] || 0);
+          const sharePct = tot > 0 && cnt > 0 ? `${((cnt / tot) * 100).toFixed(1)}%` : "0%";
+          const meta = resolveSurgicalActionUiMeta(actId, et);
+          const stateCls = cnt === 0 ? "is-zero" : `is-active-${meta.chipKind}`;
+          return `
+            <div class="ac-lf-routing-chip ${stateCls}" data-upgrade-action="${esc(actId)}">
+              <div class="ac-lf-routing-chip-top">
+                <span class="ac-lf-routing-label">${esc(meta.label)}</span>
+                <span class="ac-lf-routing-tier">${esc(meta.tier)}</span>
+              </div>
+              <div class="ac-lf-routing-val tabular">
+                ${esc(tr(`${cnt} 集`, `${cnt} ep`))}<span class="ac-lf-routing-pct">(${esc(sharePct)})</span>
+              </div>
+            </div>
+          `;
+        })
+        .join("")
+    : "";
+
+  const hasSubEngines = Object.keys(subEnginesMap).length > 0;
+  if (!hasSubEngines && !hasPlanData) return "";
+
+  return `
+    <section class="ac-lf-edition-panel" aria-label="${esc(tr("六大子引擎 SemVer 水位与最小代价升级路由", "6-Sub-Engine SemVer Watermarks & Surgical Upgrade Routing"))}">
+      <div class="ac-lf-edition-head">
+        <div class="ac-lf-edition-title-group">
+          <h3 class="ac-lf-edition-title">${esc(tr("六大子引擎 SemVer 水位与最小代价升级路由", "6-Sub-Engine SemVer Watermarks & Surgical Upgrade Routing"))}</h3>
+          ${infoTipHtml(
+            tr("OPL 模块化子引擎版本水位", "Modular 6-Sub-Engine Edition Watermarks"),
+            [
+              tr(
+                "将每部动画拆分为资产、舞台、配音、字幕、质控、封装六大独立 SemVer 子引擎，精准定位待升级模块，杜绝整片盲目重配音。",
+                "Splits each animation into 6 independent SemVer sub-engines (Asset, Stage, Voice, Subtitle, QA, Packaging) to route upgrades at minimal compute cost without redundant TTS re-voicing.",
+              ),
+              tr(
+                `当前视角：${scopeLabel} · 头排标准 ${headCode} 已达标 ${atHead}/${tot} 集（${headPct}%）`,
+                `Current Scope: ${scopeLabel} · Head ${headCode} ready ${atHead}/${tot} (${headPct}%)`,
+              ),
+            ],
+          )}
+        </div>
+        <div class="ac-lf-edition-kpis">
+          <span class="ac-arch-chip ${atHead === tot ? "is-healthy" : "is-info"} tabular">${esc(tr(`${headCode} 达标 ${atHead}/${tot} (${headPct}%)`, `${headCode} Ready ${atHead}/${tot} (${headPct}%)`))}</span>
+          <span class="ac-arch-chip ${atTarget === tot ? "is-healthy" : "is-warn"} tabular">${esc(tr(`基线 ${targetCode}+ ${atTarget}/${tot}`, `Floor ${targetCode}+ ${atTarget}/${tot}`))}</span>
+          <span class="ac-arch-chip ${revoiceDebt === 0 ? "is-healthy" : "is-warn"} tabular">${esc(revoiceDebt === 0 ? tr("重配音欠账 0 集 · 100% 零配音路由", "0 Re-Voice Debt · 100% Zero-TTS") : tr(`待重配音 ${revoiceDebt} 集`, `${revoiceDebt} Re-Voice Needed`))}</span>
+        </div>
+      </div>
+      <div class="ac-lf-edition-scope-bar">
+        <div class="ac-lf-edition-acct-pills">${acctButtonsHtml}</div>
+        <div class="ac-lf-edition-dist-pills">${editionDistPills}</div>
+      </div>
+      ${hasSubEngines ? `<div class="ac-lf-subengine-grid">${subEngineCardsHtml}</div>` : ""}
+      ${
+        routingChipsHtml
+          ? `<div class="ac-lf-routing-block">
+              <div class="ac-lf-routing-head">
+                <span class="ac-lf-routing-title">${esc(tr("最小代价手术式升级路由（7 档算力分层）", "Minimal-Cost Surgical Upgrade Routing (7 Compute Tiers)"))}</span>
+                <span class="ac-lf-routing-hint">${esc(tr(`当前范围：${scopeLabel} · 共 ${tot} 集`, `Scope: ${scopeLabel} · ${tot} episodes`))}</span>
+              </div>
+              <div class="ac-lf-routing-strip">${routingChipsHtml}</div>
+            </div>`
+          : ""
+      }
+    </section>
+  `;
 }
 
 export function bindAutoCastLiveFloorEvents(
@@ -2435,7 +3021,7 @@ export function bindAutoCastLiveFloorEvents(
     btn.addEventListener("click", (ev) => {
       if (isInfoBtnTarget(ev)) return;
       const aid = btn.dataset.lfAcct || "";
-      state.liveAccountFilter = state.liveAccountFilter === aid ? null : aid;
+      state.liveAccountFilter = !aid || state.liveAccountFilter === aid ? null : aid;
       callbacks.onStateChange();
     });
   });
@@ -2476,7 +3062,7 @@ export function bindAutoCastLiveFloorEvents(
     }
   });
 
-  root.querySelector<HTMLButtonElement>("#ac-lf-clear-filters-btn")?.addEventListener("click", () => {
+  const clearAllFilters = () => {
     state.liveCategoryFilter = null;
     state.liveStageFilter = null;
     state.liveNodeFilter = null;
@@ -2484,7 +3070,10 @@ export function bindAutoCastLiveFloorEvents(
     state.livePendingActionFilter = null;
     state.livePendingSearch = "";
     callbacks.onStateChange();
-  });
+  };
+
+  root.querySelector<HTMLButtonElement>("#ac-lf-clear-filters-btn")?.addEventListener("click", clearAllFilters);
+  root.querySelector<HTMLButtonElement>("#ac-lf-show-all-finished-btn")?.addEventListener("click", clearAllFilters);
 
   root.querySelectorAll<HTMLButtonElement>("[data-lf-ep]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -2505,10 +3094,292 @@ export function bindAutoCastLiveFloorEvents(
   });
 
   const poolsDetails = root.querySelector<HTMLDetailsElement>("#ac-lf-pools-details");
-  poolsDetails?.addEventListener("toggle", () => {
-    if (Boolean(state.liveCategoryFilter || state.liveStageFilter || state.liveNodeFilter)) return;
-    state.livePoolsExpanded = poolsDetails.open;
+  if (poolsDetails && poolsDetails.tagName === "DETAILS") {
+    poolsDetails.addEventListener("toggle", () => {
+      if (Boolean(state.liveCategoryFilter || state.liveStageFilter || state.liveNodeFilter)) return;
+      state.livePoolsExpanded = poolsDetails.open;
+    });
+  }
+
+  const deck = root.querySelector<HTMLElement>("#ac-lf-card-deck");
+  const syncDeckControls = () => {
+    if (!deck) return;
+    const cards = [...deck.querySelectorAll<HTMLElement>(":scope > .ac-lf-deck-card")];
+    cards.forEach((card, idx) => {
+      const upBtn = card.querySelector<HTMLButtonElement>('[data-lf-move-dir="-1"]');
+      const downBtn = card.querySelector<HTMLButtonElement>('[data-lf-move-dir="1"]');
+      if (upBtn) upBtn.disabled = idx === 0;
+      if (downBtn) downBtn.disabled = idx === cards.length - 1;
+    });
+    const allBtn = root.querySelector<HTMLButtonElement>("#ac-lf-toggle-all-cards-btn");
+    if (allBtn) {
+      const allCollapsed = cards.length > 0 && cards.every((c) => c.classList.contains("is-collapsed"));
+      allBtn.dataset.lfToggleAllMode = allCollapsed ? "expand" : "collapse";
+      allBtn.setAttribute("aria-expanded", allCollapsed ? "false" : "true");
+      allBtn.textContent = allCollapsed ? tr("全部展开", "Expand All") : tr("全部收起", "Collapse All");
+    }
+  };
+
+  const applyCardCollapsed = (cardId: string, collapsed: boolean, skipAnnounce = false) => {
+    const nextSet = resolveCollapsedCardSet(state);
+    if (collapsed) nextSet.add(cardId);
+    else nextSet.delete(cardId);
+    state.factoryCollapsedCards = [...nextSet];
+    if (cardId === "pools") state.livePoolsExpanded = !collapsed;
+    persistFactoryLayout(state);
+
+    const card = deck?.querySelector<HTMLElement>(`[data-lf-card="${cardId}"]`);
+    const body = card?.querySelector<HTMLElement>(":scope > .ac-lf-deck-body");
+    if (card && body) {
+      card.classList.toggle("is-collapsed", collapsed);
+      if (collapsed) body.setAttribute("hidden", "until-found");
+      else body.removeAttribute("hidden");
+      card.querySelectorAll<HTMLButtonElement>(`[data-lf-card-toggle="${cardId}"]`).forEach((btn) => {
+        btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+        if (btn.classList.contains("ac-lf-collapse-btn")) {
+          const title = card.querySelector(".ac-lf-deck-title")?.textContent || cardId;
+          btn.setAttribute("aria-label", collapsed ? tr(`展开「${title}」`, `Expand ${title}`) : tr(`收起「${title}」`, `Collapse ${title}`));
+        }
+      });
+      if (!skipAnnounce) {
+        const title = card.querySelector(".ac-lf-deck-title")?.textContent || cardId;
+        announceDeckUpdate(root, collapsed ? tr(`已收起「${title}」`, `Collapsed ${title}`) : tr(`已展开「${title}」`, `Expanded ${title}`));
+      }
+    }
+    syncDeckControls();
+  };
+
+  const moveCardInDeck = (card: HTMLElement, targetIndex: number, announce = true) => {
+    if (!deck) return;
+    const cards = [...deck.querySelectorAll<HTMLElement>(":scope > .ac-lf-deck-card")];
+    const fromIndex = cards.indexOf(card);
+    const clampedTarget = Math.max(0, Math.min(cards.length - 1, targetIndex));
+    if (fromIndex === -1 || fromIndex === clampedTarget) return;
+
+    const prefersReduced =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const preRects = new Map<HTMLElement, DOMRect>();
+    if (!prefersReduced) {
+      for (const el of cards) preRects.set(el, el.getBoundingClientRect());
+    }
+
+    const refNode = clampedTarget > fromIndex ? cards[clampedTarget]?.nextSibling ?? null : cards[clampedTarget] ?? null;
+    const deckWithMove = deck as HTMLElement & { moveBefore?: (node: Node, child: Node | null) => void };
+    if (typeof deckWithMove.moveBefore === "function") {
+      deckWithMove.moveBefore(card, refNode);
+    } else {
+      deck.insertBefore(card, refNode);
+    }
+
+    const nextCards = [...deck.querySelectorAll<HTMLElement>(":scope > .ac-lf-deck-card")];
+    const visibleOrder = nextCards.map((c) => c.dataset.lfCard || "").filter(Boolean);
+    const fullCurrent = resolveOrderedFactoryCardIds(state.factoryCardOrder);
+    const hiddenIds = fullCurrent.filter((id) => !visibleOrder.includes(id));
+    state.factoryCardOrder = [...visibleOrder, ...hiddenIds];
+    persistFactoryLayout(state);
+
+    if (!prefersReduced) {
+      for (const el of nextCards) {
+        const prev = preRects.get(el);
+        if (!prev) continue;
+        const next = el.getBoundingClientRect();
+        const dy = prev.top - next.top;
+        if (Math.abs(dy) < 1) continue;
+        if (typeof el.animate === "function") {
+          el.animate(
+            [{ transform: `translateY(${dy}px)` }, { transform: "translateY(0)" }],
+            { duration: 200, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+          );
+        }
+      }
+    }
+
+    syncDeckControls();
+    if (announce) {
+      const title = card.querySelector(".ac-lf-deck-title")?.textContent || card.dataset.lfCard || "";
+      announceDeckUpdate(
+        root,
+        tr(`已将「${title}」移动到第 ${clampedTarget + 1} 位`, `Moved ${title} to position ${clampedTarget + 1}`),
+      );
+    }
+  };
+
+  root.querySelectorAll<HTMLButtonElement>("[data-lf-card-toggle]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const cardId = btn.dataset.lfCardToggle || "";
+      if (!cardId) return;
+      const card = deck?.querySelector<HTMLElement>(`[data-lf-card="${cardId}"]`);
+      const nextCollapsed = card ? !card.classList.contains("is-collapsed") : true;
+      applyCardCollapsed(cardId, nextCollapsed);
+    });
   });
+
+  root.querySelectorAll<HTMLElement>(".ac-lf-deck-body").forEach((body) => {
+    body.addEventListener("beforematch", () => {
+      const card = body.closest<HTMLElement>(".ac-lf-deck-card");
+      const cardId = card?.dataset.lfCard || "";
+      if (cardId) applyCardCollapsed(cardId, false);
+    });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-lf-card-move]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const cardId = btn.dataset.lfCardMove || "";
+      const dir = Number(btn.dataset.lfMoveDir || 0);
+      if (!deck || !cardId || !dir) return;
+      const cards = [...deck.querySelectorAll<HTMLElement>(":scope > .ac-lf-deck-card")];
+      const card = deck.querySelector<HTMLElement>(`[data-lf-card="${cardId}"]`);
+      if (!card) return;
+      const idx = cards.indexOf(card);
+      if (idx === -1) return;
+      moveCardInDeck(card, idx + dir, true);
+      btn.focus();
+    });
+  });
+
+  root.querySelector<HTMLButtonElement>("#ac-lf-toggle-all-cards-btn")?.addEventListener("click", (ev) => {
+    const btn = ev.currentTarget as HTMLButtonElement;
+    const shouldCollapse = btn.dataset.lfToggleAllMode !== "expand";
+    const cards = deck ? [...deck.querySelectorAll<HTMLElement>(":scope > .ac-lf-deck-card")] : [];
+    const ids = cards.map((c) => c.dataset.lfCard || "").filter(Boolean);
+    state.factoryCollapsedCards = shouldCollapse ? ids : [];
+    state.livePoolsExpanded = !shouldCollapse;
+    persistFactoryLayout(state);
+    callbacks.onStateChange();
+  });
+
+  root.querySelector<HTMLButtonElement>("#ac-lf-reset-layout-btn")?.addEventListener("click", () => {
+    state.factoryCardOrder = [...DEFAULT_FACTORY_CARD_ORDER];
+    state.factoryCollapsedCards = [...DEFAULT_FACTORY_COLLAPSED_CARDS];
+    state.livePoolsExpanded = false;
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.removeItem(FACTORY_ORDER_STORAGE_KEY);
+        localStorage.removeItem(FACTORY_COLLAPSED_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    callbacks.onStateChange();
+  });
+
+  if (deck) {
+    let draggingCard: HTMLElement | null = null;
+    let dragPointerId: number | null = null;
+    let dragStartIndex = -1;
+    let dragTargetIndex = -1;
+    let dragMidpoints: number[] = [];
+    let dragCardRects: DOMRect[] = [];
+
+    const clearDropMarker = () => {
+      delete deck.dataset.drop;
+      deck.style.removeProperty("--drop-x");
+      deck.style.removeProperty("--drop-y");
+      deck.style.removeProperty("--drop-w");
+    };
+
+    const cleanupDrag = (commit: boolean) => {
+      if (!draggingCard) return;
+      const card = draggingCard;
+      const target = dragTargetIndex;
+      const start = dragStartIndex;
+      draggingCard = null;
+      dragPointerId = null;
+      dragStartIndex = -1;
+      dragTargetIndex = -1;
+      dragMidpoints = [];
+      dragCardRects = [];
+      card.classList.remove("is-dragging");
+      if (typeof document !== "undefined") {
+        document.documentElement.classList.remove("ac-lf-dragging-active");
+      }
+      clearDropMarker();
+      if (commit && target !== -1 && start !== -1 && target !== start) {
+        moveCardInDeck(card, target, true);
+      }
+    };
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape" && draggingCard) {
+        ev.preventDefault();
+        cleanupDrag(false);
+        window.removeEventListener("keydown", onKeyDown);
+      }
+    };
+
+    deck.querySelectorAll<HTMLButtonElement>("[data-lf-drag-handle]").forEach((handle) => {
+      handle.addEventListener("pointerdown", (ev) => {
+        if (ev.button !== 0 || draggingCard) return;
+        const card = handle.closest<HTMLElement>(".ac-lf-deck-card");
+        if (!card) return;
+        const cards = [...deck.querySelectorAll<HTMLElement>(":scope > .ac-lf-deck-card")];
+        const startIdx = cards.indexOf(card);
+        if (startIdx === -1) return;
+
+        ev.preventDefault();
+        draggingCard = card;
+        dragPointerId = ev.pointerId;
+        dragStartIndex = startIdx;
+        dragTargetIndex = startIdx;
+        dragCardRects = cards.map((c) => c.getBoundingClientRect());
+        dragMidpoints = dragCardRects.map((r) => r.top + r.height / 2);
+
+        card.classList.add("is-dragging");
+        if (typeof document !== "undefined") {
+          document.documentElement.classList.add("ac-lf-dragging-active");
+        }
+        try {
+          handle.setPointerCapture(ev.pointerId);
+        } catch {
+          // Ignore synthetic pointer errors
+        }
+        window.addEventListener("keydown", onKeyDown);
+      });
+
+      handle.addEventListener("pointermove", (ev) => {
+        if (!draggingCard || ev.pointerId !== dragPointerId) return;
+        const deckRect = deck.getBoundingClientRect();
+        let insertSlot = dragMidpoints.length;
+        for (let i = 0; i < dragMidpoints.length; i += 1) {
+          if (ev.clientY < dragMidpoints[i]!) {
+            insertSlot = i;
+            break;
+          }
+        }
+        const effectiveTarget = insertSlot > dragStartIndex ? insertSlot - 1 : insertSlot;
+        dragTargetIndex = Math.max(0, Math.min(dragMidpoints.length - 1, effectiveTarget));
+
+        let markerY = deckRect.top;
+        if (insertSlot === 0 && dragCardRects[0]) {
+          markerY = dragCardRects[0].top - 4;
+        } else if (insertSlot >= dragCardRects.length && dragCardRects.length > 0) {
+          markerY = dragCardRects[dragCardRects.length - 1]!.bottom + 4;
+        } else if (dragCardRects[insertSlot] && dragCardRects[insertSlot - 1]) {
+          markerY = (dragCardRects[insertSlot - 1]!.bottom + dragCardRects[insertSlot]!.top) / 2;
+        }
+        deck.dataset.drop = "active";
+        deck.style.setProperty("--drop-x", `${Math.round(deckRect.left)}px`);
+        deck.style.setProperty("--drop-y", `${Math.round(markerY)}px`);
+        deck.style.setProperty("--drop-w", `${Math.round(deckRect.width)}px`);
+      });
+
+      const finish = (commit: boolean) => (ev: PointerEvent) => {
+        if (!draggingCard || ev.pointerId !== dragPointerId) return;
+        try {
+          handle.releasePointerCapture(ev.pointerId);
+        } catch {
+          // Ignore release errors
+        }
+        window.removeEventListener("keydown", onKeyDown);
+        cleanupDrag(commit);
+      };
+
+      handle.addEventListener("pointerup", finish(true));
+      handle.addEventListener("pointercancel", finish(false));
+    });
+  }
 
   root.querySelectorAll<HTMLButtonElement>("[data-lf-sched-acct]").forEach((btn) => {
     btn.addEventListener("click", () => {

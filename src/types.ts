@@ -2211,6 +2211,88 @@ export interface AutoCastV3PreprodSnapshot {
   tasks?: AutoCastV3PreprodTask[];
 }
 
+export interface AutoCastV3SubEngineSummary {
+  engineId: string;
+  axisKey?: string;
+  labelZh?: string;
+  labelEn?: string;
+  latestSemver: string;
+  latestSemverLabel?: string;
+  requiredFloorSemver?: string;
+  upgradeCostAction?: string;
+  totalCount: number;
+  readyCount: number;
+  laggingCount: number;
+  readyPct: number;
+  atLatestCount?: number;
+  dominantSemver?: string;
+  minSemver?: string;
+  maxSemver?: string;
+  bySemver: Record<string, number>;
+}
+
+export interface AutoCastV3SurgicalActionMeta {
+  actionId: string;
+  labelZh?: string;
+  labelEn?: string;
+  zeroTts?: boolean;
+}
+
+export interface AutoCastV3AccountEditionTelemetry {
+  displayName?: string;
+  engineId?: string;
+  targetEdition: string;
+  targetEditionCode?: string;
+  headTargetEdition: string;
+  headTargetEditionCode?: string;
+  targetTitleZh?: string;
+  totalAnimations: number;
+  vaultAtTargetCount: number;
+  vaultBelowTargetCount: number;
+  vaultAtTargetPct: number;
+  vaultAtHeadCount: number;
+  vaultBelowHeadCount: number;
+  vaultAtHeadPct?: number;
+  vaultByEdition: Record<string, number>;
+  livePublishedTotal?: number;
+  liveByEdition?: Record<string, number>;
+  liveSyncCounts?: Record<string, number>;
+  upgradePlanCounts?: Record<string, number>;
+  subEngineUpgradePlanCounts?: Record<string, number>;
+  axisGapCounts?: Record<string, number>;
+  subEngineGapCounts?: Record<string, number>;
+  subEngines?: Record<string, AutoCastV3SubEngineSummary>;
+}
+
+export interface AutoCastV3EditionTelemetry {
+  schema: "opl.production_edition_telemetry.v1" | (string & {});
+  generatedAt: string;
+  targetEdition?: string;
+  targetEditionCode?: string;
+  headTargetEdition?: string;
+  headTargetEditionCode?: string;
+  totalAnimations: number;
+  vaultAtTargetCount: number;
+  vaultBelowTargetCount: number;
+  vaultAtTargetPct?: number;
+  vaultAtHeadCount: number;
+  vaultBelowHeadCount: number;
+  vaultAtHeadPct?: number;
+  vaultByEdition?: Record<string, number>;
+  livePublishedTotal?: number;
+  liveAlignedCount?: number;
+  liveByEdition?: Record<string, number>;
+  liveSyncCounts?: Record<string, number>;
+  upgradePlanCounts?: Record<string, number>;
+  subEngineUpgradePlanCounts?: Record<string, number>;
+  subEngineGapCounts?: Record<string, number>;
+  subEnginesOrder?: string[];
+  surgicalActionsOrder?: string[];
+  surgicalActionsCatalog?: Record<string, AutoCastV3SurgicalActionMeta>;
+  subEngines?: Record<string, AutoCastV3SubEngineSummary>;
+  accounts: Record<string, AutoCastV3AccountEditionTelemetry>;
+}
+
 export interface AutoCastV3DashboardSnapshot {
   schema: "opl.autocast.dashboard_snapshot.v3" | (string & {});
   schema_version: string;
@@ -2222,10 +2304,12 @@ export interface AutoCastV3DashboardSnapshot {
   activity?: AutoCastV3Activity;
   vault?: AutoCastV3VaultInfo;
   recent_events?: AutoCastV3RecentEvent[];
+  recent_sealed?: AutoCastV3RecentEvent[];
   bottlenecks?: AutoCastV3Bottleneck[];
   schedules?: AutoCastV3Schedules;
   preprod?: AutoCastV3PreprodSnapshot;
   overview?: AutoCastV3Overview;
+  edition_telemetry?: AutoCastV3EditionTelemetry | null;
   conservation_check: AutoCastV3ConservationCheck;
   queue_depth: {
     vault_pending: number;

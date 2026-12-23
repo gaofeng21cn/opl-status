@@ -1594,12 +1594,40 @@ function computeNextDailyWindowIso(baseIso: string): string {
   return new Date(targetMs).toISOString();
 }
 
+function normalizeV3LogicalNodeId(rawWorker: string): string {
+  const clean = String(rawWorker || "").trim().toLowerCase();
+  if (!clean) return "WS-M5";
+  if (clean.startsWith("ws-m5")) return "WS-M5";
+  if (clean.startsWith("ws-4090")) return "WS-4090";
+  if (clean.startsWith("ws-3090")) return "WS-3090";
+  if (clean.startsWith("ws-m4max")) return "WS-M4MAX";
+  if (clean.startsWith("ws-m1max")) return "WS-M1MAX";
+  if (clean.startsWith("ws-imac")) return "WS-IMAC";
+  if (clean.startsWith("pub-03")) return "PUB-03";
+  return clean.toUpperCase();
+}
+
+function rankV3WorkstationNode(nodeId: string, role?: string, online?: boolean): number {
+  const id = String(nodeId || "").trim().toUpperCase();
+  const r = String(role || "").toLowerCase();
+  if (id === "WS-M5" || ((r.includes("state-hub") || r.includes("master")) && id !== "PUB-03")) return 0;
+  if (id === "WS-4090") return 1;
+  if (id === "WS-3090") return 2;
+  if (id === "PUB-03" || r.includes("publisher")) return 3;
+  if (id === "WS-M4MAX") return 4;
+  if (id === "WS-M1MAX") return 5;
+  if (id === "WS-IMAC") return 6;
+  return online ? 50 : 60;
+}
+
 const V3_NODE_STATUS_RANK: Record<string, number> = { online: 3, degraded: 2, sleeping: 1, offline: 0 };
 
 function mergeCanonicalV3Nodes(nodes: AutoCastV3DashboardSnapshot["nodes"]): AutoCastV3DashboardSnapshot["nodes"] {
   const map = new Map<string, AutoCastV3DashboardSnapshot["nodes"][number]>();
   for (const n of nodes || []) {
-    const key = String(n.node_id || "").trim().toUpperCase();
+    const rawId = String(n.node_id || "").trim();
+    if (!rawId) continue;
+    const key = normalizeV3LogicalNodeId(rawId);
     if (!key) continue;
     const prev = map.get(key);
     if (!prev) {
@@ -1653,7 +1681,12 @@ function mergeCanonicalV3Nodes(nodes: AutoCastV3DashboardSnapshot["nodes"]): Aut
       last_seen_at: Number.isFinite(nextTs) && (!Number.isFinite(prevTs) || nextTs >= prevTs) ? n.last_seen_at : prev.last_seen_at,
     });
   }
-  return [...map.values()];
+  return [...map.values()].sort((a, b) => {
+    const ra = rankV3WorkstationNode(a.node_id, a.role, a.status === "online");
+    const rb = rankV3WorkstationNode(b.node_id, b.role, b.status === "online");
+    if (ra !== rb) return ra - rb;
+    return a.node_id.localeCompare(b.node_id);
+  });
 }
 
 function normalizeV3EpisodeStage(raw: string): AutoCastEpisodeStage {
@@ -2524,23 +2557,76 @@ export function normalizeV3SnapshotToLiveFloor(
   const mergedNodes = mergeCanonicalV3Nodes(snap.nodes || []);
   const onlineNodes = mergedNodes.filter((n) => n.status === "online");
 
+  const v3Health = resolveV3Health(snap);
   const rawBnList = Array.isArray(snap.bottlenecks) ? snap.bottlenecks : [];
+  const retryStages = new Set(
+    rawBnList
+      .filter((x) => String(x.code || "").trim().toLowerCase().startsWith("retry_"))
+      .map((x) => normalizeV3StageIdFromActionOrStage(String(x.stage || ""))),
+  );
+  const recentEventsList = Array.isArray(snap.recent_events) ? snap.recent_events : [];
   const bnList = rawBnList.map((b) => {
     const kind = classifyV3Bottleneck(b);
+    const codeLower = String(b.code || "").trim().toLowerCase();
     const stageNorm = normalizeV3StageIdFromActionOrStage(String(b.stage || ""));
+    const rawActionKey = String(b.stage || "").trim();
+    const actionTp = tp.by_action?.[rawActionKey];
+    const recoverySuccessCount =
+      Number(actionTp?.committed || 0) + Number(actionTp?.published_ack || 0);
+    const stageRecentEvents = recentEventsList.filter((ev) => String(ev.action_kind || "").trim() === rawActionKey);
+    const hasTrailingFailure = (() => {
+      if (stageRecentEvents.length === 0) return false;
+      let latestFailMs = -1;
+      let latestOkMs = -1;
+      for (const ev of stageRecentEvents) {
+        const ts = Date.parse(String(ev.created_at || ""));
+        const t = Number.isFinite(ts) ? ts : 0;
+        if (ev.event_type === "failed" || ev.event_type === "quarantined") {
+          if (t >= latestFailMs) latestFailMs = t;
+        } else if (ev.event_type === "committed" || ev.event_type === "published_ack") {
+          if (t >= latestOkMs) latestOkMs = t;
+        }
+      }
+      return latestFailMs >= 0 && latestFailMs >= latestOkMs;
+    })();
+    const hasRecentRecoveryEvidence = recentEventsList.length > 0 && !hasTrailingFailure;
+    const recoveredFail =
+      codeLower.startsWith("fail_") &&
+      cc.quarantined_count === 0 &&
+      !retryStages.has(stageNorm) &&
+      v3Health.state === "operational" &&
+      recoverySuccessCount >= 3 &&
+      hasRecentRecoveryEvidence;
     const rawTitleZh = String(b.title || b.code || "");
     const rawTitleEn = String(b.title_en || b.title || b.code || "");
     const rawDetailZh = String(b.detail || "");
     const rawDetailEn = String(b.detail_en || b.detail || "");
     const cleanTitleZh = replaceInternalActionTerms(rawTitleZh, "zh");
     const cleanTitleEn = replaceInternalActionTerms(rawTitleEn, "en");
-    const cleanDetailZh = replaceInternalActionTerms(rawDetailZh, "zh");
-    const cleanDetailEn = replaceInternalActionTerms(rawDetailEn, "en");
+    const baseDetailZh = replaceInternalActionTerms(rawDetailZh, "zh");
+    const baseDetailEn = replaceInternalActionTerms(rawDetailEn, "en");
+    const recoveryNoteZh = `近窗口已连续恢复成功 ${recoverySuccessCount} 次`;
+    const recoveryNoteEn = `Recovered with ${recoverySuccessCount} recent completions`;
+    const cleanDetailZh = recoveredFail
+      ? [baseDetailZh, recoveryNoteZh].filter(Boolean).join(" · ")
+      : baseDetailZh;
+    const cleanDetailEn = recoveredFail
+      ? [baseDetailEn, recoveryNoteEn].filter(Boolean).join(" · ")
+      : baseDetailEn;
     return {
       ...b,
       kind,
+      recoveredFail,
       stageNorm,
-      level: (kind === "performance" ? "info" : b.level === "critical" ? "critical" : "warn") as "critical" | "warn" | "info",
+      level: (
+        recoveredFail
+          ? "info"
+          : kind === "performance"
+            ? "info"
+            : b.level === "critical"
+              ? "critical"
+              : "warn"
+      ) as "critical" | "warn" | "info",
       title: cleanTitleZh,
       title_en: cleanTitleEn,
       detail: cleanDetailZh,
@@ -2567,11 +2653,11 @@ export function normalizeV3SnapshotToLiveFloor(
       timestamp: snap.generated_at || nowIso,
     })),
     ...bnList
-      .filter((b) => b.kind !== "performance")
+      .filter((b) => b.kind !== "performance" || b.recoveredFail)
       .slice(0, 8)
       .map((b) => ({
         id: String(b.code || "v3_bn"),
-        level: (b.level === "critical" ? "critical" : "warn") as AutoCastLiveFloorAlert["level"],
+        level: (b.recoveredFail ? "perf" : b.level === "critical" ? "critical" : "warn") as AutoCastLiveFloorAlert["level"],
         title: b.title,
         titleEn: b.title_en,
         detail: b.detail,
@@ -2580,17 +2666,87 @@ export function normalizeV3SnapshotToLiveFloor(
       })),
   ].slice(0, 12);
 
+  const rawLeases = snap.active_leases || [];
+  const assignedLeaseNodes: string[] = rawLeases.map((lease) =>
+    normalizeV3LogicalNodeId(String(lease.worker_node || "worker")),
+  );
+  const explicitVoiceCountByNode = new Map<string, number>();
+  const explicitRenderCountByNode = new Map<string, number>();
+  rawLeases.forEach((lease, idx) => {
+    const nodeId = assignedLeaseNodes[idx]!;
+    const meta = mapV3ActionToStageMeta(String(lease.action_kind || ""));
+    if (meta.stageId === "audio") {
+      explicitVoiceCountByNode.set(nodeId, (explicitVoiceCountByNode.get(nodeId) || 0) + 1);
+    } else if (meta.stageId === "srt" || meta.stageId === "video" || meta.stageId === "cover") {
+      explicitRenderCountByNode.set(nodeId, (explicitRenderCountByNode.get(nodeId) || 0) + 1);
+    }
+  });
+  const m5Merged = mergedNodes.find((n) => n.node_id === "WS-M5");
+  const m5Slots = (m5Merged?.slots || {}) as Record<string, unknown>;
+  const m5TtsCap = m5Merged?.status === "online" ? Math.max(0, Number(m5Slots.tts_busy || 0)) : 0;
+  const m5RenderCap = m5Merged?.status === "online" ? Math.max(0, Number(m5Slots.render_busy || 0)) : 0;
+  const gpuOverflowCandidates = onlineNodes
+    .filter((n) => n.node_id !== "WS-M5" && n.node_id !== "PUB-03" && !String(n.role || "").toLowerCase().includes("publisher"))
+    .sort((a, b) => {
+      const aGpu = Number((a.slots as Record<string, unknown> | undefined)?.gpu_util_pct || 0);
+      const bGpu = Number((b.slots as Record<string, unknown> | undefined)?.gpu_util_pct || 0);
+      if (bGpu !== aGpu) return bGpu - aGpu;
+      const rank = (id: string) => (id === "WS-4090" ? 0 : id === "WS-3090" ? 1 : 2);
+      return rank(a.node_id) - rank(b.node_id);
+    });
+  const voiceDeficitByNode = new Map<string, number>();
+  const renderDeficitByNode = new Map<string, number>();
+  for (const cand of gpuOverflowCandidates) {
+    const sl = (cand.slots || {}) as Record<string, unknown>;
+    const vDef = Math.max(0, Number(sl.tts_busy || 0) - (explicitVoiceCountByNode.get(cand.node_id) || 0));
+    const rDef = Math.max(0, Number(sl.render_busy || 0) - (explicitRenderCountByNode.get(cand.node_id) || 0));
+    if (vDef > 0) voiceDeficitByNode.set(cand.node_id, vDef);
+    if (rDef > 0) renderDeficitByNode.set(cand.node_id, rDef);
+  }
+  let m5VoiceKept = 0;
+  let m5RenderKept = 0;
+  rawLeases.forEach((lease, idx) => {
+    const rawWn = String(lease.worker_node || "").trim();
+    if (assignedLeaseNodes[idx] !== "WS-M5") return;
+    if (!/-voice-slot-|-render-slot-/i.test(rawWn)) return;
+    const meta = mapV3ActionToStageMeta(String(lease.action_kind || ""));
+    if (meta.stageId === "audio") {
+      if (m5VoiceKept < m5TtsCap) {
+        m5VoiceKept += 1;
+        return;
+      }
+      const targetCand = gpuOverflowCandidates.find((c) => (voiceDeficitByNode.get(c.node_id) || 0) > 0);
+      if (targetCand) {
+        assignedLeaseNodes[idx] = targetCand.node_id;
+        voiceDeficitByNode.set(targetCand.node_id, (voiceDeficitByNode.get(targetCand.node_id) || 1) - 1);
+      } else {
+        m5VoiceKept += 1;
+      }
+    } else if (meta.stageId === "srt" || meta.stageId === "video" || meta.stageId === "cover") {
+      if (m5RenderKept < m5RenderCap) {
+        m5RenderKept += 1;
+        return;
+      }
+      const targetCand = gpuOverflowCandidates.find((c) => (renderDeficitByNode.get(c.node_id) || 0) > 0);
+      if (targetCand) {
+        assignedLeaseNodes[idx] = targetCand.node_id;
+        renderDeficitByNode.set(targetCand.node_id, (renderDeficitByNode.get(targetCand.node_id) || 1) - 1);
+      } else {
+        m5RenderKept += 1;
+      }
+    }
+  });
+
   const leasesByNode = new Map<string, Array<Record<string, unknown>>>();
   const leasesByStage = new Map<string, number>();
-  for (const lease of snap.active_leases || []) {
-    const wnRaw = String(lease.worker_node || "worker").trim();
-    const wnKey = wnRaw.toUpperCase();
+  rawLeases.forEach((lease, idx) => {
+    const wnKey = assignedLeaseNodes[idx]!;
     const arr = leasesByNode.get(wnKey) ?? [];
     arr.push(lease);
     leasesByNode.set(wnKey, arr);
     const meta = mapV3ActionToStageMeta(String(lease.action_kind || ""));
     leasesByStage.set(meta.stageId, (leasesByStage.get(meta.stageId) || 0) + 1);
-  }
+  });
 
   let sumOnlineTtsBusy = 0;
   let sumOnlineRenderBusy = 0;
@@ -2696,6 +2852,73 @@ export function normalizeV3SnapshotToLiveFloor(
       }),
     ];
 
+    const isVoiceItem = (si: AutoCastLiveFloorSlotItem): boolean =>
+      si.slotLabel.startsWith("配音") || (si.slotLabelEn || "").toLowerCase().startsWith("voice");
+    const matchedVoiceSlots = slotItems.filter(isVoiceItem).length;
+    const matchedRenderSlots = isPub ? 0 : slotItems.filter((si) => si.busy && !isVoiceItem(si)).length;
+    const gpuPctVal = typeof sl.gpu_util_pct === "number" ? sl.gpu_util_pct : null;
+    const vramUsedVal = typeof sl.vram_used_mib === "number" ? sl.vram_used_mib : null;
+    const vramTotalVal = typeof sl.vram_total_mib === "number" ? sl.vram_total_mib : null;
+    const gpuHintZh = [
+      gpuPctVal !== null ? `GPU ${gpuPctVal.toFixed(0)}%` : "",
+      vramUsedVal !== null && vramTotalVal && vramTotalVal > 0
+        ? `显存 ${(vramUsedVal / 1024).toFixed(1)}/${(vramTotalVal / 1024).toFixed(0)}G`
+        : "",
+    ].filter(Boolean).join(" · ");
+    const gpuHintEn = [
+      gpuPctVal !== null ? `GPU ${gpuPctVal.toFixed(0)}%` : "",
+      vramUsedVal !== null && vramTotalVal && vramTotalVal > 0
+        ? `VRAM ${(vramUsedVal / 1024).toFixed(1)}/${(vramTotalVal / 1024).toFixed(0)}G`
+        : "",
+    ].filter(Boolean).join(" · ");
+    const gpuImpliesVoiceBusy =
+      isOnline &&
+      !isPub &&
+      matchedVoiceSlots === 0 &&
+      matchedRenderSlots === 0 &&
+      renderBusy === 0 &&
+      gpuPctVal !== null &&
+      gpuPctVal >= 25 &&
+      vramUsedVal !== null &&
+      vramUsedVal >= 4096;
+    if (isOnline && !isPub) {
+      const targetVoiceSlots = Math.max(ttsBusy ?? 0, gpuImpliesVoiceBusy ? 1 : 0);
+      for (let i = matchedVoiceSlots; i < targetVoiceSlots; i += 1) {
+        slotItems.push({
+          slotLabel: `配音 ${i + 1}`,
+          slotLabelEn: `Voice ${i + 1}`,
+          busy: true,
+          accountLabel: null,
+          accountLabelEn: null,
+          episodeTitle: gpuHintZh ? `AI 配音合成中（${gpuHintZh}）` : "AI 配音合成中",
+          episodeTitleEn: gpuHintEn ? `AI Voiceover active (${gpuHintEn})` : "AI Voiceover active",
+          actionLabel: "GPU 配音分片运行中",
+          actionLabelEn: "GPU voice shard busy",
+          startedAt: null,
+        });
+      }
+      if (hasRenderCap) {
+        for (let i = matchedRenderSlots; i < renderBusy; i += 1) {
+          slotItems.push({
+            slotLabel: `渲染 ${i + 1}`,
+            slotLabelEn: `Render ${i + 1}`,
+            busy: true,
+            accountLabel: null,
+            accountLabelEn: null,
+            episodeTitle: gpuHintZh ? `24fps 画面渲染中（${gpuHintZh}）` : "24fps 画面渲染中",
+            episodeTitleEn: gpuHintEn ? `24fps rendering active (${gpuHintEn})` : "24fps rendering active",
+            actionLabel: "渲染工位运行中",
+            actionLabelEn: "Render slot busy",
+            startedAt: null,
+          });
+        }
+      }
+    }
+    const effectiveVoiceBusy =
+      ttsTotal && ttsTotal > 0
+        ? Math.min(ttsTotal, Math.max(ttsBusy ?? 0, gpuImpliesVoiceBusy ? 1 : 0))
+        : undefined;
+
     const roleHum = humanizeNodeRole(n.role);
     const summaryParts: string[] = [];
     const summaryPartsEn: string[] = [];
@@ -2738,7 +2961,7 @@ export function normalizeV3SnapshotToLiveFloor(
       state: isOnline ? "operational" : n.status === "sleeping" ? "unknown" : "degraded",
       busySlots: isPub ? pubActive.length : renderBusy,
       totalSlots: isPub ? Math.max(Number(sl.publish_profiles || 3), 1) : Math.max(renderTotal, 1),
-      ...(ttsTotal && ttsTotal > 0 ? { voiceBusy: ttsBusy ?? 0, voiceTotal: ttsTotal } : {}),
+      ...(effectiveVoiceBusy !== undefined && ttsTotal && ttsTotal > 0 ? { voiceBusy: effectiveVoiceBusy, voiceTotal: ttsTotal } : {}),
       ...(typeof sl.cpu_load1 === "number" ? { cpuLoad1: sl.cpu_load1 } : {}),
       ...(typeof n.mem_used_gib === "number" ? { memUsedGib: n.mem_used_gib } : typeof sl.mem_used_gib === "number" ? { memUsedGib: sl.mem_used_gib } : {}),
       ...(typeof sl.mem_total_gib === "number" ? { memTotalGib: sl.mem_total_gib } : {}),
@@ -2772,7 +2995,7 @@ export function normalizeV3SnapshotToLiveFloor(
   );
 
   const runningEpisodes: AutoCastLiveFloorEpisode[] = [
-    ...(snap.active_leases || []).map((l) => {
+    ...rawLeases.map((l, idx) => {
       const epKey = String(l.episode_key || "");
       const parts = epKey.split(":");
       const aid = String(l.account_id || parts[0] || "default");
@@ -2783,6 +3006,7 @@ export function normalizeV3SnapshotToLiveFloor(
         liveState: typeof l.live_state === "string" ? l.live_state : null,
         noteId: l.note_id === null ? null : typeof l.note_id === "string" ? l.note_id : undefined,
       });
+      const logicalNode = assignedLeaseNodes[idx] || normalizeV3LogicalNodeId(String(l.worker_node || "WS-M5"));
       return {
         key: `lease:${String(l.lease_id || epKey)}`,
         accountId: aid,
@@ -2793,15 +3017,15 @@ export function normalizeV3SnapshotToLiveFloor(
         episodeTitle: epTitle,
         episodeTitleEn: epTitle,
         category: meta.cat,
-        nodeId: String(l.worker_node || "WS-M5").toUpperCase(),
+        nodeId: logicalNode,
         stageIndex: meta.stageIndex,
         stageId: meta.stageId,
         stepLabel: meta.label,
         stepLabelEn: meta.labelEn,
         status: "running" as const,
         startedAt: typeof l.claimed_at === "string" ? l.claimed_at : null,
-        detail: `${meta.label} · ${String(l.worker_node || "").toUpperCase()}`,
-        detailEn: `${meta.labelEn} · ${String(l.worker_node || "").toUpperCase()}`,
+        detail: `${meta.label} · ${logicalNode}`,
+        detailEn: `${meta.labelEn} · ${logicalNode}`,
       };
     }),
     ...liveNodes.flatMap((n) =>
@@ -2840,7 +3064,36 @@ export function normalizeV3SnapshotToLiveFloor(
     ),
   ];
 
-  const recentFinished: AutoCastLiveFloorEpisode[] = (snap.recent_events || []).map((ev) => {
+  type V3RecentEv = NonNullable<AutoCastV3DashboardSnapshot["recent_events"]>[number];
+  const hasExplicitSealed = Array.isArray(snap.recent_sealed) && snap.recent_sealed.length > 0;
+  const rawFinishedCandidates = hasExplicitSealed
+    ? snap.recent_sealed!
+    : (snap.recent_events || [])
+        .filter((ev) => ev.event_type !== "claimed" && ev.event_type !== "retried")
+        .slice()
+        .sort((a, b) => {
+          const rank = (ev: V3RecentEv): number => {
+            if (ev.event_type === "committed" && (ev.action_kind === "build_video" || ev.action_kind === "build_cover")) {
+              return 0;
+            }
+            if (ev.event_type !== "failed" && ev.event_type !== "quarantined") return 1;
+            return 2;
+          };
+          const dr = rank(a) - rank(b);
+          if (dr !== 0) return dr;
+          return String(b.created_at || "").localeCompare(String(a.created_at || ""));
+        });
+  const seenFinishedKeys = new Set<string>();
+  const dedupedFinishedEvents: V3RecentEv[] = [];
+  for (const ev of rawFinishedCandidates) {
+    const dk = String(ev.episode_key || ev.event_id || "");
+    if (dk && seenFinishedKeys.has(dk)) continue;
+    if (dk) seenFinishedKeys.add(dk);
+    dedupedFinishedEvents.push(ev);
+    if (dedupedFinishedEvents.length >= 24) break;
+  }
+
+  const recentFinished: AutoCastLiveFloorEpisode[] = dedupedFinishedEvents.map((ev) => {
     const meta = mapV3ActionToStageMeta(ev.action_kind, {
       liveState: ev.live_state,
       noteId: ev.note_id,
@@ -2859,7 +3112,7 @@ export function normalizeV3SnapshotToLiveFloor(
       episodeTitle: ev.title || ev.episode_key,
       episodeTitleEn: ev.title || ev.episode_key,
       category: meta.cat,
-      nodeId: String(ev.worker_node || "WS-M5").toUpperCase(),
+      nodeId: normalizeV3LogicalNodeId(String(ev.worker_node || "WS-M5")),
       stageIndex: meta.stageIndex,
       stageId: meta.stageId,
       stepLabel: meta.label,
@@ -3006,7 +3259,7 @@ export function normalizeV3SnapshotToLiveFloor(
     bottleneckLabelEn: string | null;
   } => {
     const items = bnByStage.get(stageId) || [];
-    if (items.some((x) => x.kind === "error")) {
+    if (items.some((x) => x.kind === "error" && !x.recoveredFail)) {
       return { bottleneck: true, bottleneckKind: "error", bottleneckLabel: "有报错", bottleneckLabelEn: "ERRORS" };
     }
     if (activeCnt > 0 && activeCnt >= capSlots) {

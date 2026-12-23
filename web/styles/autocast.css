@@ -3183,3 +3183,565 @@ a.ac-mode-tab {
   justify-content: center;
   margin-top: 10px;
 }
+
+/* 6-Sub-Engine SemVer Watermarks & Minimal-Cost Surgical Upgrade Routing */
+.ac-lf-mini-pill.is-edition {
+  background: color-mix(in srgb, #3b82f6 12%, transparent);
+  color: #1d4ed8;
+  border: 1px solid color-mix(in srgb, #3b82f6 28%, transparent);
+}
+
+.ac-lf-mini-pill.is-edition-head {
+  background: color-mix(in srgb, #10b981 13%, transparent);
+  color: #047857;
+  border: 1px solid color-mix(in srgb, #10b981 30%, transparent);
+}
+
+[data-theme="dark"] .ac-lf-mini-pill.is-edition {
+  color: #93c5fd;
+}
+
+[data-theme="dark"] .ac-lf-mini-pill.is-edition-head {
+  color: #6ee7b7;
+}
+
+.ac-lf-edition-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ac-lf-edition-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ac-lf-edition-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ac-lf-edition-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  margin: 0;
+}
+
+.ac-lf-edition-kpis {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ac-lf-edition-scope-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 2px;
+}
+
+.ac-lf-edition-acct-pills,
+.ac-lf-edition-dist-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ac-lf-ed-scope-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 85%, var(--bg, transparent));
+  color: var(--text-secondary, var(--text-primary));
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.ac-lf-ed-scope-btn:hover {
+  border-color: color-mix(in srgb, #3b82f6 45%, var(--border));
+}
+
+.ac-lf-ed-scope-btn.is-active {
+  background: color-mix(in srgb, #3b82f6 14%, var(--surface));
+  border-color: color-mix(in srgb, #3b82f6 52%, var(--border));
+  color: var(--text-primary);
+}
+
+.ac-lf-subengine-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 1024px) {
+  .ac-lf-subengine-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .ac-lf-subengine-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.ac-lf-subengine-card {
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--surface) 94%, var(--bg, transparent));
+  display: grid;
+  grid-template-rows: auto auto 1fr auto;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ac-lf-subengine-card.is-ready {
+  border-color: color-mix(in srgb, #10b981 30%, var(--border));
+}
+
+.ac-lf-subengine-card.is-lagging {
+  border-color: color-mix(in srgb, #f59e0b 42%, var(--border));
+}
+
+.ac-lf-se-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ac-lf-se-name-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ac-lf-se-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+
+.ac-lf-se-id {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.ac-lf-se-latest {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, #6366f1 12%, transparent);
+  color: #4338ca;
+  border: 1px solid color-mix(in srgb, #6366f1 25%, transparent);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+[data-theme="dark"] .ac-lf-se-latest {
+  color: #c7d2fe;
+}
+
+.ac-lf-se-waterline {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ac-lf-se-counts {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.ac-lf-se-lag-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.ac-lf-se-lag-tag.is-ok {
+  background: color-mix(in srgb, #10b981 13%, transparent);
+  color: #047857;
+}
+
+.ac-lf-se-lag-tag.is-warn {
+  background: color-mix(in srgb, #f59e0b 15%, transparent);
+  color: #b45309;
+}
+
+[data-theme="dark"] .ac-lf-se-lag-tag.is-ok {
+  color: #6ee7b7;
+}
+
+[data-theme="dark"] .ac-lf-se-lag-tag.is-warn {
+  color: #fcd34d;
+}
+
+.ac-lf-semver-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 5px;
+}
+
+.ac-lf-semver-pill {
+  font-size: 10.5px;
+  padding: 1.5px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary, var(--text-primary));
+  white-space: nowrap;
+}
+
+.ac-lf-se-foot {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  border-top: 1px dashed color-mix(in srgb, var(--border) 70%, transparent);
+  padding-top: 5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ac-lf-routing-block {
+  border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ac-lf-routing-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.ac-lf-routing-title {
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ac-lf-routing-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ac-lf-routing-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
+  gap: 7px;
+}
+
+.ac-lf-routing-chip {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  background: var(--surface);
+}
+
+.ac-lf-routing-chip.is-zero {
+  opacity: 0.62;
+}
+
+.ac-lf-routing-chip.is-active-clean {
+  border-color: color-mix(in srgb, #10b981 36%, var(--border));
+  background: color-mix(in srgb, #10b981 6%, var(--surface));
+}
+
+.ac-lf-routing-chip.is-active-swap {
+  border-color: color-mix(in srgb, #3b82f6 38%, var(--border));
+  background: color-mix(in srgb, #3b82f6 6%, var(--surface));
+}
+
+.ac-lf-routing-chip.is-active-work {
+  border-color: color-mix(in srgb, #f59e0b 44%, var(--border));
+  background: color-mix(in srgb, #f59e0b 7%, var(--surface));
+}
+
+.ac-lf-routing-chip-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.ac-lf-routing-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ac-lf-routing-tier {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--border) 55%, transparent);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.ac-lf-routing-val {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ac-lf-routing-pct {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  margin-left: 4px;
+}
+
+/* Collapsible & Reorderable Factory Card Deck */
+.ac-lf-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.ac-lf-layout-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ac-lf-deck {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  position: relative;
+}
+
+.ac-lf-deck[data-drop="active"]::after {
+  content: "";
+  position: fixed;
+  left: var(--drop-x, 0px);
+  top: var(--drop-y, 0px);
+  width: var(--drop-w, 0px);
+  height: 3px;
+  border-radius: 999px;
+  background: var(--accent, #2563eb);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent, #2563eb) 22%, transparent);
+  pointer-events: none;
+  z-index: 60;
+}
+
+.ac-lf-deck-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  overflow: visible;
+  transition: box-shadow 0.16s ease, border-color 0.16s ease, opacity 0.16s ease;
+}
+
+.ac-lf-deck-card.is-dragging {
+  opacity: 0.72;
+  border-color: var(--accent, #2563eb);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.18);
+  z-index: 10;
+}
+
+.ac-lf-deck-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+  background: color-mix(in srgb, var(--surface) 92%, var(--border) 8%);
+  border-radius: 13px 13px 0 0;
+}
+
+.ac-lf-deck-card.is-collapsed > .ac-lf-deck-bar {
+  border-bottom-color: transparent;
+  border-radius: 13px;
+}
+
+.ac-lf-drag-handle {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: grab;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.ac-lf-drag-handle:hover {
+  background: color-mix(in srgb, var(--border) 45%, transparent);
+  color: var(--text-primary);
+}
+
+.ac-lf-drag-handle:active {
+  cursor: grabbing;
+}
+
+.ac-lf-deck-title-btn {
+  appearance: none;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  padding: 4px 2px;
+  text-align: left;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.ac-lf-deck-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ac-lf-deck-summary {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ac-lf-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.ac-lf-icon-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text-primary);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease, opacity 0.14s ease;
+}
+
+.ac-lf-icon-btn:hover:not(:disabled) {
+  border-color: var(--accent, #2563eb);
+  background: color-mix(in srgb, var(--accent, #2563eb) 8%, var(--surface));
+}
+
+.ac-lf-icon-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.ac-lf-chevron {
+  display: inline-block;
+  transition: transform 0.18s ease;
+}
+
+.ac-lf-deck-card.is-collapsed .ac-lf-chevron {
+  transform: rotate(-90deg);
+}
+
+.ac-lf-deck-body {
+  padding: 12px 14px;
+}
+
+.ac-lf-deck-body > .section-card,
+.ac-lf-deck-body > .ac-lf-alert-bar,
+.ac-lf-deck-body > .ac-lf-workloads-grid,
+.ac-lf-deck-body > .ac-lf-v3-conservation-card,
+.ac-lf-deck-body > .ac-lf-edition-panel {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.ac-lf-finished-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 0;
+}
+
+html.ac-lf-dragging-active,
+html.ac-lf-dragging-active * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ac-lf-deck-card,
+  .ac-lf-chevron,
+  .ac-lf-icon-btn {
+    transition: none;
+  }
+}
+

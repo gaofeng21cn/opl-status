@@ -1588,4 +1588,631 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(root.innerHTML).toContain("另有 2 个旁路工位运行中");
     setUiLocale("zh-CN");
   });
+
+  it("renders 6-sub-engine SemVer watermarks and 7-tier surgical upgrade routing with full zh-CN/en parity", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      TENANT_VAULT_KEY: "test-edition-telemetry-parity-key!",
+    });
+    const nowMs = Date.parse("2026-12-22T22:00:00Z");
+    const nowIso = new Date(nowMs).toISOString();
+    const space = await ensureTenantSpace(
+      env,
+      { tenantSub: "108", tenantEmail: "editions@example.org" },
+      nowIso,
+    );
+    const target = { tenantSub: "108", tenantEmail: "editions@example.org", space };
+
+    const snapWithEditions = {
+      ...buildSampleV3Snapshot(),
+      generated_at: nowIso,
+      edition_telemetry: {
+        schema: "opl.production_edition_telemetry.v1",
+        generatedAt: nowIso,
+        targetEdition: "2.4",
+        targetEditionCode: "Std 2.4",
+        headTargetEdition: "2.6",
+        headTargetEditionCode: "Std 2.6",
+        totalAnimations: 100,
+        vaultAtTargetCount: 100,
+        vaultBelowTargetCount: 0,
+        vaultAtTargetPct: 100,
+        vaultAtHeadCount: 92,
+        vaultBelowHeadCount: 8,
+        vaultAtHeadPct: 92.0,
+        vaultByEdition: { "2.6": 92, "2.4": 8 },
+        subEnginesOrder: [
+          "asset_engine",
+          "stage_engine",
+          "voice_engine",
+          "subtitle_engine",
+          "qa_engine",
+          "package_engine",
+        ],
+        surgicalActionsOrder: [
+          "no_op",
+          "publish_swap_only",
+          "metadata_or_qa_only",
+          "cover_only",
+          "subtitle_and_film_only",
+          "stage_and_film_only",
+          "revoice_and_render",
+        ],
+        subEngineUpgradePlanCounts: {
+          no_op: 60,
+          publish_swap_only: 32,
+          metadata_or_qa_only: 0,
+          cover_only: 0,
+          subtitle_and_film_only: 8,
+          stage_and_film_only: 0,
+          revoice_and_render: 0,
+        },
+        subEngines: {
+          asset_engine: {
+            engineId: "asset_engine",
+            labelZh: "剪纸视觉资产引擎",
+            labelEn: "Papercut & Skeletal Asset Engine",
+            latestSemver: "2.1.0",
+            latestSemverLabel: "v1.4.0 / v2.1.0",
+            upgradeCostAction: "stage_and_film_only",
+            totalCount: 100,
+            readyCount: 100,
+            laggingCount: 0,
+            readyPct: 100,
+            bySemver: { "2.1.0": 70, "1.4.0": 30 },
+          },
+          stage_engine: {
+            engineId: "stage_engine",
+            labelZh: "舞台动画与运镜引擎",
+            labelEn: "2.5D Stage & Camera Engine",
+            latestSemver: "2.5.0",
+            latestSemverLabel: "v2.5.0",
+            upgradeCostAction: "stage_and_film_only",
+            totalCount: 100,
+            readyCount: 100,
+            laggingCount: 0,
+            readyPct: 100,
+            bySemver: { "2.5.0": 100 },
+          },
+          voice_engine: {
+            engineId: "voice_engine",
+            labelZh: "配音与韵律母带引擎",
+            labelEn: "VoxCPM2 Voice & Prosody Engine",
+            latestSemver: "2.5.0",
+            latestSemverLabel: "v2.5.0",
+            upgradeCostAction: "revoice_and_render",
+            totalCount: 100,
+            readyCount: 100,
+            laggingCount: 0,
+            readyPct: 100,
+            bySemver: { "2.5.0": 100 },
+          },
+          subtitle_engine: {
+            engineId: "subtitle_engine",
+            labelZh: "字幕对齐与多语排版引擎",
+            labelEn: "Verbatim & Micro-Badge Subtitle Engine",
+            latestSemver: "2.6.0",
+            latestSemverLabel: "v2.6.0",
+            upgradeCostAction: "subtitle_and_film_only",
+            totalCount: 100,
+            readyCount: 92,
+            laggingCount: 8,
+            readyPct: 92,
+            bySemver: { "2.6.0": 92, "2.2.0": 8 },
+          },
+          qa_engine: {
+            engineId: "qa_engine",
+            labelZh: "质控与平台合规引擎",
+            labelEn: "50-Pt Motion QA & Compliance Engine",
+            latestSemver: "2.5.0",
+            latestSemverLabel: "v2.5.0",
+            upgradeCostAction: "metadata_or_qa_only",
+            totalCount: 100,
+            readyCount: 100,
+            laggingCount: 0,
+            readyPct: 100,
+            bySemver: { "2.5.0": 100 },
+          },
+          package_engine: {
+            engineId: "package_engine",
+            labelZh: "封面与交付封装引擎",
+            labelEn: "4:3 Locked Poster & Packaging Engine",
+            latestSemver: "2.5.0",
+            latestSemverLabel: "v2.5.0",
+            upgradeCostAction: "cover_only",
+            totalCount: 100,
+            readyCount: 100,
+            laggingCount: 0,
+            readyPct: 100,
+            bySemver: { "2.5.0": 100 },
+          },
+        },
+        accounts: {
+          "acct-alpha": {
+            displayName: "科普主号",
+            targetEdition: "2.4",
+            headTargetEdition: "2.6",
+            headTargetEditionCode: "Std 2.6",
+            totalAnimations: 70,
+            vaultAtTargetCount: 70,
+            vaultBelowTargetCount: 0,
+            vaultAtTargetPct: 100,
+            vaultAtHeadCount: 62,
+            vaultBelowHeadCount: 8,
+            vaultAtHeadPct: 88.57,
+            vaultByEdition: { "2.6": 62, "2.4": 8 },
+            subEngineUpgradePlanCounts: {
+              no_op: 38,
+              publish_swap_only: 24,
+              subtitle_and_film_only: 8,
+            },
+            subEngines: {
+              subtitle_engine: {
+                engineId: "subtitle_engine",
+                latestSemver: "2.6.0",
+                latestSemverLabel: "v2.6.0",
+                totalCount: 70,
+                readyCount: 62,
+                laggingCount: 8,
+                readyPct: 88.6,
+                bySemver: { "2.6.0": 62, "2.2.0": 8 },
+              },
+            },
+          },
+          "acct-pro": {
+            displayName: "专业号",
+            targetEdition: "2.4",
+            headTargetEdition: "2.6",
+            headTargetEditionCode: "Std 2.6",
+            totalAnimations: 30,
+            vaultAtTargetCount: 30,
+            vaultBelowTargetCount: 0,
+            vaultAtTargetPct: 100,
+            vaultAtHeadCount: 30,
+            vaultBelowHeadCount: 0,
+            vaultAtHeadPct: 100,
+            vaultByEdition: { "2.6": 30 },
+            subEngineUpgradePlanCounts: {
+              no_op: 22,
+              publish_swap_only: 8,
+            },
+            subEngines: {
+              subtitle_engine: {
+                engineId: "subtitle_engine",
+                latestSemver: "2.6.0",
+                latestSemverLabel: "v2.6.0",
+                totalCount: 30,
+                readyCount: 30,
+                laggingCount: 0,
+                readyPct: 100,
+                bySemver: { "2.6.0": 30 },
+              },
+            },
+          },
+        },
+      },
+    };
+
+    await ingestRawAutoCastLiveFloorSnapshot(env, snapWithEditions, nowMs, target, { skipAlertDispatch: true });
+    const view = await buildAutoCastView(env, nowMs + 2_000, { sub: "108", email: "editions@example.org" });
+    expect(view?.liveFloor?.v3Snapshot?.edition_telemetry?.vaultAtHeadCount).toBe(92);
+
+    const root = { innerHTML: "", querySelector: () => null, querySelectorAll: () => [] } as unknown as HTMLElement;
+    setUiLocale("zh-CN");
+    renderAutoCastPage(
+      root,
+      { generatedAt: nowIso, autoCast: view! },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).toContain("六大子引擎 SemVer 水位与最小代价升级路由");
+    expect(root.innerHTML).toContain("Std 2.6 达标 92/100 (92%)");
+    expect(root.innerHTML).toContain("重配音欠账 0 集 · 100% 零配音路由");
+    expect(root.innerHTML).toContain("v2.6.0 · 92");
+    expect(root.innerHTML).toContain("Std 2.6 62/70");
+    expect(root.innerHTML).toContain("Std 2.6 30/30");
+
+    // Account filter scopes the panel down to acct-alpha (62/70)
+    renderAutoCastPage(
+      root,
+      { generatedAt: nowIso, autoCast: view! },
+      {
+        filter: "delivered",
+        search: "",
+        selectedEpisodeKey: null,
+        showPendingQueues: false,
+        notice: "",
+        viewMode: "factory",
+        liveAccountFilter: "acct-alpha",
+      },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).toContain("Std 2.6 达标 62/70 (88.6%)");
+
+    // English locale: 100% CJK-free
+    setUiLocale("en");
+    renderAutoCastPage(
+      root,
+      { generatedAt: nowIso, autoCast: view! },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).toContain("6-Sub-Engine SemVer Watermarks &amp; Surgical Upgrade Routing");
+    expect(root.innerHTML).toContain("Std 2.6 Ready 92/100 (92%)");
+    expect(root.innerHTML).toContain("0 Re-Voice Debt · 100% Zero-TTS");
+    expect(root.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
+    setUiLocale("zh-CN");
+  });
+
+  it("prefers recent_sealed, denoises recent_events fallback, and normalizes slot worker_node IDs", () => {
+    const raw = buildSampleV3Snapshot();
+    raw.recent_events = [
+      {
+        event_id: 1,
+        event_type: "claimed",
+        episode_key: "acct-alpha:s01:e01",
+        account_id: "acct-alpha",
+        series_id: "s01",
+        series_display_name: "Series 1",
+        title: "Claimed Noise",
+        action_kind: "build_video",
+        worker_node: "ws-m5-render-slot-1",
+        created_at: "2026-12-22T06:59:00Z",
+      },
+      {
+        event_id: 2,
+        event_type: "retried",
+        episode_key: "acct-alpha:s01:e02",
+        account_id: "acct-alpha",
+        series_id: "s01",
+        series_display_name: "Series 1",
+        title: "Retried Noise",
+        action_kind: "build_audio",
+        worker_node: "ws-4090-voice-slot-0",
+        created_at: "2026-12-22T06:58:00Z",
+      },
+      {
+        event_id: 3,
+        event_type: "committed",
+        episode_key: "acct-alpha:s01:e03",
+        account_id: "acct-alpha",
+        series_id: "s01",
+        series_display_name: "Series 1",
+        title: "Completed Video",
+        action_kind: "build_video",
+        worker_node: "ws-m5-render-slot-2",
+        created_at: "2026-12-22T06:57:00Z",
+      },
+      {
+        event_id: 4,
+        event_type: "committed",
+        episode_key: "acct-alpha:s01:e03",
+        account_id: "acct-alpha",
+        series_id: "s01",
+        series_display_name: "Series 1",
+        title: "Duplicate Earlier Event",
+        action_kind: "build_srt",
+        worker_node: "ws-3090-render-slot-0",
+        created_at: "2026-12-22T06:56:00Z",
+      },
+    ];
+    const normFallback = normalizeV3SnapshotToLiveFloor(raw, "2026-12-22T07:00:05Z")!;
+    expect(normFallback.activeEpisodes).toHaveLength(1);
+    expect(normFallback.activeEpisodes[0]?.episodeTitle).toBe("Completed Video");
+    expect(normFallback.activeEpisodes[0]?.nodeId).toBe("WS-M5");
+
+    raw.recent_sealed = [
+      {
+        event_id: 99,
+        event_type: "committed",
+        episode_key: "acct-pro:sky:02",
+        account_id: "acct-pro",
+        series_id: "sky",
+        series_display_name: "Sky Ledger",
+        title: "Sealed Ep 02",
+        action_kind: "build_video",
+        worker_node: "ws-4090-render-slot-1",
+        created_at: "2026-12-22T06:59:59Z",
+      },
+    ];
+    const normSealed = normalizeV3SnapshotToLiveFloor(raw, "2026-12-22T07:00:05Z")!;
+    expect(normSealed.activeEpisodes).toHaveLength(1);
+    expect(normSealed.activeEpisodes[0]?.episodeTitle).toBe("Sealed Ep 02");
+    expect(normSealed.activeEpisodes[0]?.nodeId).toBe("WS-4090");
+  });
+
+  it("attributes overflow voice leases and synthesizes active GPU voice slots on WS-4090 / WS-3090", () => {
+    const raw = buildSampleV3Snapshot();
+    raw.nodes = [
+      {
+        node_id: "WS-M5",
+        role: "state-hub,render",
+        status: "online",
+        slots: { render_busy: 0, render_total: 2, tts_busy: 0, tts_total: 0 },
+      },
+      {
+        node_id: "WS-4090",
+        role: "gpu,render,tts",
+        status: "online",
+        slots: { render_busy: 0, render_total: 2, tts_busy: 1, tts_total: 2, gpu_util_pct: 95, vram_used_mib: 14848, vram_total_mib: 24576 },
+      },
+      {
+        node_id: "WS-3090",
+        role: "gpu,render,tts",
+        status: "online",
+        slots: { render_busy: 0, render_total: 2, tts_busy: 0, tts_total: 2, gpu_util_pct: 82, vram_used_mib: 12288, vram_total_mib: 24576 },
+      },
+    ];
+    raw.active_leases = [
+      {
+        lease_id: "L-voice-1",
+        episode_key: "acct-alpha:s01:e09",
+        account_id: "acct-alpha",
+        action_kind: "build_audio",
+        worker_node: "ws-m5-voice-slot-0",
+        claimed_at: "2026-12-22T06:59:10Z",
+      },
+    ];
+    const norm = normalizeV3SnapshotToLiveFloor(raw, "2026-12-22T07:00:05Z")!;
+    const n4090 = norm.nodes.find((n) => n.nodeId === "WS-4090")!;
+    const n3090 = norm.nodes.find((n) => n.nodeId === "WS-3090")!;
+    expect(n4090.slotItems?.some((si) => si.slotLabel.startsWith("配音") && si.busy)).toBe(true);
+    expect(n3090.slotItems?.some((si) => si.slotLabel.startsWith("配音") && si.busy)).toBe(true);
+    expect(n3090.voiceBusy).toBe(1);
+    expect(norm.activeEpisodes.find((e) => e.key === "lease:L-voice-1")?.nodeId).toBe("WS-4090");
+  });
+
+  it("downgrades recovered fail_* bottlenecks to perf hints while keeping real failures as warnings", () => {
+    const raw = buildSampleV3Snapshot();
+    const audioBn = {
+      code: "fail_build_audio",
+      level: "warn",
+      stage: "build_audio",
+      title: "AI 配音合成近 60 分钟失败 18 次",
+      title_en: "AI Voiceover failed 18 times in 60m",
+      detail: "历史窗口曾出现失败",
+      detail_en: "Failures occurred earlier in window",
+    };
+    raw.bottlenecks = [
+      audioBn,
+      {
+        code: "fail_build_srt",
+        level: "critical",
+        stage: "build_srt",
+        title: "字幕时间轴对齐失败 3 次",
+        title_en: "Subtitle Alignment failed 3 times",
+        detail: "仍在重试",
+        detail_en: "Still retrying",
+      },
+      {
+        code: "retry_build_srt",
+        level: "warn",
+        stage: "build_srt",
+        title: "字幕正在重试",
+        title_en: "Subtitle retrying",
+        detail: "Retry active",
+        detail_en: "Retry active",
+      },
+    ];
+    raw.recent_events = [
+      {
+        event_id: 10,
+        event_type: "failed",
+        episode_key: "acct-alpha:s01:e01",
+        account_id: "acct-alpha",
+        series_id: "s01",
+        series_display_name: "Series 1",
+        title: "Older Audio Failure",
+        action_kind: "build_audio",
+        worker_node: "ws-4090-voice-slot-0",
+        created_at: "2026-12-22T06:20:00Z",
+      },
+      {
+        event_id: 11,
+        event_type: "committed",
+        episode_key: "acct-alpha:s01:e01",
+        account_id: "acct-alpha",
+        series_id: "s01",
+        series_display_name: "Series 1",
+        title: "Recovered Audio Commit",
+        action_kind: "build_audio",
+        worker_node: "ws-4090-voice-slot-0",
+        created_at: "2026-12-22T06:55:00Z",
+      },
+    ];
+    const norm = normalizeV3SnapshotToLiveFloor(raw, "2026-12-22T07:00:05Z")!;
+    const audioAlert = norm.alerts?.find((a) => a.id === "fail_build_audio");
+    const srtAlert = norm.alerts?.find((a) => a.id === "fail_build_srt");
+    expect(audioAlert?.level).toBe("perf");
+    expect(audioAlert?.detail).toContain("近窗口已连续恢复成功 4 次");
+    expect(audioAlert?.detailEn).toContain("Recovered with 4 recent completions");
+    expect(srtAlert?.level).toBe("critical");
+    expect(norm.stages.find((s) => s.id === "audio")?.bottleneckKind).not.toBe("error");
+    expect(norm.stages.find((s) => s.id === "srt")?.bottleneckKind).toBe("error");
+
+    // When a trailing failure is newer than the last commit, fail_build_audio stays warn
+    const rawTrailing = buildSampleV3Snapshot();
+    rawTrailing.bottlenecks = [audioBn];
+    rawTrailing.recent_events = [
+      {
+        event_id: 21,
+        event_type: "committed",
+        episode_key: "acct-alpha:s01:e01",
+        account_id: "acct-alpha",
+        series_id: "s01",
+        series_display_name: "Series 1",
+        title: "Older Commit",
+        action_kind: "build_audio",
+        worker_node: "ws-4090-voice-slot-0",
+        created_at: "2026-12-22T06:50:00Z",
+      },
+      {
+        event_id: 22,
+        event_type: "failed",
+        episode_key: "acct-alpha:s01:e02",
+        account_id: "acct-alpha",
+        series_id: "s01",
+        series_display_name: "Series 1",
+        title: "Fresh Failure",
+        action_kind: "build_audio",
+        worker_node: "ws-4090-voice-slot-0",
+        created_at: "2026-12-22T06:59:00Z",
+      },
+    ];
+    const normTrailing = normalizeV3SnapshotToLiveFloor(rawTrailing, "2026-12-22T07:00:05Z")!;
+    expect(normTrailing.alerts?.find((a) => a.id === "fail_build_audio")?.level).toBe("warn");
+
+    // When quarantined_count > 0, fail_build_audio stays warn
+    const rawQ = buildSampleV3Snapshot();
+    (rawQ.conservation_check as Record<string, unknown>).quarantined_count = 1;
+    rawQ.bottlenecks = [audioBn];
+    rawQ.recent_events = raw.recent_events;
+    const normQ = normalizeV3SnapshotToLiveFloor(rawQ, "2026-12-22T07:00:05Z")!;
+    expect(normQ.alerts?.find((a) => a.id === "fail_build_audio")?.level).toBe("warn");
+  });
+
+  it("wraps factory cards in collapsible reorderable deck with sub_engines after nodes/finished and zero CJK leaks in English", async () => {
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      TENANT_VAULT_KEY: "test-factory-deck-layout-key!!",
+    });
+    const nowMs = Date.parse("2026-12-22T14:00:00Z");
+    const nowIso = new Date(nowMs).toISOString();
+    const space = await ensureTenantSpace(env, { tenantSub: "109", tenantEmail: "deck@example.org" }, nowIso);
+    const target = { tenantSub: "109", tenantEmail: "deck@example.org", space };
+    const snap = buildSampleV3Snapshot();
+    snap.preprod = {
+      research: { active_count: 1, queued_count: 0, blocked_count: 0, series_covered: 1, summary: "OK", summary_en: "OK" },
+      script: { active_count: 0, queued_count: 0, blocked_count: 0, episodes_ready: 10, summary: "OK", summary_en: "OK" },
+      assets: { active_count: 0, queued_count: 0, blocked_count: 0, curated_assets_total: 10, summary: "OK", summary_en: "OK" },
+      tasks: [
+        {
+          task_id: "pp-1",
+          account_id: "acct-alpha",
+          series_id: "s01",
+          series_display_name: "Series Alpha",
+          stage: "research",
+          state: "in_progress",
+          completed_units: 1,
+          total_units: 2,
+          artifact_summary: "Draft brief",
+          artifact_summary_en: "Draft brief",
+        },
+      ],
+    };
+    snap.edition_telemetry = {
+      targetEdition: "2.4",
+      targetEditionCode: "Std 2.4",
+      headTargetEdition: "2.6",
+      headTargetEditionCode: "Std 2.6",
+      totalAnimations: 10,
+      vaultAtTargetCount: 10,
+      vaultBelowTargetCount: 0,
+      vaultAtHeadCount: 10,
+      vaultBelowHeadCount: 0,
+      vaultAtHeadPct: 100,
+      vaultByEdition: { "2.6": 10 },
+      subEngineUpgradePlanCounts: { no_op: 10 },
+      subEngines: {
+        asset_engine: { totalCount: 10, readyCount: 10, laggingCount: 0, latestSemver: "2.6.0", bySemver: { "2.6.0": 10 } },
+      },
+      accounts: {
+        "acct-alpha": {
+          totalAnimations: 10,
+          vaultAtTargetCount: 10,
+          vaultAtHeadCount: 10,
+          vaultAtHeadPct: 100,
+        },
+      },
+    };
+    await ingestRawAutoCastLiveFloorSnapshot(env, snap, nowMs, target, { skipAlertDispatch: true });
+    const view = await buildAutoCastView(env, nowMs + 1000, { sub: "109", email: "deck@example.org" });
+    const root = { innerHTML: "", querySelector: () => null, querySelectorAll: () => [] } as unknown as HTMLElement;
+
+    setUiLocale("zh-CN");
+    renderAutoCastPage(
+      root,
+      { generatedAt: nowIso, autoCast: view! },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    const html = root.innerHTML;
+    expect(html).toContain('id="ac-lf-card-deck"');
+    expect(html).toContain('id="ac-lf-card-preprod" class="ac-lf-deck-card is-collapsed"');
+    expect(html).toContain('id="ac-lf-card-sub_engines" class="ac-lf-deck-card is-collapsed"');
+    expect(html).toContain('id="ac-lf-card-pools" class="ac-lf-deck-card is-collapsed"');
+    expect(html).toContain('hidden="until-found"');
+    expect(html.indexOf('data-lf-card="sub_engines"')).toBeGreaterThan(html.indexOf('data-lf-card="nodes"'));
+    expect(html.indexOf('data-lf-card="sub_engines"')).toBeGreaterThan(html.indexOf('data-lf-card="finished"'));
+
+    // Filtering research auto-expands preprod; custom order & collapsed state respected
+    renderAutoCastPage(
+      root,
+      { generatedAt: nowIso, autoCast: view! },
+      {
+        filter: "delivered",
+        search: "",
+        selectedEpisodeKey: null,
+        showPendingQueues: false,
+        notice: "",
+        viewMode: "factory",
+        liveStageFilter: "research",
+        factoryCardOrder: ["sub_engines", "nodes"],
+        factoryCollapsedCards: ["nodes"],
+      },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).toContain('id="ac-lf-card-preprod" class="ac-lf-deck-card "');
+    expect(root.innerHTML).toContain('id="ac-lf-card-nodes" class="ac-lf-deck-card is-collapsed"');
+    expect(root.innerHTML.indexOf('data-lf-card="sub_engines"')).toBeLessThan(root.innerHTML.indexOf('data-lf-card="nodes"'));
+
+    // English mode zero CJK leaks
+    setUiLocale("en");
+    renderAutoCastPage(
+      root,
+      { generatedAt: nowIso, autoCast: view! },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).toContain("Collapse All");
+    expect(root.innerHTML).toContain("Reset Layout");
+    expect(root.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
+    setUiLocale("zh-CN");
+  });
+
+  it("orders workstations with master Mac mini first, then GPU stations, publish host, and portable nodes", () => {
+    const raw = buildSampleV3Snapshot();
+    raw.nodes = [
+      { node_id: "PUB-03", role: "publisher+render-worker", status: "online", slots: { publish_profiles: 3, render_total: 2 } },
+      { node_id: "WS-3090", role: "tts-worker+render-worker", status: "online", slots: { tts_total: 1, render_total: 2 } },
+      { node_id: "WS-4090", role: "tts-worker+render-worker", status: "online", slots: { tts_total: 1, render_total: 2 } },
+      { node_id: "WS-M4MAX", role: "render-worker", status: "offline", slots: { render_total: 5 } },
+      { node_id: "WS-M5", role: "state-hub+reconciler+render-worker", status: "online", slots: { tts_total: 1, render_total: 3 } },
+    ];
+    const norm = normalizeV3SnapshotToLiveFloor(raw, "2026-12-22T07:00:05Z")!;
+    expect(norm.nodes.map((n) => n.nodeId)).toEqual(["WS-M5", "WS-4090", "WS-3090", "PUB-03", "WS-M4MAX"]);
+
+    const view = {
+      liveFloor: { ...norm, nodes: [...norm.nodes].reverse() },
+      reconciledSeries: [],
+    } as unknown as AutoCastView;
+    const html = buildAutoCastLiveFloorHtml(view, {
+      filter: "delivered",
+      search: "",
+      selectedEpisodeKey: null,
+      showPendingQueues: false,
+      notice: "",
+      viewMode: "factory",
+    });
+    const iM5 = html.indexOf('data-lf-node="WS-M5"');
+    const i4090 = html.indexOf('data-lf-node="WS-4090"');
+    const i3090 = html.indexOf('data-lf-node="WS-3090"');
+    const iPub = html.indexOf('data-lf-node="PUB-03"');
+    const iM4 = html.indexOf('data-lf-node="WS-M4MAX"');
+    expect(iM5).toBeGreaterThan(0);
+    expect(iM5).toBeLessThan(i4090);
+    expect(i4090).toBeLessThan(i3090);
+    expect(i3090).toBeLessThan(iPub);
+    expect(iPub).toBeLessThan(iM4);
+  });
 });

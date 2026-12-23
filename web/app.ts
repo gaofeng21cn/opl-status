@@ -298,6 +298,28 @@ const autoCastState: AutoCastPageState = {
       return false;
     }
   })(),
+  factoryCardOrder: (() => {
+    try {
+      if (typeof localStorage === "undefined") return undefined;
+      const raw = localStorage.getItem("opl-autocast-factory-order-v1");
+      if (!raw) return undefined;
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) && parsed.every((x) => typeof x === "string") ? parsed : undefined;
+    } catch {
+      return undefined;
+    }
+  })(),
+  factoryCollapsedCards: (() => {
+    try {
+      if (typeof localStorage === "undefined") return undefined;
+      const raw = localStorage.getItem("opl-autocast-factory-collapsed-v1");
+      if (!raw) return undefined;
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) && parsed.every((x) => typeof x === "string") ? parsed : undefined;
+    } catch {
+      return undefined;
+    }
+  })(),
 };
 
 const pageShell = document.querySelector<HTMLElement>(".page-shell");
@@ -2039,6 +2061,9 @@ function applyIncomingLiveFloor(
     return;
   }
   if (autoCastState.viewMode === "factory") {
+    if (typeof document !== "undefined" && document.documentElement.classList.contains("ac-lf-dragging-active")) {
+      return;
+    }
     const prevY = window.scrollY;
     renderAutoCastDedicatedView(currentData);
     window.scrollTo({ top: prevY });

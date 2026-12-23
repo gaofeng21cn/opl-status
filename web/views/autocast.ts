@@ -45,6 +45,8 @@ export interface AutoCastPageState {
   liveAlertsEnabled?: boolean;
   showAllFinishedLiveEpisodes?: boolean;
   livePoolsExpanded?: boolean;
+  factoryCardOrder?: string[];
+  factoryCollapsedCards?: string[];
 }
 
 export interface AutoCastRenderCallbacks {
