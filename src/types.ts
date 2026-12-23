@@ -2374,6 +2374,7 @@ export interface AutoCastV3DashboardSnapshot {
       last_ack_action_kind?: string | null;
       last_ack_action_label?: string | null;
       eta_hours?: number | null;
+      in_place_pending_count?: number;
       synced_count?: number;
       total_count?: number;
       pending_count?: number;

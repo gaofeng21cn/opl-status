@@ -2968,4 +2968,118 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(htmlEn).toContain("Swapping Carousel");
     setUiLocale("zh-CN");
   });
+
+  it("deduplicates PUB-03 leases without hardcoded Publish Station series titles, filters parked backoff leases, and suppresses cold-start 1/h pace", () => {
+    const base = buildSampleV3Snapshot();
+    const hbIso = "2026-12-23T14:50:00Z";
+    const activeExpIso = "2026-12-23T15:00:00Z"; // 600s active publish TTL
+    const parkedExpIso = "2026-12-23T15:50:00Z"; // 3600s parked backoff TTL
+    const baseNodes = Array.isArray(base.nodes) ? (base.nodes as Array<Record<string, unknown>>) : [];
+    const baseTp = (base.throughput || {}) as Record<string, unknown>;
+    const snap = {
+      ...base,
+      nodes: [
+        ...baseNodes.filter((n) => String(n.node_id).toUpperCase() !== "PUB-03"),
+        {
+          node_id: "pub-03",
+          role: "publisher+render-worker",
+          status: "online" as const,
+          last_seen_at: hbIso,
+          slots: {
+            publish_profiles: 3,
+            active_tasks: [
+              {
+                account_id: "acct-alpha",
+                series_id: "carousel_s01",
+                episode_title: "Breath Test Part 1",
+                action_kind: "swap_carousel",
+                busy: true,
+                started_at: hbIso,
+              },
+              {
+                account_id: "acct-beta",
+                episode_title: "Field Notes Vol. 2 / Bronze Vessel Study",
+                action_kind: "swap_carousel",
+                busy: true,
+                started_at: hbIso,
+              },
+            ],
+          },
+        },
+      ],
+      active_leases: [
+        {
+          lease_id: "lease-pub-active",
+          episode_key: "acct-alpha:carousel_s01:01_breath",
+          account_id: "acct-alpha",
+          series_id: "carousel_s01",
+          series_display_name: "Clinical Notes Vol. 01",
+          title: "Breath Test Part 1",
+          action_kind: "swap_carousel",
+          worker_node: "PUB-03",
+          live_state: "published",
+          note_id: "660000000000000000000010",
+          claimed_at: hbIso,
+          heartbeat_at: hbIso,
+          expires_at: activeExpIso,
+        },
+        {
+          lease_id: "lease-pub-parked",
+          episode_key: "acct-alpha:carousel_s01:02_parked",
+          account_id: "acct-alpha",
+          series_id: "carousel_s01",
+          series_display_name: "Clinical Notes Vol. 01",
+          title: "Parked Retry Episode",
+          action_kind: "swap_carousel",
+          worker_node: "PUB-03",
+          live_state: "published",
+          note_id: "660000000000000000000011",
+          claimed_at: hbIso,
+          heartbeat_at: hbIso,
+          expires_at: parkedExpIso,
+        },
+      ],
+      throughput: {
+        ...baseTp,
+        window_min: 60,
+        published_acks: 1,
+        live_publish: {
+          real_acks_15m: 1,
+          real_acks_60m: 1,
+          burst_acks_60m: 0,
+          rate_per_hour: 1.0,
+          median_sec_per_item: null,
+          is_actively_syncing: true,
+          last_ack_at: hbIso,
+          last_ack_age_sec: 20,
+          last_ack_title: "Breath Test Part 1",
+          eta_hours: 701.0,
+          synced_count: 100,
+          total_count: 801,
+          pending_count: 701,
+        },
+      },
+    };
+
+    const lf = normalizeV3SnapshotToLiveFloor(snap as never, hbIso);
+    expect(lf).not.toBeNull();
+    if (!lf) return;
+    const running = lf.activeEpisodes.filter((ep) => ep.status === "running");
+    expect(running.some((ep) => ep.seriesTitle === "发布工位" || ep.seriesTitleEn === "Publish Station")).toBe(false);
+    expect(running.some((ep) => ep.episodeTitle.includes("Parked Retry Episode"))).toBe(false);
+
+    const alphaRows = running.filter((ep) => ep.accountId === "acct-alpha");
+    expect(alphaRows).toHaveLength(1);
+    expect(alphaRows[0]?.seriesTitle).toBe("Clinical Notes Vol. 01");
+    expect(alphaRows[0]?.episodeTitle).toBe("Breath Test Part 1");
+
+    const betaRows = running.filter((ep) => ep.accountId === "acct-beta");
+    expect(betaRows).toHaveLength(1);
+    expect(betaRows[0]?.seriesTitle).toBe("Field Notes Vol. 2");
+    expect(betaRows[0]?.episodeTitle).toBe("Bronze Vessel Study");
+
+    const pubStage = lf.stages.find((s) => s.id === "publish");
+    expect(pubStage?.ratePerHour).toBeNull();
+    expect(pubStage?.etaLabel).toBeNull();
+  });
 });

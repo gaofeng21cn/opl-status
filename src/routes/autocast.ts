@@ -2875,7 +2875,22 @@ export function normalizeV3SnapshotToLiveFloor(
       })),
   ].slice(0, 12);
 
-  const rawLeases = snap.active_leases || [];
+  const PUBLISH_STAGE_ACTIONS = new Set([
+    "publish_new",
+    "swap_video",
+    "swap_cover",
+    "swap_carousel",
+    "republish_deleted",
+  ]);
+  const isParkedPublishBackoffLease = (lease: Record<string, unknown>): boolean => {
+    if (!PUBLISH_STAGE_ACTIONS.has(String(lease.action_kind || ""))) return false;
+    const hbMs = typeof lease.heartbeat_at === "string" ? Date.parse(lease.heartbeat_at) : NaN;
+    const expMs = typeof lease.expires_at === "string" ? Date.parse(lease.expires_at) : NaN;
+    return Number.isFinite(hbMs) && Number.isFinite(expMs) && expMs - hbMs > 1200_000;
+  };
+  const rawLeases = (snap.active_leases || []).filter(
+    (lease) => !isParkedPublishBackoffLease(lease as unknown as Record<string, unknown>),
+  );
   const assignedLeaseNodes: string[] = rawLeases.map((lease) =>
     normalizeV3LogicalNodeId(String(lease.worker_node || "worker")),
   );
@@ -2960,6 +2975,7 @@ export function normalizeV3SnapshotToLiveFloor(
   let sumOnlineTtsBusy = 0;
   let sumOnlineRenderBusy = 0;
   let sumPubActiveTasks = 0;
+  const pubHeartbeatFallbackEpisodes: AutoCastLiveFloorEpisode[] = [];
 
   const liveNodes: AutoCastLiveFloorNode[] = mergedNodes.map((n) => {
     const sl = (n.slots || {}) as Record<string, unknown>;
@@ -3003,34 +3019,80 @@ export function normalizeV3SnapshotToLiveFloor(
         })
       : [];
 
+    const nodeLeaseAccountIds = new Set(
+      nodeLeases
+        .map((l) => String(l.account_id || String(l.episode_key || "").split(":")[0] || ""))
+        .filter(Boolean),
+    );
+    const effectivePubActive = isPub
+      ? pubActive.filter((t) => {
+          const aid = String(t.account_id || "");
+          return !aid || !nodeLeaseAccountIds.has(aid);
+        })
+      : pubActive;
+
     const slotItems: AutoCastLiveFloorSlotItem[] = [
-      ...pubActive.map((t, idx) => {
+      ...effectivePubActive.map((t, idx) => {
         const aid = String(t.account_id || "");
         const acctLbl = aid ? resolveV3AccountLabels(aid, snap) : { id: "", displayName: "", displayNameEn: "" };
         const rawDispatch = String(t.dispatch_state || t.action_label || "");
         const parsed = parseDispatchRuntimeState(rawDispatch, snap);
         const seriesName = typeof t.series_id === "string" && t.series_id.trim() ? resolveV3SeriesTitle(t.series_id, snap) : "";
         const epTitleRaw = typeof t.episode_title === "string" ? t.episode_title.trim() : "";
-        const cleanTitle =
+        const cleanEpOnly =
           epTitleRaw && !epTitleRaw.includes("editing_live") && !epTitleRaw.includes("publishing_")
-            ? [seriesName, parseEpisodeSlugLabel(epTitleRaw)].filter(Boolean).join(" / ") || epTitleRaw
+            ? parseEpisodeSlugLabel(epTitleRaw) || epTitleRaw
             : parsed.currentItem || "活跃任务";
-        const cleanTitleEn =
+        const cleanEpOnlyEn =
           epTitleRaw && !epTitleRaw.includes("editing_live") && !epTitleRaw.includes("publishing_")
-            ? cleanTitle
+            ? cleanEpOnly
             : parsed.currentItem || "Active item";
+        const cleanTitle = [seriesName, cleanEpOnly].filter(Boolean).join(" / ") || cleanEpOnly;
+        const cleanTitleEn = [seriesName, cleanEpOnlyEn].filter(Boolean).join(" / ") || cleanEpOnlyEn;
         const rawAction = String(t.action_kind || t.action_label || "");
         const mappedAct = V3_ACTION_LABELS[rawAction];
+        const actZh = mappedAct?.zh || parsed.actionLabel;
+        const actEn = mappedAct?.en || parsed.actionLabelEn;
+        const isBusy = Boolean(t.busy ?? true);
+        if (isPub && n.node_id === "PUB-03" && isBusy) {
+          const slashIdx = cleanEpOnly.indexOf(" / ");
+          const fallbackSeriesZh =
+            seriesName || (slashIdx > 0 ? cleanEpOnly.slice(0, slashIdx).trim() : actZh || acctLbl.displayName || "线上同步");
+          const fallbackSeriesEn =
+            seriesName || (slashIdx > 0 ? cleanEpOnly.slice(0, slashIdx).trim() : actEn || acctLbl.displayNameEn || "Live Sync");
+          const fallbackEpZh = !seriesName && slashIdx > 0 ? cleanEpOnly.slice(slashIdx + 3).trim() : cleanEpOnly;
+          const fallbackEpEn = !seriesName && slashIdx > 0 ? cleanEpOnlyEn.slice(slashIdx + 3).trim() : cleanEpOnlyEn;
+          pubHeartbeatFallbackEpisodes.push({
+            key: `pub:${n.node_id}:${aid || "default"}:${idx}`,
+            accountId: aid || "default",
+            accountLabel: acctLbl.displayName || aid || "default",
+            accountLabelEn: acctLbl.displayNameEn || acctLbl.displayName || aid || "default",
+            seriesTitle: fallbackSeriesZh,
+            seriesTitleEn: fallbackSeriesEn,
+            episodeTitle: fallbackEpZh,
+            episodeTitleEn: fallbackEpEn,
+            category: (actEn === "Premiere" || rawAction === "publish_new" ? "new_publish" : "in_place_update") as AutoCastLiveFloorCategory,
+            nodeId: n.node_id,
+            stageIndex: 8,
+            stageId: "publish",
+            stepLabel: actZh,
+            stepLabelEn: actEn || actZh,
+            status: "running" as const,
+            startedAt: typeof t.started_at === "string" ? t.started_at : null,
+            detail: `${actZh} · ${n.node_id}`,
+            detailEn: `${actEn || actZh} · ${n.node_id}`,
+          });
+        }
         return {
           slotLabel: `发布槽 ${idx + 1}`,
           slotLabelEn: `Pub ${idx + 1}`,
-          busy: Boolean(t.busy ?? true),
+          busy: isBusy,
           accountLabel: acctLbl.displayName || null,
           accountLabelEn: acctLbl.displayNameEn || null,
           episodeTitle: cleanTitle,
           episodeTitleEn: cleanTitleEn,
-          actionLabel: mappedAct?.zh || parsed.actionLabel,
-          actionLabelEn: mappedAct?.en || parsed.actionLabelEn,
+          actionLabel: actZh,
+          actionLabelEn: actEn,
           startedAt: typeof t.started_at === "string" ? t.started_at : null,
         };
       }),
@@ -3046,9 +3108,10 @@ export function normalizeV3SnapshotToLiveFloor(
         const serDisp = String(l.series_display_name || (parts[1] ? resolveV3SeriesTitle(parts[1], snap) : ""));
         const epDisp = String(l.title || (parts[2] ? parseEpisodeSlugLabel(parts[2]) : epKey));
         const combinedTitle = serDisp && !epDisp.includes(serDisp) ? `${serDisp} / ${epDisp}` : epDisp;
+        const pubSlotIdx = effectivePubActive.length + idx + 1;
         return {
-          slotLabel: meta.stageId === "audio" ? `配音 ${idx + 1}` : `工位 ${idx + 1}`,
-          slotLabelEn: meta.stageId === "audio" ? `Voice ${idx + 1}` : `Slot ${idx + 1}`,
+          slotLabel: meta.stageId === "audio" ? `配音 ${idx + 1}` : isPub ? `发布槽 ${pubSlotIdx}` : `工位 ${idx + 1}`,
+          slotLabelEn: meta.stageId === "audio" ? `Voice ${idx + 1}` : isPub ? `Pub ${pubSlotIdx}` : `Slot ${idx + 1}`,
           busy: true,
           accountLabel: acctLbl.displayName || null,
           accountLabelEn: acctLbl.displayNameEn || null,
@@ -3188,7 +3251,7 @@ export function normalizeV3SnapshotToLiveFloor(
       chipLabel: statusChipEn,
       online: isOnline,
       state: isOnline ? "operational" : n.status === "sleeping" ? "unknown" : "degraded",
-      busySlots: isPub ? pubActive.length : renderBusy,
+      busySlots: isPub ? Math.max(pubActive.length, slotItems.filter((si) => si.busy).length) : renderBusy,
       totalSlots: isPub ? Math.max(Number(sl.publish_profiles || 3), 1) : Math.max(renderTotal, 1),
       ...(effectiveVoiceBusy !== undefined && ttsTotal && ttsTotal > 0 ? { voiceBusy: effectiveVoiceBusy, voiceTotal: ttsTotal } : {}),
       ...(typeof sl.cpu_load1 === "number" ? { cpuLoad1: sl.cpu_load1 } : {}),
@@ -3275,40 +3338,7 @@ export function normalizeV3SnapshotToLiveFloor(
         detailEn: `${meta.labelEn} · ${logicalNode}`,
       };
     }),
-    ...liveNodes.flatMap((n) =>
-      (n.slotItems || [])
-        .filter((si) => si.busy && n.nodeId === "PUB-03")
-        .map((si, idx) => {
-          const matchedAcct = accts.find((a) => {
-            const lbl = resolveV3AccountLabels(a.account_id, snap);
-            return lbl.displayName === si.accountLabel || lbl.displayNameEn === si.accountLabelEn;
-          });
-          const aid = matchedAcct?.account_id || "default";
-          const acctLbl = matchedAcct
-            ? resolveV3AccountLabels(matchedAcct.account_id, snap)
-            : { id: aid, displayName: si.accountLabel || aid, displayNameEn: si.accountLabelEn || si.accountLabel || aid };
-          return {
-            key: `pub:${n.nodeId}:${aid}:${idx}`,
-            accountId: aid,
-            accountLabel: acctLbl.displayName,
-            accountLabelEn: acctLbl.displayNameEn,
-            seriesTitle: "发布工位",
-            seriesTitleEn: "Publish Station",
-            episodeTitle: si.episodeTitle,
-            episodeTitleEn: si.episodeTitleEn || si.episodeTitle,
-            category: (si.actionLabelEn === "Premiere" ? "new_publish" : "in_place_update") as AutoCastLiveFloorCategory,
-            nodeId: n.nodeId,
-            stageIndex: 8,
-            stageId: "publish",
-            stepLabel: si.actionLabel,
-            stepLabelEn: si.actionLabelEn || si.actionLabel,
-            status: "running" as const,
-            startedAt: si.startedAt || null,
-            detail: `${si.actionLabel} · 后台原位更新中`,
-            detailEn: `${si.actionLabelEn || si.actionLabel} · Updating in background`,
-          };
-        }),
-    ),
+    ...pubHeartbeatFallbackEpisodes,
   ];
 
   type V3RecentEv = NonNullable<AutoCastV3DashboardSnapshot["recent_events"]>[number];
@@ -3738,7 +3768,14 @@ export function normalizeV3SnapshotToLiveFloor(
 
   const lp = tp.live_publish;
   const pubLiveSyncing = Boolean(lp?.is_actively_syncing) || pubActiveCount > 0;
-  const pubRatePerHr = typeof lp?.rate_per_hour === "number" && lp.rate_per_hour > 0 ? lp.rate_per_hour : null;
+  const isColdStartSingleSample =
+    lp?.rate_per_hour === 1 &&
+    (lp?.median_sec_per_item === null || lp?.median_sec_per_item === undefined) &&
+    Number(lp?.real_acks_60m ?? 0) <= 1;
+  const pubRatePerHr =
+    !isColdStartSingleSample && typeof lp?.rate_per_hour === "number" && lp.rate_per_hour > 0
+      ? lp.rate_per_hour
+      : null;
   const pubMedianSec =
     typeof lp?.median_sec_per_item === "number" && lp.median_sec_per_item > 0
       ? Math.round(lp.median_sec_per_item)
@@ -3747,10 +3784,10 @@ export function normalizeV3SnapshotToLiveFloor(
     cc.total_active > 0
       ? Math.min(100, Math.round((cc.aligned_count / cc.total_active) * 1000) / 10)
       : 0;
-  const pubEtaLabelZh =
-    typeof lp?.eta_hours === "number" && lp.eta_hours > 0 ? `预计 ${lp.eta_hours}h` : null;
-  const pubEtaLabelEn =
-    typeof lp?.eta_hours === "number" && lp.eta_hours > 0 ? `~${lp.eta_hours}h left` : null;
+  const pubEtaHours =
+    !isColdStartSingleSample && typeof lp?.eta_hours === "number" && lp.eta_hours > 0 ? lp.eta_hours : null;
+  const pubEtaLabelZh = pubEtaHours !== null ? `预计 ${pubEtaHours}h` : null;
+  const pubEtaLabelEn = pubEtaHours !== null ? `~${pubEtaHours}h left` : null;
   const pubLastTitle = lp?.last_ack_title ? String(lp.last_ack_title).trim() : "";
   const pubLastActLabelZh = pubLastTitle ? `刚完成：${pubLastTitle}` : null;
   const pubLastActLabelEn = pubLastTitle ? `Last: ${pubLastTitle}` : null;
