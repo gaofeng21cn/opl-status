@@ -2854,8 +2854,11 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
           slots: {
             publish_busy: 1,
             publish_profiles: 3,
-            account_states: {
-              "dr-mie": "executing:swap_carousel:dr-mie:carousel_s01:01_sample_carousel",
+            accounts_runtime: {
+              "dr-mie": {
+                account_id: "dr-mie",
+                dispatch_state: "executing:swap_carousel:dr-mie:carousel_s01:01_sample_carousel",
+              },
             },
           },
         },
@@ -2881,8 +2884,8 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(lf.workloads.inPlaceUpdate.noteEn).toContain("Carousel 701");
     expect(lf.workloads.inPlaceUpdate.subItems).toContain("Dr.咩🐑：图文 701 · 重发 7");
     expect(lf.workloads.inPlaceUpdate.subItemsEn).toContain("Dr. Mie: carousel 701 · republish 7");
-    expect(lf.inPlaceSchedule[0]?.mediaLabel).toBe("图文");
-    expect(lf.inPlaceSchedule[0]?.mediaLabelEn).toBe("Carousel");
+    expect(lf.inPlaceSchedule?.[0]?.mediaLabel).toBe("图文");
+    expect(lf.inPlaceSchedule?.[0]?.mediaLabelEn).toBe("Carousel");
     const pubStage = lf.stages.find((s) => s.id === "publish");
     expect(pubStage?.detail).toContain("换图文 701");
     expect(pubStage?.detailEn).toContain("Carousel 701");
