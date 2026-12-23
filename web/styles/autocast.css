@@ -4228,7 +4228,8 @@ html[data-theme="dark"] .ac-lf-slot-pill.is-voice {
 
 .ac-lf-deck-body .ac-lf-sec-head > h2,
 .ac-lf-deck-body .ac-lf-sched-head > h2,
-.ac-lf-deck-body .ac-lf-edition-title-group {
+.ac-lf-deck-body .ac-lf-edition-title-group,
+.ac-lf-deck-body .ac-lf-qrepair-title-group {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -4270,7 +4271,8 @@ html[data-theme="dark"] .ac-lf-slot-pill.is-voice {
 .ac-lf-deck-body > .ac-lf-alert-bar,
 .ac-lf-deck-body > .ac-lf-workloads-grid,
 .ac-lf-deck-body > .ac-lf-v3-conservation-card,
-.ac-lf-deck-body > .ac-lf-edition-panel {
+.ac-lf-deck-body > .ac-lf-edition-panel,
+.ac-lf-deck-body > .ac-lf-qrepair-panel {
   margin: 0;
   border: 0;
   border-radius: 0;
@@ -4441,6 +4443,237 @@ html.ac-lf-dragging-active * {
   border-color: color-mix(in srgb, var(--warn) 48%, var(--border));
   background: var(--warn-soft);
   color: var(--warn-ink);
+}
+
+/* Quarantine Auto-Repair Station Card */
+.ac-lf-qrepair-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ac-lf-qrepair-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.ac-lf-qrepair-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+
+.ac-lf-qrepair-kpi.is-ok {
+  border-color: color-mix(in srgb, var(--ok) 36%, var(--border));
+}
+
+.ac-lf-qrepair-kpi.is-running,
+.ac-lf-qrepair-kpi.is-queued {
+  border-color: var(--bp-accent-border);
+  background: color-mix(in srgb, var(--bp-accent-soft) 55%, var(--bg-subtle));
+}
+
+.ac-lf-qrepair-kpi.is-alert {
+  border-color: color-mix(in srgb, var(--bad) 45%, var(--border));
+  background: color-mix(in srgb, var(--bad) 7%, var(--bg-subtle));
+}
+
+.ac-lf-qrepair-kpi-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.ac-lf-qrepair-kpi-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+
+.ac-lf-qrepair-kpi-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.ac-lf-qrepair-events {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ac-lf-qrepair-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+
+.ac-lf-qrepair-row.is-ok {
+  border-color: color-mix(in srgb, var(--ok) 32%, var(--border));
+}
+
+.ac-lf-qrepair-row.is-warn {
+  border-color: color-mix(in srgb, var(--warn) 42%, var(--border));
+}
+
+.ac-lf-qrepair-row.is-bad {
+  border-color: color-mix(in srgb, var(--bad) 45%, var(--border));
+}
+
+.ac-lf-qrepair-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ac-lf-qrepair-title-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.ac-lf-qrepair-ep-title {
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.ac-lf-qrepair-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.ac-lf-qrepair-summary code {
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+}
+
+.ac-lf-qrepair-tier {
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.ac-lf-qrepair-tier.is-l1 {
+  color: var(--ok-ink);
+  background: color-mix(in srgb, var(--ok) 12%, var(--bg-subtle));
+  border: 1px solid color-mix(in srgb, var(--ok) 36%, var(--border));
+}
+
+.ac-lf-qrepair-tier.is-l2 {
+  color: var(--bp-accent-strong);
+  background: var(--bp-accent-soft);
+  border: 1px solid var(--bp-accent-border);
+}
+
+.ac-lf-qrepair-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px 8px;
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ac-lf-qrepair-stage,
+.ac-lf-qrepair-att {
+  padding: 1.5px 7px;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.ac-lf-qrepair-status {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.ac-lf-qrepair-status.is-ok {
+  color: var(--ok-ink);
+  background: color-mix(in srgb, var(--ok) 14%, var(--bg-subtle));
+}
+
+.ac-lf-qrepair-status.is-warn {
+  color: var(--warn-ink);
+  background: var(--warn-soft);
+}
+
+.ac-lf-qrepair-status.is-bad {
+  color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 12%, var(--bg-subtle));
+}
+
+.ac-lf-qrepair-empty {
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+  border: 1px dashed var(--border);
+}
+
+@media (max-width: 960px) {
+  .ac-lf-qrepair-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ac-lf-qrepair-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .ac-lf-qrepair-right {
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 560px) {
+  .ac-lf-qrepair-kpis {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 

@@ -3290,4 +3290,130 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(htmlZh).toContain("待配音 93");
     expect(htmlZh).not.toContain("库待算");
   });
+
+  it("renders quarantine_repair Auto-Repair Station card, stage escalation, and zero-CJK English parity", () => {
+    const base = buildSampleV3Snapshot();
+    const snap = {
+      ...base,
+      quarantine_repair: {
+        enabled: true,
+        status: "standby",
+        in_flight: false,
+        last_poll_at: "2026-12-23T23:40:00Z",
+        last_repair_at: "2026-12-23T23:39:10Z",
+        quarantined_active: 0,
+        queued_count: 0,
+        cooldown_retry_count: 0,
+        exhausted_count: 0,
+        repaired_total: 3,
+        repaired_l1_total: 2,
+        repaired_l2_total: 1,
+        failed_total: 0,
+        max_attempts_per_digest: 2,
+        cooldown_sec: 300,
+        recent_events: [
+          {
+            at: "2026-12-23T23:39:10Z",
+            episode_key: "acct-alpha:sleep_s01:03_biphasic_sleep",
+            account_id: "acct-alpha",
+            account_display_name: "科普主号",
+            account_display_name_en: "Science Alpha",
+            series_id: "sleep_s01",
+            series_display_name: "睡眠演化学",
+            item_id: "03_biphasic_sleep",
+            title: "古人真的睡两觉吗",
+            stage: "srt",
+            retry_stage: "audio",
+            category: "narration_guard",
+            tier: "L2_gemini_agent",
+            status: "repaired",
+            ok: true,
+            attempts: 1,
+            changed_files: ["narration.json"],
+            summary: "L2 Gemini 修复错别字与断句并通过门禁复验（升级 srt -> audio）",
+            summary_en: "L2 Gemini repaired narration.json and passed guardrails (escalated srt -> audio)",
+          },
+          {
+            at: "2026-12-23T23:35:00Z",
+            episode_key: "acct-pro:cardio_s02:07_pulse_pressure",
+            account_id: "acct-pro",
+            account_display_name: "临床专业号",
+            account_display_name_en: "Clinical Pro",
+            series_id: "cardio_s02",
+            series_display_name: "心血管剧场",
+            item_id: "07_pulse_pressure",
+            title: "脉压差偏大意味着什么",
+            stage: "audio",
+            retry_stage: "audio",
+            category: "narration_guard",
+            tier: "L1_deterministic",
+            status: "repaired",
+            ok: true,
+            attempts: 1,
+            changed_files: ["narration.json"],
+            summary: "L1 确定性重切跨行断词并通过门禁复验",
+            summary_en: "L1 deterministic repaired narration.json and passed guardrails",
+          },
+        ],
+      },
+    };
+
+    const lf = normalizeV3SnapshotToLiveFloor(snap as never, "2026-12-23T23:40:05Z")!;
+    expect(lf.guardian.totalAutoHeals).toBe(3);
+    expect(lf.guardian.lastHealSummary).toContain("自动修复已自愈 3 集");
+    expect(lf.guardian.lastHealSummaryEn).toContain("Auto-healed 3");
+
+    const acView: AutoCastView = {
+      ownerEmail: "owner@example.com",
+      overallState: "operational",
+      headline: "ok",
+      subheadline: "ok",
+      staleRunningMinutes: 20,
+      prodSyncMinutes: null,
+      pubSyncMinutes: null,
+      liveFloorSyncSeconds: 5,
+      production: null,
+      publish: null,
+      liveFloor: { ...lf, receivedAt: "2026-12-23T23:40:05Z" },
+      funnel: {
+        totalSeries: 2,
+        plannedEpisodes: 100,
+        sealedEpisodes: 85,
+        liveTotalEpisodes: 78,
+        liveAlignedEpisodes: 60,
+        liveOutdatedEpisodes: 18,
+        stagedPendingPublishEpisodes: 7,
+        localOnlyEpisodes: 15,
+        papercutSealedEpisodes: 85,
+        papercutLiveEpisodes: 78,
+        graduatedSeriesCount: 1,
+      },
+      reconciledSeries: [],
+      upgradeCandidates: [],
+      history: [],
+      deadman: { status: "ok", reason: null, alertSince: null, lastAlertAt: null, lastRecoveryAt: null, recentEvents: [] },
+    };
+
+    setUiLocale("zh-CN");
+    const htmlZh = buildAutoCastLiveFloorHtml(acView, { viewMode: "factory", liveFloorEnabled: true } as never);
+    expect(htmlZh).toContain('id="ac-lf-card-quarantine_repair"');
+    expect(htmlZh).toContain("自动修复工位（L1 规则 + L2 Gemini 智能体）");
+    expect(htmlZh).toContain("自动修复 · 已自愈 3 集 (L1 2 / L2 1)");
+    expect(htmlZh).toContain("L2 Gemini 智能体");
+    expect(htmlZh).toContain("L1 零Token规则");
+    expect(htmlZh).toContain("字幕时间轴对齐 → AI 配音合成");
+    expect(htmlZh).toContain("古人真的睡两觉吗");
+    expect(htmlZh).toContain("已自愈重排 ✓");
+
+    setUiLocale("en");
+    const htmlEn = buildAutoCastLiveFloorHtml(acView, { viewMode: "factory", liveFloorEnabled: true } as never);
+    expect(htmlEn).toContain('id="ac-lf-card-quarantine_repair"');
+    expect(htmlEn).toContain("Auto-Repair Station (L1 Rules + L2 Gemini Agent)");
+    expect(htmlEn).toContain("Auto-Repair · 3 healed (L1 2 / L2 1)");
+    expect(htmlEn).toContain("Ep 03 · biphasic sleep");
+    expect(htmlEn).toContain("Subtitle Alignment → AI Voiceover");
+    expect(htmlEn).toContain("Healed &amp; Requeued ✓");
+    expect(htmlEn).not.toMatch(/[\u4e00-\u9fff]/);
+    setUiLocale("zh-CN");
+  });
 });

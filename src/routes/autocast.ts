@@ -3895,12 +3895,16 @@ export function normalizeV3SnapshotToLiveFloor(
       managedPoolsTotal: Math.max(1, workerPools.length || mergedNodes.length),
       poolsRunning: workerPools.filter((p) => p.state === "running").length || onlineNodes.length,
       poolsCompleted: cc.aligned_count,
-      totalAutoHeals: 0,
+      totalAutoHeals: Number(snap.quarantine_repair?.repaired_total || 0),
       lastHealSummary: snap.invariants_ok
-        ? `状态守恒已校验 (${cc.sum_partitions} / ${cc.total_active})`
+        ? Number(snap.quarantine_repair?.repaired_total || 0) > 0
+          ? `状态守恒已校验 (${cc.sum_partitions} / ${cc.total_active}) · 自动修复已自愈 ${Number(snap.quarantine_repair?.repaired_total || 0)} 集`
+          : `状态守恒已校验 (${cc.sum_partitions} / ${cc.total_active})`
         : "状态守恒待复核",
       lastHealSummaryEn: snap.invariants_ok
-        ? `Conservation verified (${cc.sum_partitions} / ${cc.total_active})`
+        ? Number(snap.quarantine_repair?.repaired_total || 0) > 0
+          ? `Conservation verified (${cc.sum_partitions} / ${cc.total_active}) · Auto-healed ${Number(snap.quarantine_repair?.repaired_total || 0)}`
+          : `Conservation verified (${cc.sum_partitions} / ${cc.total_active})`
         : "Conservation check needs review",
     },
     workloads: {

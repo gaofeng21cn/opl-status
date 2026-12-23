@@ -2318,12 +2318,54 @@ export interface AutoCastV3EditionTelemetry {
   accounts: Record<string, AutoCastV3AccountEditionTelemetry>;
 }
 
+export interface AutoCastV3QuarantineRepairEvent {
+  at: string;
+  episode_key: string;
+  account_id?: string;
+  account_display_name?: string;
+  account_display_name_en?: string;
+  series_id?: string;
+  series_display_name?: string;
+  item_id?: string;
+  title?: string;
+  stage: string;
+  retry_stage?: string;
+  category?: string;
+  tier: "L1_deterministic" | "L2_gemini_agent" | (string & {});
+  status: "repaired" | "failed_retry_later" | "exhausted" | (string & {});
+  ok: boolean;
+  attempts?: number;
+  changed_files?: string[];
+  summary?: string;
+  summary_en?: string;
+}
+
+export interface AutoCastV3QuarantineRepair {
+  enabled: boolean;
+  status: "standby" | "running" | "queued" | "alert" | "disabled" | (string & {});
+  in_flight: boolean;
+  last_poll_at?: string | null;
+  last_repair_at?: string | null;
+  quarantined_active: number;
+  queued_count: number;
+  cooldown_retry_count: number;
+  exhausted_count: number;
+  repaired_total: number;
+  repaired_l1_total: number;
+  repaired_l2_total: number;
+  failed_total: number;
+  max_attempts_per_digest?: number;
+  cooldown_sec?: number;
+  recent_events: AutoCastV3QuarantineRepairEvent[];
+}
+
 export interface AutoCastV3DashboardSnapshot {
   schema: "opl.autocast.dashboard_snapshot.v3" | (string & {});
   schema_version: string;
   generated_at: string;
   window_min: number;
   invariants_ok: boolean;
+  quarantine_repair?: AutoCastV3QuarantineRepair | null;
   health?: AutoCastV3Health;
   alerts?: AutoCastV3Alert[];
   activity?: AutoCastV3Activity;
