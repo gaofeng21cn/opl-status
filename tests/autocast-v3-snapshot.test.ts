@@ -3082,4 +3082,72 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(pubStage?.ratePerHour).toBeNull();
     expect(pubStage?.etaLabel).toBeNull();
   });
+
+  it("renders separated active-burst sealed episodes/h and stages/h without borrowing publish_acks when compute is idle", () => {
+    const base = buildSampleV3Snapshot();
+    const baseTp = (base.throughput || {}) as Record<string, unknown>;
+    const hbIso = "2026-12-23T23:00:00Z";
+
+    const activeBurstSnap = {
+      ...base,
+      throughput: {
+        ...baseTp,
+        window_min: 60,
+        committed_stages: 27,
+        published_acks: 45,
+        ep_per_hour: 108,
+        sealed_ep_per_hour: 108,
+        stages_per_hour: 324,
+        active_burst_min: 5.0,
+      },
+    };
+    const lfBurst = normalizeV3SnapshotToLiveFloor(activeBurstSnap as never, hbIso);
+    expect(lfBurst).not.toBeNull();
+    if (!lfBurst) return;
+    expect(lfBurst.workloads.remake.etaLabel).toBe("成片 108 集/时 · 工序 324 次/时");
+    expect(lfBurst.workloads.remake.etaLabelEn).toBe("108 ep/h · 324 stages/h");
+
+    const acBurst = {
+      schema: "opl.autocast.view.v1",
+      accounts: [],
+      series: [],
+      reconciledSeries: [],
+      metrics: {
+        totalEpisodes: 100,
+        sealedEpisodes: 85,
+        publishedEpisodes: 60,
+        verifiedLiveEpisodes: 60,
+        outdatedLiveEpisodes: 0,
+        stagedPendingPublishEpisodes: 25,
+        localOnlyEpisodes: 0,
+      },
+      liveFloor: lfBurst,
+    } as unknown as AutoCastView;
+    setUiLocale("zh-CN");
+    const htmlZh = buildAutoCastLiveFloorHtml(acBurst, { viewMode: "factory", liveFloorEnabled: true } as never);
+    expect(htmlZh).toContain("成片 108 集/时 · 工序 324 次/时（活跃 5m 落盘 27 · 回执 45）");
+    setUiLocale("en");
+    const htmlEn = buildAutoCastLiveFloorHtml(acBurst, { viewMode: "factory", liveFloorEnabled: true } as never);
+    expect(htmlEn).toContain("Sealed 108 ep/h · Stages 324/h (active 5m: 27 commits · 45 acks)");
+    setUiLocale("zh-CN");
+
+    const idleComputeSnap = {
+      ...base,
+      active_leases: [],
+      nodes: [],
+      throughput: {
+        ...baseTp,
+        window_min: 60,
+        committed_stages: 0,
+        published_acks: 45,
+        ep_per_hour: 0,
+        sealed_ep_per_hour: null,
+        stages_per_hour: null,
+        active_burst_min: null,
+      },
+    };
+    const lfIdle = normalizeV3SnapshotToLiveFloor(idleComputeSnap as never, hbIso);
+    expect(lfIdle?.workloads.remake.etaLabel).toBe("成片 0 集/时 · 工序 0 次/时");
+    expect(lfIdle?.workloads.remake.etaLabelEn).toBe("0 ep/h · 0 stages/h");
+  });
 });

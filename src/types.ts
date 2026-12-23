@@ -2347,6 +2347,9 @@ export interface AutoCastV3DashboardSnapshot {
     committed_stages: number;
     published_acks: number;
     ep_per_hour: number;
+    sealed_ep_per_hour?: number | null;
+    stages_per_hour?: number | null;
+    active_burst_min?: number | null;
     by_action: Record<
       string,
       {

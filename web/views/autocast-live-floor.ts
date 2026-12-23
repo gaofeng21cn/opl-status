@@ -1050,10 +1050,25 @@ function buildV3StatePlanePanelHtml(
           </span>
           <span class="ac-arch-chip is-healthy tabular">
             ${esc(
-              tr(
-                `吞吐 ${tp.ep_per_hour} 集/小时（近 ${tp.window_min}m 完成 ${tp.committed_stages} · 回执 ${tp.published_acks}）`,
-                `Throughput ${tp.ep_per_hour} ep/h (${tp.window_min}m commits ${tp.committed_stages} · acks ${tp.published_acks})`,
-              ),
+              tp.stages_per_hour !== undefined || tp.sealed_ep_per_hour !== undefined
+                ? typeof tp.stages_per_hour === "number" && tp.stages_per_hour > 0
+                  ? typeof tp.sealed_ep_per_hour === "number" && tp.sealed_ep_per_hour > 0
+                    ? tr(
+                        `成片 ${tp.sealed_ep_per_hour} 集/时 · 工序 ${tp.stages_per_hour} 次/时（活跃 ${tp.active_burst_min ?? tp.window_min}m 落盘 ${tp.committed_stages} · 回执 ${tp.published_acks}）`,
+                        `Sealed ${tp.sealed_ep_per_hour} ep/h · Stages ${tp.stages_per_hour}/h (active ${tp.active_burst_min ?? tp.window_min}m: ${tp.committed_stages} commits · ${tp.published_acks} acks)`,
+                      )
+                    : tr(
+                        `成片封装中 · 工序 ${tp.stages_per_hour} 次/时（活跃 ${tp.active_burst_min ?? tp.window_min}m 落盘 ${tp.committed_stages} · 回执 ${tp.published_acks}）`,
+                        `Sealing · Stages ${tp.stages_per_hour}/h (active ${tp.active_burst_min ?? tp.window_min}m: ${tp.committed_stages} commits · ${tp.published_acks} acks)`,
+                      )
+                  : tr(
+                      `成片 0 集/时 · 工序 0 次/时（近 ${tp.window_min}m 落盘 ${tp.committed_stages} · 回执 ${tp.published_acks}）`,
+                      `Sealed 0 ep/h · Stages 0/h (${tp.window_min}m: ${tp.committed_stages} commits · ${tp.published_acks} acks)`,
+                    )
+                : tr(
+                    `吞吐 ${tp.ep_per_hour} 集/小时（近 ${tp.window_min}m 完成 ${tp.committed_stages} · 回执 ${tp.published_acks}）`,
+                    `Throughput ${tp.ep_per_hour} ep/h (${tp.window_min}m commits ${tp.committed_stages} · acks ${tp.published_acks})`,
+                  ),
             )}
           </span>
           <span class="ac-arch-chip ${qCount === 0 ? "is-healthy" : "is-error"} tabular">

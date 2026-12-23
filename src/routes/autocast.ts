@@ -1335,10 +1335,25 @@ function resolveV3Health(v3: AutoCastV3DashboardSnapshot): {
     };
   }
   const tp = v3.throughput;
+  const hasDualRateFields = tp.stages_per_hour !== undefined || tp.sealed_ep_per_hour !== undefined;
+  const dualZh = hasDualRateFields
+    ? typeof tp.stages_per_hour === "number" && tp.stages_per_hour > 0
+      ? typeof tp.sealed_ep_per_hour === "number" && tp.sealed_ep_per_hour > 0
+        ? `成片 ${tp.sealed_ep_per_hour} 集/时 · 工序 ${tp.stages_per_hour} 次/时`
+        : `成片封装中 · 工序 ${tp.stages_per_hour} 次/时`
+      : "成片 0 集/时 · 工序 0 次/时"
+    : `${tp.ep_per_hour} 集/小时`;
+  const dualEn = hasDualRateFields
+    ? typeof tp.stages_per_hour === "number" && tp.stages_per_hour > 0
+      ? typeof tp.sealed_ep_per_hour === "number" && tp.sealed_ep_per_hour > 0
+        ? `sealed ${tp.sealed_ep_per_hour} ep/h · stages ${tp.stages_per_hour}/h`
+        : `sealing · stages ${tp.stages_per_hour}/h`
+      : "sealed 0 ep/h · stages 0/h"
+    : `${tp.ep_per_hour} ep/h`;
   return {
     state: "operational",
-    headline: `V3 状态中枢运行平稳 · 近 ${tp.window_min} 分钟落盘 ${tp.committed_stages} / 发布回执 ${tp.published_acks}（${tp.ep_per_hour} 集/小时）`,
-    headlineEn: `V3 State Hub healthy · ${tp.committed_stages} commits / ${tp.published_acks} publish acks in ${tp.window_min}m (${tp.ep_per_hour} ep/h)`,
+    headline: `V3 状态中枢运行平稳 · 近 ${tp.window_min} 分钟落盘 ${tp.committed_stages} / 发布回执 ${tp.published_acks}（${dualZh}）`,
+    headlineEn: `V3 State Hub healthy · ${tp.committed_stages} commits / ${tp.published_acks} publish acks in ${tp.window_min}m (${dualEn})`,
     subheadline: `守恒恒等 ${cc.aligned_count}/${cc.total_active} 已对齐 · 库待算 ${cc.vault_pending_count} · 平台待同步 ${cc.live_pending_count} · 隔离 ${cc.quarantined_count}`,
     subheadlineEn: `Conserved ${cc.aligned_count}/${cc.total_active} aligned · Vault pending ${cc.vault_pending_count} · Live pending ${cc.live_pending_count} · Quarantined ${cc.quarantined_count}`,
     reasons: [],
@@ -2262,8 +2277,22 @@ function projectV3AutoCastView(
       qaAvg,
       hostDiskFreeGib: typeof hubSlots.host_disk_free_gib === "number" ? hubSlots.host_disk_free_gib : null,
       hostDiskUsedPct: typeof hubSlots.host_disk_used_pct === "number" ? hubSlots.host_disk_used_pct : null,
-      latestSummary: `近 ${v3.throughput.window_min} 分钟落盘 ${v3.throughput.committed_stages} 次 · 速率 ${v3.throughput.ep_per_hour} 集/小时`,
-      latestSummaryEn: `${v3.throughput.committed_stages} commits in ${v3.throughput.window_min}m · ${v3.throughput.ep_per_hour} ep/h`,
+      latestSummary:
+        v3.throughput.stages_per_hour !== undefined || v3.throughput.sealed_ep_per_hour !== undefined
+          ? typeof v3.throughput.stages_per_hour === "number" && v3.throughput.stages_per_hour > 0
+            ? typeof v3.throughput.sealed_ep_per_hour === "number" && v3.throughput.sealed_ep_per_hour > 0
+              ? `活跃 ${v3.throughput.active_burst_min ?? v3.throughput.window_min}m 落盘 ${v3.throughput.committed_stages} 次 · 成片 ${v3.throughput.sealed_ep_per_hour} 集/时 · 工序 ${v3.throughput.stages_per_hour} 次/时`
+              : `活跃 ${v3.throughput.active_burst_min ?? v3.throughput.window_min}m 落盘 ${v3.throughput.committed_stages} 次 · 成片封装中 · 工序 ${v3.throughput.stages_per_hour} 次/时`
+            : `近 ${v3.throughput.window_min} 分钟落盘 ${v3.throughput.committed_stages} 次 · 成片 0 集/时 · 工序 0 次/时`
+          : `近 ${v3.throughput.window_min} 分钟落盘 ${v3.throughput.committed_stages} 次 · 速率 ${v3.throughput.ep_per_hour} 集/小时`,
+      latestSummaryEn:
+        v3.throughput.stages_per_hour !== undefined || v3.throughput.sealed_ep_per_hour !== undefined
+          ? typeof v3.throughput.stages_per_hour === "number" && v3.throughput.stages_per_hour > 0
+            ? typeof v3.throughput.sealed_ep_per_hour === "number" && v3.throughput.sealed_ep_per_hour > 0
+              ? `Active ${v3.throughput.active_burst_min ?? v3.throughput.window_min}m: ${v3.throughput.committed_stages} commits · ${v3.throughput.sealed_ep_per_hour} ep/h · ${v3.throughput.stages_per_hour} stages/h`
+              : `Active ${v3.throughput.active_burst_min ?? v3.throughput.window_min}m: ${v3.throughput.committed_stages} commits · sealing · ${v3.throughput.stages_per_hour} stages/h`
+            : `${v3.throughput.committed_stages} commits in ${v3.throughput.window_min}m · 0 ep/h · 0 stages/h`
+          : `${v3.throughput.committed_stages} commits in ${v3.throughput.window_min}m · ${v3.throughput.ep_per_hour} ep/h`,
     },
     publisher: {
       online: Boolean(v3.activity?.publisher_online),
@@ -3853,8 +3882,30 @@ export function normalizeV3SnapshotToLiveFloor(
         completed: cc.total_active - cc.vault_pending_count,
         inFlight: computeInFlight,
         remaining: cc.vault_pending_count,
-        etaLabel: cc.vault_pending_count === 0 ? "片库母版全部就绪 ✓" : `速率 ${tp.ep_per_hour} 集/小时`,
-        etaLabelEn: cc.vault_pending_count === 0 ? "All vault masters ready ✓" : `${tp.ep_per_hour} ep/h`,
+        etaLabel:
+          cc.vault_pending_count === 0
+            ? "片库母版全部就绪 ✓"
+            : tp.stages_per_hour !== undefined || tp.sealed_ep_per_hour !== undefined
+              ? typeof tp.stages_per_hour === "number" && tp.stages_per_hour > 0
+                ? typeof tp.sealed_ep_per_hour === "number" && tp.sealed_ep_per_hour > 0
+                  ? `成片 ${tp.sealed_ep_per_hour} 集/时 · 工序 ${tp.stages_per_hour} 次/时`
+                  : `成片封装中 · 工序 ${tp.stages_per_hour} 次/时`
+                : computeInFlight > 0
+                  ? "首集测速采样中 · 工序运行中"
+                  : "成片 0 集/时 · 工序 0 次/时"
+              : `速率 ${tp.ep_per_hour} 集/小时`,
+        etaLabelEn:
+          cc.vault_pending_count === 0
+            ? "All vault masters ready ✓"
+            : tp.stages_per_hour !== undefined || tp.sealed_ep_per_hour !== undefined
+              ? typeof tp.stages_per_hour === "number" && tp.stages_per_hour > 0
+                ? typeof tp.sealed_ep_per_hour === "number" && tp.sealed_ep_per_hour > 0
+                  ? `${tp.sealed_ep_per_hour} ep/h · ${tp.stages_per_hour} stages/h`
+                  : `Sealing 1st ep · ${tp.stages_per_hour} stages/h`
+                : computeInFlight > 0
+                  ? "Sampling active batch…"
+                  : "0 ep/h · 0 stages/h"
+              : `${tp.ep_per_hour} ep/h`,
         reason: `待配音 ${totalBuildAudio} · 待字幕 ${totalBuildSrt} · 待渲染 ${totalBuildVideo} · 待封面 ${totalBuildCover}`,
         reasonEn: `Voice ${totalBuildAudio} · Subtitles ${totalBuildSrt} · Render ${totalBuildVideo} · Cover ${totalBuildCover}`,
         subItems: vaultSubZh,
