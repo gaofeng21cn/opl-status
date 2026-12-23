@@ -193,8 +193,9 @@ function rankLiveFloorNode(n: AutoCastLiveFloorNode): number {
   if (id === "WS-3090") return 2;
   if (id === "PUB-03" || r.includes("publisher")) return 3;
   if (id === "WS-M4MAX") return 4;
-  if (id === "WS-M1MAX") return 5;
-  if (id === "WS-IMAC") return 6;
+  if (id === "WS-MBA-M2") return 5;
+  if (id === "WS-M1MAX") return 6;
+  if (id === "WS-IMAC") return 7;
   return n.online ? 50 : 60;
 }
 
@@ -204,13 +205,15 @@ function friendlyMachineName(nodeId: string, zh?: string | null, en?: string | n
   }
   switch (nodeId) {
     case "WS-M5":
-      return tr("Mac mini M5 Pro · 主控渲染工作站", "Mac mini M5 Pro · Master Workstation");
+      return tr("Mac Mini M5 Pro · 主控渲染工作站", "Mac Mini M5 Pro · Master Workstation");
     case "WS-4090":
-      return tr("RTX 4090 · 主力算力工作站", "RTX 4090 · Primary GPU Workstation");
+      return tr("WS-4090 · 主力算力工作站", "WS-4090 · Primary GPU Workstation");
     case "WS-3090":
-      return tr("RTX 3090 · 协同算力工作站", "RTX 3090 · Co-Compute Workstation");
+      return tr("WS-3090 · 协同算力工作站", "WS-3090 · Co-Compute Workstation");
     case "WS-M4MAX":
       return tr("MacBook Pro M4 Max · 便携算力工作站", "MacBook Pro M4 Max · Portable Workstation");
+    case "WS-MBA-M2":
+      return tr("MacBook Air M2 · 移动轻薄工作站", "MacBook Air M2 · Ultralight Workstation");
     case "WS-M1MAX":
       return tr("MacBook Pro M1 Max · 协同渲染工作站", "MacBook Pro M1 Max · Render Workstation");
     case "WS-IMAC":
@@ -689,6 +692,173 @@ function isVoiceSlotItem(si: AutoCastLiveFloorSlotItem): boolean {
   const zh = (si.slotLabel || "").trim();
   const en = (si.slotLabelEn || "").trim().toLowerCase();
   return zh.startsWith("\u914d\u97f3") || en.startsWith("voice");
+}
+
+const NODE_CORE_SUB_ENGINE_ORDER: ReadonlyArray<string> = [
+  "subtitle_engine",
+  "voice_engine",
+  "stage_engine",
+  "qa_engine",
+  "package_engine",
+  "asset_engine",
+];
+
+function nodeSubEngineShortLabel(engId: string): string {
+  switch (engId) {
+    case "subtitle_engine":
+      return tr("字幕", "Sub");
+    case "voice_engine":
+      return tr("配音", "TTS");
+    case "stage_engine":
+      return tr("舞台", "Stage");
+    case "qa_engine":
+      return tr("审片", "QA");
+    case "package_engine":
+      return tr("封包", "Pkg");
+    case "asset_engine":
+      return tr("素材", "Asset");
+    default:
+      return engId;
+  }
+}
+
+function shortProtocolTag(proto?: string | null): string {
+  const clean = String(proto || "").trim();
+  if (!clean) return "";
+  if (clean === "manifest_pgid_respawn_v1") {
+    return tr("热重载 · pgid_v1", "Hot-Reload · pgid_v1");
+  }
+  return clean;
+}
+
+function buildNodeProtocolTooltipLines(n: AutoCastLiveFloorNode): string[] {
+  const lines: string[] = [];
+  if (n.hotReloadProtocol || n.subprocessMode) {
+    const protoTxt = n.hotReloadProtocol || "subprocess_v1";
+    const spTxt = n.subprocessMode ? tr("短命子进程隔离已启用", "Isolated subprocess active") : tr("常驻守护", "Resident daemon");
+    lines.push(tr(`热加载协议：${protoTxt}（${spTxt}）`, `Hot-reload protocol: ${protoTxt} (${spTxt})`));
+  }
+  const shaParts = [
+    n.renderManifestSha ? `render:${n.renderManifestSha.slice(0, 8)}` : "",
+    n.paperTheatreSha ? `theatre:${n.paperTheatreSha.slice(0, 8)}` : "",
+    n.runtimeManifestSha ? `tts:${n.runtimeManifestSha.slice(0, 8)}` : "",
+  ].filter(Boolean);
+  if (shaParts.length > 0) {
+    lines.push(tr(`运行时清单指纹：${shaParts.join(" · ")}`, `Runtime manifest SHAs: ${shaParts.join(" · ")}`));
+  }
+  if (n.subEngines && Object.keys(n.subEngines).length > 0) {
+    const scopedAssets = Object.entries(n.subEngines)
+      .filter(([k]) => k.startsWith("asset_engine:"))
+      .map(([k, v]) => `${k.slice("asset_engine:".length)}=v${v}`);
+    if (scopedAssets.length > 0) {
+      lines.push(tr(`分账号素材库版本：${scopedAssets.join(" · ")}`, `Account asset packs: ${scopedAssets.join(" · ")}`));
+    }
+  }
+  if (n.versionFenceState === "lagging" && (n.laggingSubEngines?.length ?? 0) > 0) {
+    lines.push(tr(`版本栅栏拦截项：${n.laggingSubEngines!.join(", ")}`, `Version fence lagging: ${n.laggingSubEngines!.join(", ")}`));
+  }
+  return lines;
+}
+
+function buildNodeRuntimeSubEngineStripHtml(
+  n: AutoCastLiveFloorNode,
+  v3?: AutoCastV3DashboardSnapshot | null,
+): string {
+  if (n.nodeId === "PUB-03") return "";
+  const se = n.subEngines;
+  const hasSe = Boolean(se && Object.keys(se).length > 0);
+  const hasProto = Boolean(n.hotReloadProtocol) || n.subprocessMode === true;
+  if (!hasSe && !hasProto) return "";
+
+  const headCode =
+    v3?.edition_telemetry?.headTargetEditionCode ||
+    (v3?.edition_telemetry?.headTargetEdition ? `Std ${v3.edition_telemetry.headTargetEdition}` : "Std 2.6");
+  const lagSet = new Set(
+    (n.laggingSubEngines || []).map((item) => String(item.split(":")[0] || "").trim()).filter(Boolean),
+  );
+  const fencePillHtml =
+    n.versionFenceState === "lagging"
+      ? `<span class="ac-lf-proto-pill is-fenced tabular" data-tip-body="${esc(tr(`版本栅栏拦截：${(n.laggingSubEngines || []).join(", ")}`, `Version fenced: ${(n.laggingSubEngines || []).join(", ")}`))}">${esc(tr(`栅栏拦截 (${lagSet.size || 1})`, `Fenced (${lagSet.size || 1})`))}</span>`
+      : n.versionFenceState === "aligned"
+        ? `<span class="ac-lf-proto-pill is-aligned tabular" data-tip-body="${esc(tr(`全部子引擎满足 ${headCode} 版本栅栏（HTTP 409 保护已启用）`, `All sub-engines satisfy ${headCode} version fence (HTTP 409 guard active)`))}">${esc(tr(`栅栏对齐 · ${headCode}`, `Fence OK · ${headCode}`))}</span>`
+        : "";
+
+  const shaHint = [
+    n.renderManifestSha ? `render:${n.renderManifestSha.slice(0, 8)}` : "",
+    n.paperTheatreSha ? `kit:${n.paperTheatreSha.slice(0, 8)}` : "",
+    n.runtimeManifestSha ? `tts:${n.runtimeManifestSha.slice(0, 8)}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const protoTip = [
+    n.hotReloadProtocol ? `protocol=${n.hotReloadProtocol}` : "",
+    n.subprocessMode ? tr("短命子进程隔离", "Isolated subprocess") : "",
+    shaHint,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  const protoLabel = n.hotReloadProtocol
+    ? shortProtocolTag(n.hotReloadProtocol)
+    : n.subprocessMode
+      ? tr("短命子进程", "Subprocess")
+      : "";
+  const protoPillHtml = protoLabel
+    ? `<span class="ac-lf-proto-pill is-hotreload mono tabular"${protoTip ? ` data-tip-body="${esc(protoTip)}"` : ""}>${esc(protoLabel)}</span>`
+    : "";
+
+  const seChipsHtml = hasSe
+    ? NODE_CORE_SUB_ENGINE_ORDER.map((engId) => {
+        const ver = se?.[engId];
+        if (!ver) return "";
+        const isLag = lagSet.has(engId);
+        const cls = isLag ? "is-lag" : engId === "subtitle_engine" ? "is-head" : "";
+        return `<span class="ac-lf-node-se-chip ${cls} mono tabular" data-node-se="${esc(engId)}">${esc(`${nodeSubEngineShortLabel(engId)} v${ver}`)}</span>`;
+      })
+        .filter(Boolean)
+        .join("")
+    : "";
+
+  return `
+    <div class="ac-lf-node-runtime-strip" data-lf-node-runtime="${esc(n.nodeId)}">
+      ${fencePillHtml || protoPillHtml ? `<div class="ac-lf-node-proto-row">${fencePillHtml}${protoPillHtml}</div>` : ""}
+      ${seChipsHtml ? `<div class="ac-lf-node-se-pills">${seChipsHtml}</div>` : ""}
+    </div>
+  `;
+}
+
+function buildClusterComputeFenceSummaryHtml(lf: AutoCastStoredLiveFloorSnapshot): string {
+  const computeNodes = (lf.nodes || []).filter(
+    (n) => n.nodeId !== "PUB-03" && ((n.subEngines && Object.keys(n.subEngines).length > 0) || Boolean(n.hotReloadProtocol)),
+  );
+  if (computeNodes.length === 0) return "";
+  const alignedCnt = computeNodes.filter((n) => n.versionFenceState !== "lagging").length;
+  const itemsHtml = computeNodes
+    .map((n) => {
+      const subVer = n.subEngines?.subtitle_engine ? `Sub v${n.subEngines.subtitle_engine}` : "";
+      const ttsVer = n.subEngines?.voice_engine ? `TTS v${n.subEngines.voice_engine}` : "";
+      const proto = n.hotReloadProtocol
+        ? n.hotReloadProtocol === "manifest_pgid_respawn_v1"
+          ? "pgid_v1"
+          : n.hotReloadProtocol
+        : n.subprocessMode
+          ? "subproc"
+          : "";
+      const meta = [subVer, ttsVer, proto].filter(Boolean).join(" · ");
+      const isLag = n.versionFenceState === "lagging";
+      return `
+        <span class="ac-lf-fence-node-chip ${isLag ? "is-lag" : "is-ok"} tabular" data-fence-node="${esc(n.nodeId)}">
+          <strong>${esc(n.nodeId)}</strong>
+          ${meta ? `<span class="mono">${esc(meta)}</span>` : ""}
+        </span>
+      `;
+    })
+    .join("");
+  return `
+    <div class="ac-lf-cluster-fence-bar" aria-label="${esc(tr("算力节点版本栅栏与热重载对齐", "Compute Node Version Fence & Hot-Reload Parity"))}">
+      <span class="ac-lf-cluster-fence-title">${esc(tr(`算力节点版本栅栏（${alignedCnt}/${computeNodes.length} 台对齐）`, `Compute Fence Parity (${alignedCnt}/${computeNodes.length} aligned)`))}</span>
+      <div class="ac-lf-cluster-fence-chips">${itemsHtml}</div>
+    </div>
+  `;
 }
 
 function buildV3StatePlanePanelHtml(
@@ -1935,7 +2105,7 @@ export function buildAutoCastLiveFloorHtml(
           <h2>
             <span>${esc(tr(`协同工作站实时工位（${lf.nodes.length} 台）`, `Workstation Live Slots (${lf.nodes.length})`))}</span>
             ${infoTipHtml(tr("多机协同与渲染/配音双引擎说明", "Render Slots vs GPU Voice Shards"), [
-              tr("显卡工作站（RTX 4090 / RTX 3090）同时具备「24fps 渲染工位」与「双分片 AI 配音槽」，两类槽位独立计数、互不混淆。", "GPU workstations (RTX 4090 & RTX 3090) run independent 24fps Render Slots and 2-shard AI Voiceover engines."),
+              tr("显卡工作站（WS-4090 / WS-3090）同时具备「24fps 渲染工位」与「双分片 AI 配音槽」，两类槽位独立计数、互不混淆。", "GPU workstations (WS-4090 & WS-3090) run independent 24fps Render Slots and 2-shard AI Voiceover engines."),
               tr("MacBook Pro Core i9 独立后台执行双号首发与原位换新，零主控焦点干扰。", "MacBook Pro Core i9 runs dual-account premieres & live note swaps in background with zero focus interference."),
             ])}
           </h2>
@@ -2107,19 +2277,23 @@ export function buildAutoCastLiveFloorHtml(
                         </div>`
                       : `<span class="badge ${n.busySlots > 0 ? "badge-ok" : "badge-neutral"} tabular">${esc(tr(`${n.busySlots} / ${n.totalSlots} 工位`, `${n.busySlots} / ${n.totalSlots} slots`))}</span>`;
 
+              const nodeRuntimeProtoHtml = buildNodeRuntimeSubEngineStripHtml(n, lf.v3Snapshot);
+              const nodeTipLines = [n.chipLabel, nRole, nTask, ...buildNodeProtocolTooltipLines(n)];
+
               return `
                 <article role="button" tabindex="0" class="ac-lf-node-card ${n.online ? "is-online" : "is-offline"} ${isSel ? "is-selected" : ""}" data-lf-node="${esc(n.nodeId)}" aria-pressed="${isSel ? "true" : "false"}">
                   <div class="ac-lf-node-head">
                     <div class="ac-lf-node-title-row">
                       <span class="status-dot status-${n.online ? "operational" : "degraded"}"></span>
                       <strong>${esc(nTitle)}</strong>
-                      ${infoTipHtml(nTitle, [n.chipLabel, nRole, nTask])}
+                      ${infoTipHtml(nTitle, nodeTipLines)}
                     </div>
                     ${nodeBadgesHtml}
                   </div>
                   ${slotRowsHtml}
                   ${acctRuntimeHtml}
                   ${nodeMetersHtml}
+                  ${nodeRuntimeProtoHtml}
                   <div class="ac-lf-node-foot tabular">
                     <span class="ac-lf-node-foot-summary" data-tip-body="${esc(nTask)}">${esc(nTask)}</span>
                     ${cpuPillText ? `<span class="ac-lf-node-foot-cpu">${esc(cpuPillText)}</span>` : ""}
@@ -2535,7 +2709,7 @@ export function buildAutoCastLiveFloorHtml(
     title: tr("协同工作站实时工位", "Workstation Live Slots"),
     summary: tr(`${lf.nodes.filter((n) => n.online).length}/${lf.nodes.length} 在线`, `${lf.nodes.filter((n) => n.online).length}/${lf.nodes.length} online`),
     infoHtml: infoTipHtml(tr("多机协同与渲染/配音双引擎说明", "Render Slots vs GPU Voice Shards"), [
-      tr("显卡工作站（RTX 4090 / RTX 3090）同时具备「24fps 渲染工位」与「双分片 AI 配音槽」，两类槽位独立计数、互不混淆。", "GPU workstations (RTX 4090 & RTX 3090) run independent 24fps Render Slots and 2-shard AI Voiceover engines."),
+      tr("显卡工作站（WS-4090 / WS-3090）同时具备「24fps 渲染工位」与「双分片 AI 配音槽」，两类槽位独立计数、互不混淆。", "GPU workstations (WS-4090 & WS-3090) run independent 24fps Render Slots and 2-shard AI Voiceover engines."),
       tr("MacBook Pro Core i9 独立后台执行双号首发与原位换新，零主控焦点干扰。", "MacBook Pro Core i9 runs dual-account premieres & live note swaps in background with zero focus interference."),
     ]),
     bodyHtml: nodesSectionHtml,
@@ -2951,6 +3125,7 @@ function buildV3SubEngineEditionPanelHtml(
         <div class="ac-lf-edition-acct-pills">${acctButtonsHtml}</div>
         <div class="ac-lf-edition-dist-pills">${editionDistPills}</div>
       </div>
+      ${buildClusterComputeFenceSummaryHtml(lf)}
       ${hasSubEngines ? `<div class="ac-lf-subengine-grid">${subEngineCardsHtml}</div>` : ""}
       ${
         routingChipsHtml

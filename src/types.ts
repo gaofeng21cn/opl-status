@@ -1779,6 +1779,14 @@ export interface AutoCastLiveFloorNode {
   slotLabels: string[];
   slotItems?: AutoCastLiveFloorSlotItem[];
   accountsRuntime?: AutoCastLiveFloorNodeAccountRuntime[];
+  subEngines?: Record<string, string>;
+  subprocessMode?: boolean | null;
+  hotReloadProtocol?: string | null;
+  runtimeManifestSha?: string | null;
+  renderManifestSha?: string | null;
+  paperTheatreSha?: string | null;
+  versionFenceState?: "aligned" | "lagging" | null;
+  laggingSubEngines?: string[];
 }
 
 export interface AutoCastLiveFloorWorkerPool {

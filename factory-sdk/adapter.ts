@@ -226,10 +226,12 @@ export function adaptSnapshotToFactory(
     const meta = formatNodeMeta(n);
     const effBusy = override !== null ? Math.round(override * total) : busy;
     const pct = total > 0 ? Math.round((effBusy / total) * 100) : 0;
+    const voiceVer = n.slots?.sub_engines?.voice_engine ? ` · TTS v${n.slots.sub_engines.voice_engine}` : '';
+    const protoSuffix = n.slots?.hot_reload_protocol ? ' · pgid热重载' : n.slots?.subprocess_mode ? ' · 子进程隔离' : '';
     return {
       id: `${n.node_id}-tts`,
       name: meta.name,
-      role: n.slots?.tts_device === 'mps' ? '本地 MPS 推理槽' : 'GPU 音频推理槽',
+      role: `${n.slots?.tts_device === 'mps' ? '本地 MPS 推理槽' : 'GPU 音频推理槽'}${voiceVer}${protoSuffix}`,
       status:
         override !== null && override > 0.02
           ? override >= 0.85
@@ -271,10 +273,11 @@ export function adaptSnapshotToFactory(
     const meta = formatNodeMeta(n);
     const online = n.status === 'online';
     const running = override !== null ? override > 0.02 : online && srtActiveHint;
+    const subVer = n.slots?.sub_engines?.subtitle_engine ? ` · 字幕 v${n.slots.sub_engines.subtitle_engine}` : '';
     return {
       id: `${n.node_id}-srt`,
       name: meta.name,
-      role: '词界切分与多音字校准',
+      role: `词界切分与多音字校准${subVer}`,
       status: running ? (override !== null && override >= 0.85 ? 'busy' : 'active') : 'idle',
       loadPct: override !== null ? Math.round(override * 100) : running ? 48 : 0,
       detail: running
@@ -313,6 +316,12 @@ export function adaptSnapshotToFactory(
         : busy;
     const pct = total > 0 ? Math.round((effBusy / total) * 100) : 0;
     const encoder = n.slots?.render_encoder ? ` · ${n.slots.render_encoder}` : '';
+    const renderEngineTag = n.slots?.sub_engines?.subtitle_engine
+      ? ` · Sub v${n.slots.sub_engines.subtitle_engine}`
+      : n.slots?.sub_engines?.stage_engine
+        ? ` · Stage v${n.slots.sub_engines.stage_engine}`
+        : '';
+    const protoTag = n.slots?.hot_reload_protocol ? ' · pgid热重载' : '';
     const frames = n.slots?.render_frames_total
       ? ` · 累计 ${Math.round(n.slots.render_frames_total / 1000)}k 帧`
       : '';
@@ -327,7 +336,7 @@ export function adaptSnapshotToFactory(
     return {
       id: `${n.node_id}-render`,
       name: meta.name,
-      role: `${n.slots?.gpu_name ?? '渲染算力槽'}${encoder}`,
+      role: `${n.slots?.gpu_name ?? '渲染算力槽'}${encoder}${renderEngineTag}${protoTag}`,
       status: nodeStatus,
       loadPct: override !== null ? Math.round(override * 100) : pct,
       detail:

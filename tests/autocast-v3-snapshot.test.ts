@@ -2215,4 +2215,112 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(i3090).toBeLessThan(iPub);
     expect(iPub).toBeLessThan(iM4);
   });
+
+  it("surfaces compute node sub_engines, conservative min-SemVer merge, version fence status, and hot_reload_protocol in zh-CN & en", () => {
+    const raw = buildSampleV3Snapshot();
+    raw.nodes = [
+      // Two rows mapping to WS-4090 with differing subtitle_engine -> conservative min SemVer (2.5.0) wins -> lagging!
+      {
+        node_id: "ws-4090",
+        role: "render-worker",
+        status: "online",
+        runtime_manifest_sha256: "49a358cb9cfc56ba",
+        slots: {
+          render_ok: true,
+          render_total: 2,
+          subprocess_mode: true,
+          hot_reload_protocol: "manifest_pgid_respawn_v1",
+          render_manifest_sha256: "3a96118f3c5f6e88",
+          paper_theatre_sha256: "d145ab43dc8e9689",
+          sub_engines: {
+            subtitle_engine: "2.6.0",
+            stage_engine: "2.5.0",
+            qa_engine: "2.5.0",
+          },
+        },
+      },
+      {
+        node_id: "WS-4090",
+        role: "tts-worker",
+        status: "online",
+        slots: {
+          tts_ok: true,
+          tts_total: 1,
+          subprocess_mode: true,
+          sub_engines: {
+            voice_engine: "2.5.0",
+            subtitle_engine: "2.5.0",
+          },
+        },
+      },
+      {
+        node_id: "ws-3090",
+        role: "tts-worker+render-worker",
+        status: "online",
+        runtime_manifest_sha256: "49a358cb9cfc56ba",
+        slots: {
+          render_ok: true,
+          render_total: 2,
+          tts_ok: true,
+          tts_total: 1,
+          subprocess_mode: true,
+          hot_reload_protocol: "manifest_pgid_respawn_v1",
+          render_manifest_sha256: "3a96118f3c5f6e88",
+          paper_theatre_sha256: "d145ab43dc8e9689",
+          sub_engines: {
+            subtitle_engine: "2.6.0",
+            voice_engine: "2.5.0",
+            stage_engine: "2.5.0",
+            qa_engine: "2.5.0",
+            package_engine: "2.5.0",
+            asset_engine: "2.1.0",
+          },
+        },
+      },
+    ];
+
+    const norm = normalizeV3SnapshotToLiveFloor(raw, "2026-12-23T00:55:00Z")!;
+    const n4090 = norm.nodes.find((n) => n.nodeId === "WS-4090")!;
+    const n3090 = norm.nodes.find((n) => n.nodeId === "WS-3090")!;
+    expect(n4090.subEngines?.subtitle_engine).toBe("2.5.0");
+    expect(n4090.versionFenceState).toBe("lagging");
+    expect(n4090.laggingSubEngines).toContain("subtitle_engine:2.5.0<2.6.0");
+    expect(n4090.hotReloadProtocol).toBe("manifest_pgid_respawn_v1");
+    expect(n4090.subprocessMode).toBe(true);
+
+    expect(n3090.versionFenceState).toBe("aligned");
+    expect(n3090.laggingSubEngines).toEqual([]);
+    expect(n3090.hotReloadProtocol).toBe("manifest_pgid_respawn_v1");
+
+    const view = { liveFloor: norm, reconciledSeries: [] } as unknown as AutoCastView;
+    const zhHtml = buildAutoCastLiveFloorHtml(view, {
+      filter: "delivered",
+      search: "",
+      selectedEpisodeKey: null,
+      showPendingQueues: false,
+      notice: "",
+      viewMode: "factory",
+    });
+    expect(zhHtml).toContain('data-lf-node-runtime="WS-3090"');
+    expect(zhHtml).toContain("热重载 · pgid_v1");
+    expect(zhHtml).toContain("栅栏对齐");
+    expect(zhHtml).toContain("栅栏拦截 (1)");
+    expect(zhHtml).toContain("字幕 v2.6.0");
+
+    setUiLocale("en");
+    const enHtml = buildAutoCastLiveFloorHtml(view, {
+      filter: "delivered",
+      search: "",
+      selectedEpisodeKey: null,
+      showPendingQueues: false,
+      notice: "",
+      viewMode: "factory",
+    });
+    expect(enHtml).toContain("Hot-Reload · pgid_v1");
+    expect(enHtml).toContain("Fence OK");
+    expect(enHtml).toContain("Fenced (1)");
+    expect(enHtml).toContain("Sub v2.6.0");
+    expect(enHtml).not.toMatch(/[\u4e00-\u9fff]/);
+    setUiLocale("zh-CN");
+  });
 });

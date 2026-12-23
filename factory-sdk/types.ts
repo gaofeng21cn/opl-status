@@ -44,6 +44,11 @@ export interface RawNodeSlots {
   host_disk_free_gib?: number;
   host_disk_used_pct?: number;
   hub_ok?: boolean;
+  subprocess_mode?: boolean;
+  hot_reload_protocol?: string;
+  render_manifest_sha256?: string;
+  paper_theatre_sha256?: string;
+  sub_engines?: Record<string, string>;
   vault?: RawVaultInfo;
   [key: string]: unknown;
 }

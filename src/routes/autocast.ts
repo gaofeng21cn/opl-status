@@ -1594,6 +1594,17 @@ function computeNextDailyWindowIso(baseIso: string): string {
   return new Date(targetMs).toISOString();
 }
 
+const CANONICAL_FRIENDLY_V3_NODE_IDS = new Set([
+  "WS-M5",
+  "WS-4090",
+  "WS-3090",
+  "WS-M4MAX",
+  "WS-MBA-M2",
+  "WS-M1MAX",
+  "WS-IMAC",
+  "PUB-03",
+]);
+
 function normalizeV3LogicalNodeId(rawWorker: string): string {
   const clean = String(rawWorker || "").trim().toLowerCase();
   if (!clean) return "WS-M5";
@@ -1601,6 +1612,7 @@ function normalizeV3LogicalNodeId(rawWorker: string): string {
   if (clean.startsWith("ws-4090")) return "WS-4090";
   if (clean.startsWith("ws-3090")) return "WS-3090";
   if (clean.startsWith("ws-m4max")) return "WS-M4MAX";
+  if (clean.startsWith("ws-mba-m2")) return "WS-MBA-M2";
   if (clean.startsWith("ws-m1max")) return "WS-M1MAX";
   if (clean.startsWith("ws-imac")) return "WS-IMAC";
   if (clean.startsWith("pub-03")) return "PUB-03";
@@ -1615,12 +1627,85 @@ function rankV3WorkstationNode(nodeId: string, role?: string, online?: boolean):
   if (id === "WS-3090") return 2;
   if (id === "PUB-03" || r.includes("publisher")) return 3;
   if (id === "WS-M4MAX") return 4;
-  if (id === "WS-M1MAX") return 5;
-  if (id === "WS-IMAC") return 6;
+  if (id === "WS-MBA-M2") return 5;
+  if (id === "WS-M1MAX") return 6;
+  if (id === "WS-IMAC") return 7;
   return online ? 50 : 60;
 }
 
 const V3_NODE_STATUS_RANK: Record<string, number> = { online: 3, degraded: 2, sleeping: 1, offline: 0 };
+
+const DEFAULT_V3_TARGET_SUB_ENGINES: Record<string, string> = {
+  subtitle_engine: "2.6.0",
+  voice_engine: "2.5.0",
+  stage_engine: "2.5.0",
+  qa_engine: "2.5.0",
+  package_engine: "2.5.0",
+  asset_engine: "2.1.0",
+};
+
+function parseV3SemverTuple(ver: unknown): [number, number, number] {
+  const nums = [...String(ver ?? "0.0.0").matchAll(/\d+/g)].slice(0, 3).map((m) => Number(m[0] || 0));
+  return [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0];
+}
+
+function compareV3Semver(a: unknown, b: unknown): number {
+  const ta = parseV3SemverTuple(a);
+  const tb = parseV3SemverTuple(b);
+  for (let i = 0; i < 3; i += 1) {
+    if (ta[i] !== tb[i]) return (ta[i] ?? 0) - (tb[i] ?? 0);
+  }
+  return 0;
+}
+
+function mergeConservativeSubEngineMaps(
+  prev: Record<string, unknown>,
+  next: Record<string, unknown>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const src of [prev, next]) {
+    if (!src || typeof src !== "object" || Array.isArray(src)) continue;
+    for (const [k, rawV] of Object.entries(src)) {
+      const key = String(k || "").trim();
+      const val = typeof rawV === "string" ? rawV.trim() : String(rawV ?? "").trim();
+      if (!key || !val) continue;
+      if (!(key in out) || compareV3Semver(val, out[key]) < 0) {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
+function normalizeNodeSubEnginesMap(raw: unknown): Record<string, string> | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const key = String(k || "").trim();
+    const val = typeof v === "string" ? v.trim() : "";
+    if (key && val) out[key] = val;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function evaluateNodeSubEngineFence(
+  subEngines: Record<string, string>,
+  snap: AutoCastV3DashboardSnapshot,
+): { state: "aligned" | "lagging"; lagging: string[] } {
+  const etSub = snap.edition_telemetry?.subEngines || {};
+  const lagging: string[] = [];
+  for (const [engId, fallbackFloor] of Object.entries(DEFAULT_V3_TARGET_SUB_ENGINES)) {
+    const targetVer = etSub[engId]?.latestSemver?.trim() || fallbackFloor;
+    const curVer = subEngines[engId];
+    if (curVer && compareV3Semver(curVer, targetVer) < 0) {
+      lagging.push(`${engId}:${curVer}<${targetVer}`);
+    }
+  }
+  return {
+    state: lagging.length === 0 ? "aligned" : "lagging",
+    lagging,
+  };
+}
 
 function mergeCanonicalV3Nodes(nodes: AutoCastV3DashboardSnapshot["nodes"]): AutoCastV3DashboardSnapshot["nodes"] {
   const map = new Map<string, AutoCastV3DashboardSnapshot["nodes"][number]>();
@@ -1653,6 +1738,10 @@ function mergeCanonicalV3Nodes(nodes: AutoCastV3DashboardSnapshot["nodes"]): Aut
       const pv = mergedSlots[k];
       if (pv === null || pv === undefined) {
         mergedSlots[k] = v;
+      } else if (k === "sub_engines" && typeof v === "object" && typeof pv === "object" && !Array.isArray(v) && !Array.isArray(pv)) {
+        mergedSlots[k] = mergeConservativeSubEngineMaps(pv as Record<string, unknown>, v as Record<string, unknown>);
+      } else if (k === "subprocess_mode") {
+        mergedSlots[k] = Boolean(pv && v);
       } else if (Array.isArray(v)) {
         mergedSlots[k] = v.length > 0 ? v : Array.isArray(pv) ? pv : v;
       } else if (typeof v === "object" && typeof pv === "object" && !Array.isArray(pv)) {
@@ -2950,10 +3039,30 @@ export function normalizeV3SnapshotToLiveFloor(
     const statusChipZh = isOnline ? "在线" : n.status === "sleeping" ? "休眠待命" : "离线";
     const statusChipEn = isOnline ? "ONLINE" : n.status === "sleeping" ? "SLEEPING" : "OFFLINE";
 
+    const subEngines = normalizeNodeSubEnginesMap(sl.sub_engines);
+    const subprocessMode = typeof sl.subprocess_mode === "boolean" ? sl.subprocess_mode : null;
+    const hotReloadProtocol =
+      typeof sl.hot_reload_protocol === "string" && sl.hot_reload_protocol.trim()
+        ? sl.hot_reload_protocol.trim()
+        : null;
+    const runtimeManifestSha =
+      typeof n.runtime_manifest_sha256 === "string" && n.runtime_manifest_sha256.trim()
+        ? n.runtime_manifest_sha256.trim()
+        : null;
+    const renderManifestSha =
+      typeof sl.render_manifest_sha256 === "string" && sl.render_manifest_sha256.trim()
+        ? sl.render_manifest_sha256.trim()
+        : null;
+    const paperTheatreSha =
+      typeof sl.paper_theatre_sha256 === "string" && sl.paper_theatre_sha256.trim()
+        ? sl.paper_theatre_sha256.trim()
+        : null;
+    const fenceEval = !isPub && subEngines ? evaluateNodeSubEngineFence(subEngines, snap) : null;
+
     return {
       nodeId: n.node_id,
-      title: n.node_id === "WS-M5" || n.node_id === "WS-4090" || n.node_id === "WS-3090" || n.node_id === "WS-M4MAX" || n.node_id === "PUB-03" ? "" : n.node_id,
-      titleEn: n.node_id === "WS-M5" || n.node_id === "WS-4090" || n.node_id === "WS-3090" || n.node_id === "WS-M4MAX" || n.node_id === "PUB-03" ? "" : n.node_id,
+      title: CANONICAL_FRIENDLY_V3_NODE_IDS.has(n.node_id) ? "" : n.node_id,
+      titleEn: CANONICAL_FRIENDLY_V3_NODE_IDS.has(n.node_id) ? "" : n.node_id,
       role: roleHum.zh,
       roleEn: roleHum.en,
       chipLabel: statusChipEn,
@@ -2975,6 +3084,13 @@ export function normalizeV3SnapshotToLiveFloor(
       slotLabels: slotItems.map((si) => si.slotLabel),
       slotItems,
       ...(accountsRuntime.length > 0 ? { accountsRuntime } : {}),
+      ...(subEngines ? { subEngines } : {}),
+      ...(subprocessMode !== null ? { subprocessMode } : {}),
+      ...(hotReloadProtocol ? { hotReloadProtocol } : {}),
+      ...(runtimeManifestSha ? { runtimeManifestSha } : {}),
+      ...(renderManifestSha ? { renderManifestSha } : {}),
+      ...(paperTheatreSha ? { paperTheatreSha } : {}),
+      ...(fenceEval ? { versionFenceState: fenceEval.state, laggingSubEngines: fenceEval.lagging } : {}),
     };
   });
 

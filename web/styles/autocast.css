@@ -4060,3 +4060,145 @@ html.ac-lf-dragging-active * {
   }
 }
 
+/* Compute Node Sub-Engines, Version Fence & Hot-Reload Protocol Strip */
+.ac-lf-node-runtime-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--bg-card);
+  border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  min-width: 0;
+}
+
+.ac-lf-node-proto-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+}
+
+.ac-lf-proto-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1.5px 6.5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 640;
+  line-height: 1.35;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ac-lf-proto-pill.is-aligned {
+  color: var(--ok-ink);
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 40%, var(--border));
+}
+
+.ac-lf-proto-pill.is-fenced {
+  color: var(--warn-ink);
+  background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn) 48%, var(--border));
+}
+
+.ac-lf-proto-pill.is-hotreload {
+  color: var(--bp-accent-strong);
+  background: var(--bp-accent-soft);
+  border-color: var(--bp-accent-border);
+}
+
+.ac-lf-node-se-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ac-lf-node-se-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5.5px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  white-space: nowrap;
+}
+
+.ac-lf-node-se-chip.is-head {
+  color: var(--text-primary);
+  border-color: color-mix(in srgb, var(--ok) 36%, var(--border));
+  background: color-mix(in srgb, var(--ok) 6%, var(--bg-subtle));
+}
+
+.ac-lf-node-se-chip.is-lag {
+  color: var(--warn-ink);
+  background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
+}
+
+.ac-lf-cluster-fence-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+
+.ac-lf-cluster-fence-title {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.ac-lf-cluster-fence-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ac-lf-fence-node-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-muted);
+}
+
+.ac-lf-fence-node-chip.is-ok {
+  border-color: color-mix(in srgb, var(--ok) 38%, var(--border));
+}
+
+.ac-lf-fence-node-chip.is-ok strong {
+  color: var(--ok-ink);
+}
+
+.ac-lf-fence-node-chip.is-lag {
+  border-color: color-mix(in srgb, var(--warn) 48%, var(--border));
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+}
+
+
