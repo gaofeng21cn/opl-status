@@ -183,9 +183,9 @@ export function TopBar({
         <div className="brand-group">
           <a className="back-link" href="/autocast?view=factory">
             <ArrowLeft size={14} />
-            <span>数据看板</span>
+            <span>实时产线</span>
           </a>
-          <h1 className="brand-title">AutoCast 3D 实景工坊</h1>
+          <h1 className="brand-title">AutoCast 3D 沙盘</h1>
           {showMetrics && <p className="brand-metrics">{metricsContent}</p>}
         </div>
 

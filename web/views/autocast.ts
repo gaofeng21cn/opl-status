@@ -555,30 +555,48 @@ export function renderAutoCastPage(
   const activePlugin = resolveAutoCastViewPlugin(state.viewMode ?? "overview");
   const viewMode: AutoCastViewMode = activePlugin.id;
   const activeStreamsCount = ac.liveFloor?.activeWorkCount ?? (runnerActive ? 1 : 0);
+  const sealedCountFmt = ac.funnel.sealedEpisodes.toLocaleString("en-US");
+  const resolvePluginGroup = (pl: (typeof availablePlugins)[number]) =>
+    pl.group ?? (pl.kind === "iframe" ? "spatial" : "data");
   const modeSwitcherHtml = `
-    <div class="ac-mode-bar" role="tablist" aria-label="${esc(tr("账号总览、实时制作与可视化视图切换", "Matrix Overview, Live Progress & Visual View Switcher"))}">
+    <div class="ac-mode-bar" role="tablist" aria-label="${esc(tr("矩阵总览、实时产线与空间视图切换", "Overview, Live Pipeline & Spatial View Switcher"))}">
       <div class="ac-mode-tabs">
         ${availablePlugins
-          .map((pl) => {
+          .map((pl, idx) => {
             const isActive = viewMode === pl.id;
+            const prevPlugin = idx > 0 ? (availablePlugins[idx - 1] ?? null) : null;
+            const needsDivider =
+              prevPlugin !== null && resolvePluginGroup(prevPlugin) !== resolvePluginGroup(pl);
+            const dividerHtml = needsDivider
+              ? `<span class="ac-mode-divider" role="separator" aria-orientation="vertical"></span>`
+              : "";
             const liveDot =
               pl.id === "factory"
                 ? `<span class="ac-lf-tab-dot ${activeStreamsCount > 0 ? "is-live" : ""}"></span>`
                 : "";
             const badgeText =
               pl.id === "overview"
-                ? tr(`${accounts.length} 账号 · ${ac.funnel.sealedEpisodes} 篇`, `${accounts.length} Accts · ${ac.funnel.sealedEpisodes} Items`)
+                ? tr(
+                    `${sealedCountFmt} 篇`,
+                    `${sealedCountFmt} ${ac.funnel.sealedEpisodes === 1 ? "Item" : "Items"}`,
+                  )
                 : pl.id === "factory"
                   ? activeStreamsCount > 0
-                    ? tr(`此刻 ${activeStreamsCount} 项运行中`, `${activeStreamsCount} Active Now`)
-                    : tr("实时看板", "Live View")
-                  : resolvePluginBadge(pl);
+                    ? tr(`${activeStreamsCount} 项运行中`, `${activeStreamsCount} Active`)
+                    : tr("待命", "Standby")
+                  : resolvePluginBadge(pl).trim();
             const extraCls = pl.id === "workshop3d" ? " ac-mode-tab-3d" : pl.id === "pixel" ? " ac-mode-tab-pixel" : "";
-            const badgeCls = pl.id === "factory" ? "ac-mode-badge is-live tabular" : pl.id === "overview" ? "ac-mode-badge tabular" : "ac-mode-badge";
-            return `<button type="button" role="tab" class="ac-mode-tab${extraCls} ${isActive ? "is-active" : ""}" data-ac-view-mode="${esc(pl.id)}" aria-selected="${isActive ? "true" : "false"}">
+            const badgeCls =
+              pl.id === "factory"
+                ? `ac-mode-badge ${activeStreamsCount > 0 ? "is-live " : ""}tabular`
+                : pl.id === "overview"
+                  ? "ac-mode-badge tabular"
+                  : "ac-mode-badge";
+            const badgeHtml = badgeText ? `<span class="${badgeCls}">${esc(badgeText)}</span>` : "";
+            return `${dividerHtml}<button type="button" role="tab" class="ac-mode-tab${extraCls} ${isActive ? "is-active" : ""}" data-ac-view-mode="${esc(pl.id)}" aria-selected="${isActive ? "true" : "false"}">
               ${liveDot}
               <span>${esc(resolvePluginLabel(pl))}</span>
-              <span class="${badgeCls}">${esc(badgeText)}</span>
+              ${badgeHtml}
             </button>`;
           })
           .join("")}

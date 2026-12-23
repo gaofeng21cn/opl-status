@@ -1,8 +1,11 @@
 import { tr } from "../shared/i18n.ts";
 
+export type AutoCastViewGroup = "data" | "spatial";
+
 export interface AutoCastViewPluginDescriptor {
   id: string;
   queryValue: string;
+  group?: AutoCastViewGroup;
   labelZh?: string;
   labelEn?: string;
   badgeZh?: string;
@@ -24,7 +27,11 @@ export function resolvePluginLabel(pl: AutoCastViewPluginDescriptor): string {
 }
 
 export function resolvePluginBadge(pl: AutoCastViewPluginDescriptor): string {
-  return pl.getBadge ? pl.getBadge() : tr(pl.badgeZh ?? pl.id, pl.badgeEn ?? pl.badgeZh ?? pl.id);
+  if (pl.getBadge) return pl.getBadge();
+  if (pl.badgeZh !== undefined || pl.badgeEn !== undefined) {
+    return tr(pl.badgeZh ?? "", pl.badgeEn ?? pl.badgeZh ?? "");
+  }
+  return "";
 }
 
 export function resolvePluginHint(pl: AutoCastViewPluginDescriptor): string {
@@ -35,8 +42,8 @@ const DEFAULT_AUTOCAST_VIEW_PLUGINS: AutoCastViewPluginDescriptor[] = [
   {
     id: "overview",
     queryValue: "",
-    getLabel: () => tr("账号库存与流量总览", "Account & Traffic Overview"),
-    getBadge: () => tr("总览", "Overview"),
+    group: "data",
+    getLabel: () => tr("矩阵总览", "Overview"),
     getHint: () => tr("点击任一账号卡或主题域行可联动筛选", "Click any account card or topic domain row to filter"),
     kind: "native",
     aliases: ["summary", "panel"],
@@ -46,8 +53,8 @@ const DEFAULT_AUTOCAST_VIEW_PLUGINS: AutoCastViewPluginDescriptor[] = [
   {
     id: "factory",
     queryValue: "factory",
-    getLabel: () => tr("实时制作与发布进度", "Live Production & Publish"),
-    getBadge: () => tr("实时看板", "Live View"),
+    group: "data",
+    getLabel: () => tr("实时产线", "Live Pipeline"),
     getHint: () => tr("点击任一任务卡、制作环节或工作站可联动筛选", "Click any task card, step, or workstation to filter"),
     kind: "native",
     aliases: ["live", "board"],
@@ -57,9 +64,9 @@ const DEFAULT_AUTOCAST_VIEW_PLUGINS: AutoCastViewPluginDescriptor[] = [
   {
     id: "pixel",
     queryValue: "pixel",
-    getLabel: () => tr("2.5D 像素工坊", "2.5D Pixel Workshop"),
-    getBadge: () => tr("像素工坊", "Pixel Studio"),
-    getHint: () => tr("等轴测像素微缩产线，点击工位或角色查看实时状态", "Isometric pixel studio; click any station or character to inspect live status"),
+    group: "spatial",
+    getLabel: () => tr("像素车间", "Pixel Floor"),
+    getHint: () => tr("等轴测像素微缩车间，点击工位或角色查看实时状态", "Isometric pixel floor; click any station or character to inspect live status"),
     kind: "iframe",
     entry: "/autocast/pixel/",
     aliases: ["2.5d", "iso"],
@@ -69,8 +76,8 @@ const DEFAULT_AUTOCAST_VIEW_PLUGINS: AutoCastViewPluginDescriptor[] = [
   {
     id: "workshop3d",
     queryValue: "3d",
-    getLabel: () => tr("3D 实景工坊", "3D Live Workshop"),
-    getBadge: () => tr("三维沙盘", "3D Diorama"),
+    group: "spatial",
+    getLabel: () => tr("3D 沙盘", "3D Diorama"),
     getHint: () => tr("拖拽旋转、滚轮缩放，点击任一工位可推近查看实时详情", "Drag to orbit, scroll to zoom, click any station to inspect"),
     kind: "iframe",
     entry: "/autocast/3d/",

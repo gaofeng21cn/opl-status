@@ -229,7 +229,7 @@ export function App() {
             href={`/autocast/pixel/${demoEnabled ? '?demo=1' : ''}`}
             target="_blank"
             rel="noopener noreferrer"
-            title="全屏打开像素工坊"
+            title="全屏打开像素车间"
           >
             <ExternalLink size={14} />
           </a>

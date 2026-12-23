@@ -1,10 +1,10 @@
 # AutoCast 可插拔视图插件规范（`opl-autocast-view/v1`）
 
 `/autocast` 页面采用**单一实时数据源（`/api/tenant/autocast/live-floor`）+ 可插拔呈现引擎**架构。内置：
-- `overview`：账号库存与流量总览
-- `factory`：实时制作与发布进度（看板）
-- `pixel`：2.5D 等轴测像素工坊（`/autocast/pixel/`，PixiJS v8，`pixi.js/unsafe-eval` 满足严格 CSP）
-- `workshop3d`：3D 实景工坊（`/autocast/3d/`，Three.js / R3F）
+- `overview`：矩阵总览
+- `factory`：实时产线
+- `pixel`：像素车间（`/autocast/pixel/`，PixiJS v8，`pixi.js/unsafe-eval` 满足严格 CSP）
+- `workshop3d`：3D 沙盘（`/autocast/3d/`，Three.js / R3F）
 
 ## 1. 共享 SDK（`factory-sdk/`）
 
