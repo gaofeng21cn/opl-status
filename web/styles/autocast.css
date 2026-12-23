@@ -201,6 +201,14 @@
   margin-top: auto;
 }
 
+.ac-progress-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  width: 100%;
+}
+
 .ac-progress-track {
   width: 100%;
   height: 6px;
@@ -210,9 +218,18 @@
   display: flex;
 }
 
+.ac-progress-track.is-segmented {
+  height: 7px;
+  gap: 1px;
+}
+
 .ac-progress-seg {
   height: 100%;
   transition: width 0.25s ease;
+}
+
+.ac-progress-seg.is-min-visible {
+  min-width: 4px;
 }
 
 .ac-seg-verified {
@@ -227,12 +244,52 @@
   background: var(--bp-accent);
 }
 
+.ac-seg-premiere {
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--bp-accent, #3b82f6) 62%, var(--bg-card)),
+    color-mix(in srgb, var(--bp-accent, #3b82f6) 62%, var(--bg-card)) 4px,
+    color-mix(in srgb, var(--bp-accent, #3b82f6) 36%, var(--bg-card)) 4px,
+    color-mix(in srgb, var(--bp-accent, #3b82f6) 36%, var(--bg-card)) 8px
+  );
+}
+
+.ac-seg-danger {
+  background: var(--down, #ef4444);
+}
+
 .ac-seg-local {
   background: #8b5cf6;
 }
 
 .ac-seg-planned {
   background: var(--idle);
+}
+
+.ac-progress-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: var(--text-muted);
+  min-width: 0;
+}
+
+.ac-seg-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.ac-seg-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
 }
 
 /* 2. Account Matrix Cards — Strict 5-Row Subgrid Alignment */
@@ -1632,6 +1689,10 @@ a.ac-mode-tab {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.ac-lf-work-card.is-newprod .ac-lf-sub-v {
+  max-width: 68%;
 }
 
 .ac-lf-sub-v.is-title {

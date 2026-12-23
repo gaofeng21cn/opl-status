@@ -3543,13 +3543,54 @@ export function normalizeV3SnapshotToLiveFloor(
     return `${lbl.displayNameEn}: ${ready} / ${a.total_active}${a.vault_pending_count === 0 ? " ✓" : ""}`;
   });
 
+  const totalSyncing = totalSwapVideo + totalSwapCover + totalRepublish;
+  const totalPremiere = totalPublishNew;
+  const totalBlocked = Number(cc.quarantined_count || 0) + Number(cc.blocked_compliance_count || 0);
+  const totalLivePublished = Number(cc.aligned_count || 0) + totalSyncing;
+  const liveAlignPct =
+    totalLivePublished > 0 ? ((Number(cc.aligned_count || 0) / totalLivePublished) * 100).toFixed(1) : "100.0";
+
   const alignSubZh = accts.map((a) => {
     const lbl = resolveV3AccountLabels(a.account_id, snap);
-    return `${lbl.displayName}：${a.aligned_count} / ${a.total_active}${a.aligned_count === a.total_active ? " ✓" : ""}`;
+    if (a.aligned_count >= a.total_active) {
+      return `${lbl.displayName}：${a.aligned_count} / ${a.total_active} ✓`;
+    }
+    const ab = a.action_breakdown || {};
+    const acctSwap =
+      Number(ab.swap_video || 0) + Number(ab.swap_cover || 0) + Number(ab.republish_deleted || 0);
+    const acctPrem = Number(ab.publish_new || 0);
+    const acctBuild = Number(a.vault_pending_count || 0);
+    const acctBlock = Number(a.quarantined_count || 0) + Number(a.blocked_compliance_count || 0);
+    const isWarmup =
+      (typeof a.warmup_daily_cap === "number" && a.warmup_daily_cap > 0) ||
+      Number(snap.warmup_status?.[a.account_id]?.daily_cap || 0) > 0;
+    const reasons: string[] = [];
+    if (acctSwap > 0) reasons.push(`换 ${acctSwap}`);
+    if (acctPrem > 0) reasons.push(isWarmup ? `养号排期 ${acctPrem}` : `排期首发 ${acctPrem}`);
+    if (acctBuild > 0) reasons.push(`待产 ${acctBuild}`);
+    if (acctBlock > 0) reasons.push(`异常 ${acctBlock}`);
+    return `${lbl.displayName}：${a.aligned_count}/${a.total_active}${reasons.length > 0 ? ` · ${reasons.join(" / ")}` : ""}`;
   });
   const alignSubEn = accts.map((a) => {
     const lbl = resolveV3AccountLabels(a.account_id, snap);
-    return `${lbl.displayNameEn}: ${a.aligned_count} / ${a.total_active}${a.aligned_count === a.total_active ? " ✓" : ""}`;
+    if (a.aligned_count >= a.total_active) {
+      return `${lbl.displayNameEn}: ${a.aligned_count} / ${a.total_active} ✓`;
+    }
+    const ab = a.action_breakdown || {};
+    const acctSwap =
+      Number(ab.swap_video || 0) + Number(ab.swap_cover || 0) + Number(ab.republish_deleted || 0);
+    const acctPrem = Number(ab.publish_new || 0);
+    const acctBuild = Number(a.vault_pending_count || 0);
+    const acctBlock = Number(a.quarantined_count || 0) + Number(a.blocked_compliance_count || 0);
+    const isWarmup =
+      (typeof a.warmup_daily_cap === "number" && a.warmup_daily_cap > 0) ||
+      Number(snap.warmup_status?.[a.account_id]?.daily_cap || 0) > 0;
+    const reasons: string[] = [];
+    if (acctSwap > 0) reasons.push(`${acctSwap} swap`);
+    if (acctPrem > 0) reasons.push(isWarmup ? `${acctPrem} warmup` : `${acctPrem} queued`);
+    if (acctBuild > 0) reasons.push(`${acctBuild} build`);
+    if (acctBlock > 0) reasons.push(`${acctBlock} blocked`);
+    return `${lbl.displayNameEn}: ${a.aligned_count}/${a.total_active}${reasons.length > 0 ? ` · ${reasons.join(" / ")}` : ""}`;
   });
 
   const swapSubZh = accts
@@ -3732,12 +3773,42 @@ export function normalizeV3SnapshotToLiveFloor(
         completed: cc.aligned_count,
         inFlight: computeInFlight + pubActiveCount,
         remaining: Math.max(0, cc.total_active - cc.aligned_count),
-        etaLabel: `对齐率 ${alignPct}% · ${tp.ep_per_hour} 集/小时`,
-        etaLabelEn: `${alignPct}% aligned · ${tp.ep_per_hour} ep/h`,
-        note: `已核验与片库母版完全一致 ${cc.aligned_count} 集，待同步或待算 ${Math.max(0, cc.total_active - cc.aligned_count)} 集`,
-        noteEn: `${cc.aligned_count} verified in parity with vault masters; ${Math.max(0, cc.total_active - cc.aligned_count)} remaining`,
+        etaLabel:
+          cc.aligned_count >= cc.total_active
+            ? "全矩阵 100% 已对齐 ✓"
+            : [
+                cc.vault_pending_count === 0 && totalBlocked === 0 ? "全库就绪" : null,
+                totalSyncing > 0 ? `换新 ${totalSyncing}` : null,
+                totalPremiere > 0 ? `排期首发 ${totalPremiere}` : null,
+                cc.vault_pending_count > 0 ? `待产 ${cc.vault_pending_count}` : null,
+                totalBlocked > 0 ? `异常 ${totalBlocked}` : null,
+              ]
+                .filter(Boolean)
+                .join(" · ") || `对齐率 ${alignPct}% · ${tp.ep_per_hour} 集/小时`,
+        etaLabelEn:
+          cc.aligned_count >= cc.total_active
+            ? "100% matrix aligned ✓"
+            : [
+                cc.vault_pending_count === 0 && totalBlocked === 0 ? "Vault ready" : null,
+                totalSyncing > 0 ? `${totalSyncing} swap` : null,
+                totalPremiere > 0 ? `${totalPremiere} scheduled` : null,
+                cc.vault_pending_count > 0 ? `${cc.vault_pending_count} build` : null,
+                totalBlocked > 0 ? `${totalBlocked} blocked` : null,
+              ]
+                .filter(Boolean)
+                .join(" · ") || `${alignPct}% aligned · ${tp.ep_per_hour} ep/h`,
+        note: `共 ${cc.total_active} 集：已线上对齐 ${cc.aligned_count} 集（已发对齐率 ${liveAlignPct}% · 含未首发总占比 ${alignPct}%），原位换新/重发 ${totalSyncing} 集，片库就绪排期首发 ${totalPremiere} 集，待生产 ${cc.vault_pending_count} 集，异常隔离 ${totalBlocked} 集`,
+        noteEn: `${cc.total_active} total: ${cc.aligned_count} aligned (${liveAlignPct}% of live, ${alignPct}% overall), ${totalSyncing} swapping/republish, ${totalPremiere} vault-ready queued for premiere, ${cc.vault_pending_count} building, ${totalBlocked} blocked`,
         subItems: alignSubZh,
         subItemsEn: alignSubEn,
+        breakdown: {
+          aligned: Number(cc.aligned_count || 0),
+          syncing: totalSyncing,
+          premiereQueued: totalPremiere,
+          vaultPending: Number(cc.vault_pending_count || 0),
+          blocked: totalBlocked,
+          livePublished: totalLivePublished,
+        },
       },
       inPlaceUpdate: {
         total: totalSwap + cc.aligned_count,

@@ -2608,4 +2608,145 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(dm?.reason).toBe("v3_health_outage");
     expect(emailSendCalls).toBe(1);
   });
+
+  it("renders segmented parity progress bar, live-only rate, legend, and account reason hints in Card 2", () => {
+    const snap = {
+      schema: "opl.autocast.dashboard_snapshot.v3",
+      schema_version: "3.1.0",
+      generated_at: "2026-12-23T11:00:00Z",
+      window_min: 60,
+      invariants_ok: true,
+      conservation_check: {
+        total_active: 1963,
+        aligned_count: 1434,
+        vault_pending_count: 0,
+        live_pending_count: 529,
+        quarantined_count: 0,
+        blocked_compliance_count: 0,
+        sum_partitions: 1963,
+        zero_duplicate_active_leases: true,
+        ok: true,
+      },
+      queue_depth: { vault_pending: 0, live_pending: 529, active_leases: 1, quarantined: 0 },
+      warmup_status: {
+        "clinician-pro": { target_unlock_date: "2026-12-23", daily_cap: 2 },
+      },
+      accounts: {
+        "clinician-pro": {
+          account_id: "clinician-pro",
+          display_name: "Dr.咩Pro",
+          display_name_en: "Dr. Mie Pro",
+          total_active: 32,
+          aligned_count: 2,
+          vault_pending_count: 0,
+          live_pending_count: 30,
+          quarantined_count: 0,
+          blocked_compliance_count: 0,
+          warmup_daily_cap: 2,
+          conservation_ok: true,
+          action_breakdown: { build_audio: 0, build_srt: 0, build_video: 0, build_cover: 0, publish_new: 30, swap_video: 0, swap_cover: 0, republish_deleted: 0 },
+        },
+        "dr-mie": {
+          account_id: "dr-mie",
+          display_name: "Dr.咩🐑",
+          display_name_en: "Dr. Mie",
+          total_active: 1443,
+          aligned_count: 1153,
+          vault_pending_count: 0,
+          live_pending_count: 290,
+          quarantined_count: 0,
+          blocked_compliance_count: 0,
+          conservation_ok: true,
+          action_breakdown: { build_audio: 0, build_srt: 0, build_video: 0, build_cover: 0, publish_new: 257, swap_video: 27, swap_cover: 0, republish_deleted: 6 },
+        },
+        "traveling-anthropologist": {
+          account_id: "traveling-anthropologist",
+          display_name: "旅行中的人类学家",
+          display_name_en: "The Traveling Anthropologist",
+          total_active: 488,
+          aligned_count: 279,
+          vault_pending_count: 0,
+          live_pending_count: 209,
+          quarantined_count: 0,
+          blocked_compliance_count: 0,
+          conservation_ok: true,
+          action_breakdown: { build_audio: 0, build_srt: 0, build_video: 0, build_cover: 0, publish_new: 208, swap_video: 0, swap_cover: 0, republish_deleted: 1 },
+        },
+      },
+      active_leases: [],
+      throughput: { window_min: 60, committed_stages: 0, published_acks: 43, ep_per_hour: 43, by_action: {} },
+      quarantined_top: [],
+      nodes: [],
+    };
+
+    const lf = normalizeV3SnapshotToLiveFloor(snap as never, "2026-12-23T11:00:00Z");
+    expect(lf).not.toBeNull();
+    if (!lf) return;
+    expect(lf.workloads.newProd.breakdown).toEqual({
+      aligned: 1434,
+      syncing: 34,
+      premiereQueued: 495,
+      vaultPending: 0,
+      blocked: 0,
+      livePublished: 1468,
+    });
+    expect(lf.workloads.newProd.etaLabel).toBe("全库就绪 · 换新 34 · 排期首发 495");
+    expect(lf.workloads.newProd.subItems).toContain("Dr.咩Pro：2/32 · 养号排期 30");
+    expect(lf.workloads.newProd.subItems).toContain("Dr.咩🐑：1153/1443 · 换 33 / 排期首发 257");
+    expect(lf.workloads.newProd.subItemsEn).toContain("Dr. Mie Pro: 2/32 · 30 warmup");
+    expect(lf.workloads.newProd.subItemsEn).toContain("Dr. Mie: 1153/1443 · 33 swap / 257 queued");
+    for (const line of lf.workloads.newProd.subItemsEn || []) {
+      expect(/[\u4e00-\u9fff]/.test(line)).toBe(false);
+    }
+    expect(/[\u4e00-\u9fff]/.test(lf.workloads.newProd.etaLabelEn || "")).toBe(false);
+    expect(/[\u4e00-\u9fff]/.test(lf.workloads.newProd.noteEn || "")).toBe(false);
+
+    const ac = {
+      schema: "opl.autocast.view.v1",
+      accounts: [],
+      series: [],
+      metrics: {
+        totalEpisodes: 1963,
+        sealedEpisodes: 1963,
+        publishedEpisodes: 1468,
+        verifiedLiveEpisodes: 1434,
+        outdatedLiveEpisodes: 34,
+        stagedPendingPublishEpisodes: 495,
+        localOnlyEpisodes: 0,
+      },
+      liveFloor: lf,
+    } as unknown as AutoCastView;
+
+    setUiLocale("zh-CN");
+    const htmlZh = buildAutoCastLiveFloorHtml(ac, {
+      viewMode: "factory",
+      liveFloorEnabled: true,
+    } as never);
+    expect(htmlZh).toContain("is-segmented");
+    expect(htmlZh).toContain("ac-seg-verified");
+    expect(htmlZh).toContain("ac-seg-outdated");
+    expect(htmlZh).toContain("ac-seg-premiere");
+    expect(htmlZh).toContain("ac-progress-legend");
+    expect(htmlZh).toContain("已发对齐 97.7%");
+    expect(htmlZh).toContain("排期 495");
+    expect(htmlZh).toContain("换新 34");
+    expect(htmlZh).toContain("养号排期 30");
+
+    setUiLocale("en");
+    const htmlEn = buildAutoCastLiveFloorHtml(ac, {
+      viewMode: "factory",
+      liveFloorEnabled: true,
+    } as never);
+    expect(htmlEn).toContain("97.7% live");
+    expect(htmlEn).toContain("495 queued");
+    expect(htmlEn).toContain("34 swap");
+    expect(htmlEn).toContain("30 warmup");
+    // Ensure Card 2 English markup itself contains no CJK characters
+    const card2Start = htmlEn.indexOf('data-lf-cat="new_prod"');
+    const card3Start = htmlEn.indexOf('data-lf-cat="in_place_update"');
+    expect(card2Start).toBeGreaterThan(-1);
+    expect(card3Start).toBeGreaterThan(card2Start);
+    expect(/[\u4e00-\u9fff]/.test(htmlEn.slice(card2Start, card3Start))).toBe(false);
+    setUiLocale("zh-CN");
+  });
 });
