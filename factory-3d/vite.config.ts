@@ -81,6 +81,11 @@ export default defineConfig({
   root: __dirname,
   base: '/autocast/3d/',
   publicDir: path.resolve(__dirname, 'public'),
+  resolve: {
+    alias: {
+      '@factory-sdk': path.resolve(__dirname, '../factory-sdk'),
+    },
+  },
   plugins: [react(), localDevSnapshotProxyPlugin()],
   server: {
     host: '127.0.0.1',

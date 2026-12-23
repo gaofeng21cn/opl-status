@@ -711,18 +711,21 @@ export async function handleWorkerFetch(
       });
     }
 
-    if ((method === "GET" || method === "HEAD") && path === "/autocast/3d") {
+    const staticViewRoots = ["/autocast/3d", "/autocast/pixel"];
+    if ((method === "GET" || method === "HEAD") && staticViewRoots.includes(path)) {
       return new Response(null, {
         status: 302,
-        headers: { Location: `/autocast/3d/${url.search}` },
+        headers: { Location: `${path}/${url.search}` },
       });
     }
 
-    if ((method === "GET" || method === "HEAD") && path.startsWith("/autocast/3d/") && env.ASSETS) {
-      const assetReq =
-        path === "/autocast/3d/"
-          ? new Request(`${url.origin}/autocast/3d/index.html`, { method, headers: request.headers })
-          : request;
+    if (
+      (method === "GET" || method === "HEAD") &&
+      (path.startsWith("/autocast/3d/") || path.startsWith("/autocast/pixel/") || path.startsWith("/autocast/views/")) &&
+      env.ASSETS
+    ) {
+      const normalizedPath = path.endsWith("/") ? `${path}index.html` : path;
+      const assetReq = new Request(`${url.origin}${normalizedPath}`, { method, headers: request.headers });
       const assetResp = await env.ASSETS.fetch(assetReq).catch(() => null);
       if (assetResp && (assetResp.status === 200 || assetResp.status === 304)) {
         const isImmutable = path.includes("/assets/") || path.includes("/models/");

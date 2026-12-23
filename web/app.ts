@@ -263,12 +263,12 @@ let newSpaceFormNotice = "";
 let privateMenuOpen = false;
 let accountMenuOpen = false;
 
-function parseInitialAutoCastMode(): "overview" | "factory" | "workshop3d" {
+import { resolveAutoCastViewPlugin } from "./views/autocast-view-registry.ts";
+
+function parseInitialAutoCastMode(): string {
   try {
     const viewParam = new URLSearchParams(window.location.search).get("view");
-    if (viewParam === "factory") return "factory";
-    if (viewParam === "3d") return "workshop3d";
-    return "overview";
+    return resolveAutoCastViewPlugin(viewParam).id;
   } catch {
     return "overview";
   }
@@ -1741,6 +1741,11 @@ function resolveCurrentThemeFor3d(): "light" | "dark" {
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
+function isActiveAutoCastPluginIframe(): boolean {
+  const mode = autoCastState.viewMode ?? "overview";
+  return resolveAutoCastViewPlugin(mode).kind === "iframe";
+}
+
 function postToWorkshop3dIframe(message: Record<string, unknown>): void {
   const iframe = appRoot.querySelector<HTMLIFrameElement>(".ac-3d-iframe");
   if (!iframe?.contentWindow) return;
@@ -1752,8 +1757,18 @@ function postToWorkshop3dIframe(message: Record<string, unknown>): void {
 }
 
 function syncAllStateToWorkshop3d(): void {
-  postToWorkshop3dIframe({ type: "opl-3d-theme", theme: resolveCurrentThemeFor3d() });
-  const snap = currentData?.autoCast?.liveFloor?.v3Snapshot;
+  const theme = resolveCurrentThemeFor3d();
+  const snap = currentData?.autoCast?.liveFloor?.v3Snapshot ?? null;
+  postToWorkshop3dIframe({
+    protocol: "opl-autocast-view/v1",
+    source: "opl-autocast-host",
+    type: "opl-autocast-sync",
+    viewId: autoCastState.viewMode ?? "overview",
+    visible: currentView === "autocast" && isActiveAutoCastPluginIframe(),
+    theme,
+    snapshot: snap,
+  });
+  postToWorkshop3dIframe({ type: "opl-3d-theme", theme });
   if (snap) {
     postToWorkshop3dIframe({ type: "opl-3d-snapshot", snapshot: snap });
   }
@@ -1763,7 +1778,7 @@ if (typeof window !== "undefined") {
   window.addEventListener("message", (ev: MessageEvent) => {
     if (ev.origin !== window.location.origin) return;
     const msg = ev.data as { type?: string } | null;
-    if (msg?.type === "opl-3d-ready") {
+    if (msg?.type === "opl-3d-ready" || msg?.type === "opl-autocast-view-ready") {
       syncAllStateToWorkshop3d();
     }
   });
@@ -1772,16 +1787,16 @@ if (typeof window !== "undefined") {
 initThemeToggle(themeToggle);
 if (typeof MutationObserver !== "undefined") {
   const themeObserver = new MutationObserver(() => {
-    if (currentView === "autocast" && autoCastState.viewMode === "workshop3d") {
-      postToWorkshop3dIframe({ type: "opl-3d-theme", theme: resolveCurrentThemeFor3d() });
+    if (currentView === "autocast" && isActiveAutoCastPluginIframe()) {
+      syncAllStateToWorkshop3d();
     }
   });
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 }
 if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
-    if (currentView === "autocast" && autoCastState.viewMode === "workshop3d") {
-      postToWorkshop3dIframe({ type: "opl-3d-theme", theme: resolveCurrentThemeFor3d() });
+    if (currentView === "autocast" && isActiveAutoCastPluginIframe()) {
+      syncAllStateToWorkshop3d();
     }
   });
 }
@@ -2050,12 +2065,21 @@ function applyIncomingLiveFloor(
   if (!changed || currentView !== "autocast" || document.hidden) return;
   const activeTag = document.activeElement?.tagName ?? "";
   if (activeTag === "INPUT" || activeTag === "TEXTAREA") return;
-  if (autoCastState.viewMode === "workshop3d") {
+  if (isActiveAutoCastPluginIframe()) {
     const snap =
       "v3Snapshot" in incoming && incoming.v3Snapshot
         ? incoming.v3Snapshot
         : currentData.autoCast.liveFloor?.v3Snapshot;
     if (snap) {
+      postToWorkshop3dIframe({
+        protocol: "opl-autocast-view/v1",
+        source: "opl-autocast-host",
+        type: "opl-autocast-sync",
+        viewId: autoCastState.viewMode ?? "overview",
+        visible: true,
+        theme: resolveCurrentThemeFor3d(),
+        snapshot: snap,
+      });
       postToWorkshop3dIframe({ type: "opl-3d-snapshot", snapshot: snap });
     }
     return;
