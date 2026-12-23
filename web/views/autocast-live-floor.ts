@@ -1084,9 +1084,9 @@ interface PendingEpisodeRow {
   actionCls: string;
 }
 
-function resolveEpisodePendingAction(ep: AutoCastReconciledEpisode): string {
+function resolveEpisodePendingAction(ep: AutoCastReconciledEpisode, seriesMediaKind?: string): string {
   if (ep.pendingAction) return ep.pendingAction;
-  if (ep.stage === "live_outdated") return "swap_video";
+  if (ep.stage === "live_outdated") return seriesMediaKind === "image_carousel" ? "swap_carousel" : "swap_video";
   if (ep.stage === "staged_pending_publish") return "publish_new";
   if (ep.stage === "local_sealed_only") return "build_video";
   return "build_video";
@@ -1114,7 +1114,7 @@ function buildPendingQueueDrilldownHtml(
     const acctDisp = resolveAccountDisplay(ac, v3, aid).label;
     for (const ep of s.episodes || []) {
       if (ep.stage === "live_verified") continue;
-      const actKey = resolveEpisodePendingAction(ep);
+      const actKey = resolveEpisodePendingAction(ep, s.mediaKind);
       countsByAction.set(actKey, (countsByAction.get(actKey) || 0) + 1);
       if (activeAct && actKey !== activeAct) continue;
       if (searchLower) {
