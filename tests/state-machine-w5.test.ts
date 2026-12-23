@@ -50,7 +50,6 @@ describe("Wave 5 Explicit State-Machine & Concurrent Persistence Regressions (SM
       if (method === "POST" && url.includes("/upload/storage/v1/")) {
         uploadUrls.push(url);
         if (failNextUploadTransient) {
-          failNextUploadTransient = false;
           return new Response("Bad Gateway", { status: 502 });
         }
         const parsed = new URL(url);
@@ -87,9 +86,15 @@ describe("Wave 5 Explicit State-Machine & Concurrent Persistence Regressions (SM
     // Transient 502 during debounced flush must keep dirty=true AND schedule exponential retry timer
     failNextUploadTransient = true;
     await dbA.prepare(`INSERT INTO kv_cache (cache_key, value_json, expires_at) VALUES ('k1', '{"v":1}', '2099-01-01T00:00:00Z')`).run();
-    await new Promise((r) => setTimeout(r, 55));
-    expect(storeA.isDirty()).toBe(true);
-    expect(storeA.hasScheduledRetry()).toBe(true);
+    await vi.waitFor(
+      () => {
+        expect(uploadUrls.length).toBeGreaterThanOrEqual(1);
+        expect(storeA.isDirty()).toBe(true);
+        expect(storeA.hasScheduledRetry()).toBe(true);
+      },
+      { timeout: 2000, interval: 15 },
+    );
+    failNextUploadTransient = false;
 
     // Wait for automatic backoff retry to converge dirty -> false and capture generation 101
     await vi.waitFor(

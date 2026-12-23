@@ -30,7 +30,7 @@ describe("probeSingleHttpService timing isolation from DoH checks", () => {
     const fetchImpl = async (input: string | URL | Request) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (url.startsWith("https://cloudflare-dns.com/dns-query")) {
-        await delay(220);
+        await delay(350);
         return new Response(
           JSON.stringify({
             Status: 0,
@@ -50,12 +50,12 @@ describe("probeSingleHttpService timing isolation from DoH checks", () => {
     const rec = await probeSingleHttpService(SAMPLE_SERVICE, "2026-12-16T00:00:00.000Z", { fetchImpl });
     const wallElapsed = Date.now() - wallStart;
 
-    expect(wallElapsed).toBeGreaterThanOrEqual(180);
+    expect(wallElapsed).toBeGreaterThanOrEqual(300);
     expect(rec.ok).toBe(true);
     expect(rec.state).toBe("operational");
     expect(rec.statusCode).toBe(200);
     expect(rec.latencyMs).toBeGreaterThanOrEqual(1);
-    expect(rec.latencyMs).toBeLessThan(140);
+    expect(rec.latencyMs).toBeLessThan(wallElapsed - 150);
     expect(rec.detail.dnsDrift).toBe(false);
     expect(rec.detail.dnsResolvedIps).toEqual(["198.51.100.10"]);
   });
@@ -86,7 +86,7 @@ describe("probeSingleHttpService timing isolation from DoH checks", () => {
     const fetchImpl = async (input: string | URL | Request) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (url.startsWith("https://cloudflare-dns.com/dns-query")) {
-        await delay(220);
+        await delay(350);
         return new Response(
           JSON.stringify({
             Status: 0,
@@ -99,11 +99,14 @@ describe("probeSingleHttpService timing isolation from DoH checks", () => {
       throw new Error("connection refused");
     };
 
+    const wallStart = Date.now();
     const rec = await probeSingleHttpService(SAMPLE_SERVICE, "2026-12-16T00:00:00.000Z", { fetchImpl });
+    const wallElapsed = Date.now() - wallStart;
+    expect(wallElapsed).toBeGreaterThanOrEqual(300);
     expect(rec.ok).toBe(false);
     expect(rec.state).toBe("outage");
     expect(rec.statusCode).toBe(0);
-    expect(rec.latencyMs).toBeLessThan(140);
+    expect(rec.latencyMs).toBeLessThan(wallElapsed - 150);
     expect(rec.detail.dnsDrift).toBe(false);
     expect(rec.detail.dnsResolvedIps).toEqual(["198.51.100.10"]);
   });
