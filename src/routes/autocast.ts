@@ -1354,7 +1354,7 @@ function resolveV3Health(v3: AutoCastV3DashboardSnapshot): {
     state: "operational",
     headline: `V3 状态中枢运行平稳 · 近 ${tp.window_min} 分钟落盘 ${tp.committed_stages} / 发布回执 ${tp.published_acks}（${dualZh}）`,
     headlineEn: `V3 State Hub healthy · ${tp.committed_stages} commits / ${tp.published_acks} publish acks in ${tp.window_min}m (${dualEn})`,
-    subheadline: `守恒恒等 ${cc.aligned_count}/${cc.total_active} 已对齐 · 库待算 ${cc.vault_pending_count} · 平台待同步 ${cc.live_pending_count} · 隔离 ${cc.quarantined_count}`,
+    subheadline: `守恒恒等 ${cc.aligned_count}/${cc.total_active} 已对齐 · 待制作 ${cc.vault_pending_count} · 平台待同步 ${cc.live_pending_count} · 隔离 ${cc.quarantined_count}`,
     subheadlineEn: `Conserved ${cc.aligned_count}/${cc.total_active} aligned · Vault pending ${cc.vault_pending_count} · Live pending ${cc.live_pending_count} · Quarantined ${cc.quarantined_count}`,
     reasons: [],
   };
@@ -3399,11 +3399,38 @@ export function normalizeV3SnapshotToLiveFloor(
     if (dedupedFinishedEvents.length >= 24) break;
   }
 
+  const alignedEpisodeKeys = new Set<string>();
+  const alignedNoteIds = new Set<string>();
+  for (const s of snap.overview?.series || []) {
+    for (const ep of s.episodes || []) {
+      if (ep.st === "live_verified") {
+        alignedEpisodeKeys.add(`${s.account_id}:${s.series_id}:${ep.id}`);
+        if (ep.nid) alignedNoteIds.add(String(ep.nid));
+      }
+    }
+  }
+
   const recentFinished: AutoCastLiveFloorEpisode[] = dedupedFinishedEvents.map((ev) => {
     const meta = mapV3ActionToStageMeta(ev.action_kind, {
       liveState: ev.live_state,
       noteId: ev.note_id,
     });
+    const isFailureEv = ev.event_type === "failed" || ev.event_type === "quarantined";
+    const isCoverSealed =
+      !isFailureEv &&
+      (hasExplicitSealed || ev.cover_fresh === true || ev.action_kind === "build_cover" || ev.event_type === "published_ack");
+    const isLiveAligned =
+      !isFailureEv &&
+      (ev.event_type === "published_ack" ||
+        ev.next_action === "aligned" ||
+        alignedEpisodeKeys.has(String(ev.episode_key || "")) ||
+        (Boolean(ev.note_id) && ev.next_action == null && alignedNoteIds.has(String(ev.note_id))));
+    const resolvedStageIndex = isLiveAligned ? 8 : isCoverSealed ? Math.max(meta.stageIndex, 7) : meta.stageIndex;
+    const resolvedStageId = isLiveAligned
+      ? "publish"
+      : resolvedStageIndex === 7 && meta.stageIndex < 7
+        ? "cover"
+        : meta.stageId;
     const acctLbl = resolveV3AccountLabels(ev.account_id, snap);
     const durStr = typeof ev.duration_ms === "number" ? `${(ev.duration_ms / 1000).toFixed(1)}s` : "";
     const detailZh = [meta.label, durStr, ev.note_id ? `笔记 ${ev.note_id.slice(0, 8)}` : ""].filter(Boolean).join(" · ");
@@ -3419,11 +3446,11 @@ export function normalizeV3SnapshotToLiveFloor(
       episodeTitleEn: ev.title || ev.episode_key,
       category: meta.cat,
       nodeId: normalizeV3LogicalNodeId(String(ev.worker_node || "WS-M5")),
-      stageIndex: meta.stageIndex,
-      stageId: meta.stageId,
+      stageIndex: resolvedStageIndex,
+      stageId: resolvedStageId,
       stepLabel: meta.label,
       stepLabelEn: meta.labelEn,
-      status: ev.event_type === "failed" || ev.event_type === "quarantined" ? "attention" : "sealed",
+      status: isFailureEv ? "attention" : "sealed",
       startedAt: ev.created_at,
       qaScore50: typeof ev.qa_score === "number" ? ev.qa_score : null,
       noteId: ev.note_id || null,

@@ -1993,6 +1993,8 @@ export interface AutoCastV3RecentEvent {
   qa_score?: number | null;
   note_id?: string | null;
   live_state?: string | null;
+  cover_fresh?: boolean | null;
+  next_action?: string | null;
   created_at: string;
 }
 

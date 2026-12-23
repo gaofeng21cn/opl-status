@@ -904,20 +904,51 @@ function buildV3StatePlanePanelHtml(
           : `<span class="ac-lf-acct-rt-pill is-idle">${esc(tr("待命", "Standby"))}</span>`;
 
       const acctEd = v3.edition_telemetry?.accounts?.[a.account_id];
-      const headCode = acctEd?.headTargetEditionCode || (acctEd?.headTargetEdition ? `Std ${acctEd.headTargetEdition}` : "");
-      const editionTag =
-        acctEd && acctEd.totalAnimations > 0 && headCode
-          ? `<span class="ac-lf-mini-pill ${acctEd.vaultBelowHeadCount === 0 ? "is-edition-head" : "is-edition"} tabular">${esc(`${headCode} ${acctEd.vaultAtHeadCount}/${acctEd.totalAnimations}`)}</span>`
+      const headEdStr = String(acctEd?.headTargetEdition || "").trim();
+      const headCode = acctEd?.headTargetEditionCode || (headEdStr ? `Std ${headEdStr}` : "");
+      const editionTags = (() => {
+        if (!acctEd || !(acctEd.totalAnimations > 0) || !headCode) return "";
+        const pills: string[] = [
+          `<span class="ac-lf-mini-pill ${acctEd.vaultBelowHeadCount === 0 ? "is-edition-head" : "is-edition"} tabular">${esc(`${headCode} ${acctEd.vaultAtHeadCount}/${acctEd.totalAnimations}`)}</span>`,
+        ];
+        const byEd = acctEd.vaultByEdition || {};
+        const lowerEntries = Object.entries(byEd)
+          .filter(([edKey, cnt]) => Number(cnt) > 0 && edKey !== headEdStr && `Std ${edKey}` !== headCode)
+          .sort(([aKey], [bKey]) => bKey.localeCompare(aKey, undefined, { numeric: true }));
+        for (const [edKey, cnt] of lowerEntries) {
+          const lbl = edKey.startsWith("0.0") ? tr("待封存", "Unsealed") : `Std ${edKey}`;
+          pills.push(`<span class="ac-lf-mini-pill is-edition tabular">${esc(`${lbl} ${cnt}`)}</span>`);
+        }
+        return pills.join("");
+      })();
+
+      const buildAud = Number(ab.build_audio || 0);
+      const buildSrt = Number(ab.build_srt || 0);
+      const buildVid = Number(ab.build_video || 0);
+      const buildCov = Number(ab.build_cover || 0);
+      const buildStageSum = buildAud + buildSrt + buildVid + buildCov;
+      const buildPendingTags =
+        a.vault_pending_count > 0
+          ? buildStageSum > 0
+            ? [
+                buildAud > 0 ? `<span class="ac-lf-mini-pill is-build tabular">${esc(tr(`待配音 ${buildAud}`, `Voice ${buildAud}`))}</span>` : "",
+                buildSrt > 0 ? `<span class="ac-lf-mini-pill is-build tabular">${esc(tr(`待字幕 ${buildSrt}`, `Sub ${buildSrt}`))}</span>` : "",
+                buildVid > 0 ? `<span class="ac-lf-mini-pill is-build tabular">${esc(tr(`待渲染 ${buildVid}`, `Render ${buildVid}`))}</span>` : "",
+                buildCov > 0 ? `<span class="ac-lf-mini-pill is-build tabular">${esc(tr(`待封面 ${buildCov}`, `Cover ${buildCov}`))}</span>` : "",
+              ]
+                .filter(Boolean)
+                .join("")
+            : `<span class="ac-lf-mini-pill is-build tabular">${esc(tr(`待制作 ${a.vault_pending_count}`, `Build ${a.vault_pending_count}`))}</span>`
           : "";
 
       const actionTags = [
-        editionTag,
+        editionTags,
         swapVid > 0 ? `<span class="ac-lf-mini-pill is-swap tabular">${esc(tr(`换视频 ${swapVid}`, `Video ${swapVid}`))}</span>` : "",
         swapCov > 0 ? `<span class="ac-lf-mini-pill is-cover tabular">${esc(tr(`换封面 ${swapCov}`, `Cover ${swapCov}`))}</span>` : "",
         swapCar > 0 ? `<span class="ac-lf-mini-pill is-swap tabular">${esc(tr(`换图文 ${swapCar}`, `Carousel ${swapCar}`))}</span>` : "",
         pubNew > 0 ? `<span class="ac-lf-mini-pill is-prem tabular">${esc(tr(`待首发 ${pubNew}`, `Premiere ${pubNew}`))}</span>` : "",
         repub > 0 ? `<span class="ac-lf-mini-pill is-repub tabular">${esc(tr(`重发 ${repub}`, `Republish ${repub}`))}</span>` : "",
-        a.vault_pending_count > 0 ? `<span class="ac-lf-mini-pill is-build tabular">${esc(tr(`库待算 ${a.vault_pending_count}`, `Vault ${a.vault_pending_count}`))}</span>` : "",
+        buildPendingTags,
       ]
         .filter(Boolean)
         .join("");
@@ -925,8 +956,8 @@ function buildV3StatePlanePanelHtml(
       const tipLines = [
         tr(`内部编号（ID）：${a.account_id}`, `Internal ID: ${a.account_id}`),
         tr(
-          `对齐进度：${a.aligned_count} / ${a.total_active}（${pct}%） · 库待算 ${a.vault_pending_count} · 平台待同步 ${a.live_pending_count}`,
-          `Aligned: ${a.aligned_count} / ${a.total_active} (${pct}%) · Vault ${a.vault_pending_count} · Live ${a.live_pending_count}`,
+          `对齐进度：${a.aligned_count} / ${a.total_active}（${pct}%） · 待制作 ${a.vault_pending_count} · 平台待同步 ${a.live_pending_count}`,
+          `Aligned: ${a.aligned_count} / ${a.total_active} (${pct}%) · Build ${a.vault_pending_count} · Live ${a.live_pending_count}`,
         ),
         acctEd && acctEd.totalAnimations > 0
           ? tr(
@@ -952,7 +983,7 @@ function buildV3StatePlanePanelHtml(
           </div>
           <div class="ac-lf-v3-acct-metrics tabular">
             <span><strong>${a.aligned_count}</strong> / ${a.total_active} ${esc(tr("已对齐", "aligned"))}</span>
-            <span class="ac-lf-v3-acct-sub">${esc(tr(`库待算 ${a.vault_pending_count} · 待同步 ${a.live_pending_count}`, `Vault ${a.vault_pending_count} · Live ${a.live_pending_count}`))}</span>
+            <span class="ac-lf-v3-acct-sub">${esc(tr(`待制作 ${a.vault_pending_count} · 待同步 ${a.live_pending_count}`, `Build ${a.vault_pending_count} · Live ${a.live_pending_count}`))}</span>
           </div>
           <div class="ac-progress-track">
             <div class="ac-progress-seg ac-seg-verified" style="width:${pct}%"></div>
@@ -1042,8 +1073,8 @@ function buildV3StatePlanePanelHtml(
             ${esc(
               v3.invariants_ok
                 ? tr(
-                    `守恒恒等 · ${cc.aligned_count} 对齐 + ${cc.vault_pending_count} 库待算 + ${cc.live_pending_count} 待同步 + ${cc.quarantined_count} 隔离 = ${cc.total_active}`,
-                    `Conserved · ${cc.aligned_count} aligned + ${cc.vault_pending_count} vault + ${cc.live_pending_count} live + ${cc.quarantined_count} quarantined = ${cc.total_active}`,
+                    `守恒恒等 · ${cc.aligned_count} 对齐 + ${cc.vault_pending_count} 待制作 + ${cc.live_pending_count} 待同步 + ${cc.quarantined_count} 隔离 = ${cc.total_active}`,
+                    `Conserved · ${cc.aligned_count} aligned + ${cc.vault_pending_count} build + ${cc.live_pending_count} live + ${cc.quarantined_count} quarantined = ${cc.total_active}`,
                   )
                 : tr("守恒不变量异常！", "Invariant Drift!"),
             )}
@@ -1278,7 +1309,7 @@ function buildPendingQueueDrilldownHtml(
         <h2>
           <span>${esc(tr(`待处理与待同步队列明细（${rows.length} 集 · ${groups.length} 个专题）`, `Pending Queue Breakdown (${rows.length} items · ${groups.length} series)`))}</span>
           ${infoTipHtml(tr("队列下钻说明", "Queue Drill-down Guide"), [
-            tr("此处完整列出尚未与片库定版完全对齐的每一集（含原位换视频、原位换封面、原位换图文、新片待首发、重发修复及库待算），点击任一专题可展开单集明细。", "Lists every episode not yet aligned with its vault master (video swaps, cover swaps, carousel swaps, premieres, republish repairs, and builds). Click any series to expand episodes."),
+            tr("此处完整列出尚未与片库定版完全对齐的每一集（含原位换视频、原位换封面、原位换图文、新片待首发、重发修复及待制作），点击任一专题可展开单集明细。", "Lists every episode not yet aligned with its vault master (video swaps, cover swaps, carousel swaps, premieres, republish repairs, and builds). Click any series to expand episodes."),
           ])}
         </h2>
         <div class="ac-lf-queue-search-wrap">
@@ -1644,10 +1675,10 @@ export function buildAutoCastLiveFloorHtml(
             <span class="ac-lf-title-text">${esc(isV3Floor ? tr("1 · 片库生产与重算", "1 · Vault Production") : tr("1 · 旧片升级重做", "1 · Legacy Video Remakes"))}</span>
             ${infoTipHtml(isV3Floor ? tr("片库生产与重算说明", "Vault Production Scope") : tr("旧片升级重做说明", "Video & Voice Remake Scope"), [remakeReason, remakeEtaFull])}
           </span>
-          <span class="badge ${wl.remake.inFlight > 0 ? "badge-ok" : wl.remake.remaining === 0 ? "badge-ok" : "badge-neutral"}">${esc(wl.remake.inFlight > 0 ? tr(`运行中 ${wl.remake.inFlight} 集`, `${wl.remake.inFlight} active`) : wl.remake.remaining === 0 ? tr("全部就绪 ✓", "All ready ✓") : tr("待算队列", "Queued"))}</span>
+          <span class="badge ${wl.remake.inFlight > 0 ? "badge-ok" : wl.remake.remaining === 0 ? "badge-ok" : "badge-neutral"}">${esc(wl.remake.inFlight > 0 ? tr(`运行中 ${wl.remake.inFlight} 集`, `${wl.remake.inFlight} active`) : wl.remake.remaining === 0 ? tr("全部就绪 ✓", "All ready ✓") : tr("排队待制", "Queued"))}</span>
         </div>
         <div class="ac-lf-kpi-row tabular">
-          <span class="ac-lf-kpi-main">${esc(isV3Floor && wl.remake.remaining === 0 ? tr("待算 0 集 ✓", "0 pending ✓") : tr(`还剩 ${wl.remake.remaining} 集`, `${wl.remake.remaining} left`))}</span>
+          <span class="ac-lf-kpi-main">${esc(isV3Floor && wl.remake.remaining === 0 ? tr("待制作 0 集 ✓", "0 pending ✓") : tr(`还剩 ${wl.remake.remaining} 集`, `${wl.remake.remaining} left`))}</span>
           <span class="ac-lf-kpi-sub">${esc(tr(`已完成 ${wl.remake.completed} / ${wl.remake.total}`, `${wl.remake.completed} / ${wl.remake.total} done`))}</span>
         </div>
         <div class="ac-lf-eta-row">

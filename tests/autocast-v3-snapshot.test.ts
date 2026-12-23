@@ -208,7 +208,8 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     setUiLocale("zh-CN");
     const htmlZh = buildAutoCastLiveFloorHtml(acView, state);
     expect(htmlZh).toContain("ac-lf-v3-conservation-card");
-    expect(htmlZh).toContain("守恒恒等 · 60 对齐 + 15 库待算 + 25 待同步 + 0 隔离 = 100");
+    expect(htmlZh).toContain("守恒恒等 · 60 对齐 + 15 待制作 + 25 待同步 + 0 隔离 = 100");
+    expect(htmlZh).not.toContain("库待算");
     expect(htmlZh).toContain("吞吐 42 集/小时（近 60m 完成 18 · 回执 24）");
     expect(htmlZh).toContain("首发储备 32/32 (2026-12-23)");
     expect(htmlZh).toContain("全链路 8 个生产环节实时分布");
@@ -223,7 +224,7 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     setUiLocale("en");
     const htmlEn = buildAutoCastLiveFloorHtml(acView, state);
     expect(htmlEn).toContain("ac-lf-v3-conservation-card");
-    expect(htmlEn).toContain("Conserved · 60 aligned + 15 vault + 25 live + 0 quarantined = 100");
+    expect(htmlEn).toContain("Conserved · 60 aligned + 15 build + 25 live + 0 quarantined = 100");
     expect(htmlEn).toContain("Throughput 42 ep/h (60m commits 18 · acks 24)");
     expect(htmlEn).toContain("Launch Reserve 32/32 (2026-12-23)");
     expect(htmlEn).toContain("8-Stage End-to-End Pipeline Live Status");
@@ -338,7 +339,7 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
         state: "operational",
         headline: "V3 状态中枢运行平稳 · 近 60 分钟落盘 18 / 发布回执 24（42 集/小时）",
         headline_en: "V3 State Hub healthy · 18 commits / 24 publish acks in 60m (42 ep/h)",
-        subheadline: "守恒恒等 60/100 已对齐 · 库待算 15 · 平台待同步 25 · 隔离 0",
+        subheadline: "守恒恒等 60/100 已对齐 · 待制作 15 · 平台待同步 25 · 隔离 0",
         subheadline_en: "Conserved 60/100 aligned · Vault pending 15 · Live pending 25 · Quarantined 0",
         reasons: [],
       },
@@ -495,7 +496,7 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
         state: "operational",
         headline: "V3 状态中枢运行平稳 · 近 60 分钟落盘 18 / 发布回执 24（42 集/小时）",
         headline_en: "V3 State Hub healthy · 18 commits / 24 publish acks in 60m (42 ep/h)",
-        subheadline: "守恒恒等 60/100 已对齐 · 库待算 15 · 平台待同步 25 · 隔离 0",
+        subheadline: "守恒恒等 60/100 已对齐 · 待制作 15 · 平台待同步 25 · 隔离 0",
         subheadline_en: "Conserved 60/100 aligned · Vault pending 15 · Live pending 25 · Quarantined 0",
         reasons: [],
       },
@@ -507,7 +508,7 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
       overallState: "operational",
       headline: "V3 状态中枢运行平稳 · 近 60 分钟落盘 18 / 发布回执 24（42 集/小时）",
       headlineEn: "V3 State Hub healthy · 18 commits / 24 publish acks in 60m (42 ep/h)",
-      subheadline: "守恒恒等 60/100 已对齐 · 库待算 15 · 平台待同步 25 · 隔离 0",
+      subheadline: "守恒恒等 60/100 已对齐 · 待制作 15 · 平台待同步 25 · 隔离 0",
       subheadlineEn: "Conserved 60/100 aligned · Vault pending 15 · Live pending 25 · Quarantined 0",
       staleRunningMinutes: 20,
       prodSyncMinutes: null,
@@ -606,7 +607,7 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
         state: "operational",
         headline: "V3 状态中枢运行平稳 · 近 60 分钟落盘 18 / 发布回执 24（42 集/小时）",
         headline_en: "V3 State Hub healthy · 18 commits / 24 publish acks in 60m (42 ep/h)",
-        subheadline: "守恒恒等 60/100 已对齐 · 库待算 15 · 平台待同步 25 · 隔离 0",
+        subheadline: "守恒恒等 60/100 已对齐 · 待制作 15 · 平台待同步 25 · 隔离 0",
         subheadline_en: "Conserved 60/100 aligned · Vault pending 15 · Live pending 25 · Quarantined 0",
         reasons: [],
       },
@@ -3149,5 +3150,144 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     const lfIdle = normalizeV3SnapshotToLiveFloor(idleComputeSnap as never, hbIso);
     expect(lfIdle?.workloads.remake.etaLabel).toBe("成片 0 集/时 · 工序 0 次/时");
     expect(lfIdle?.workloads.remake.etaLabelEn).toBe("0 ep/h · 0 stages/h");
+  });
+
+  it("checks off Cover and Publish steps on recent_sealed items and renders multi-edition + stage-specific build pills", () => {
+    const base = buildSampleV3Snapshot() as unknown as import("../src/types.ts").AutoCastV3DashboardSnapshot;
+    const baseAccounts = base.accounts || {};
+    const snap = {
+      ...base,
+      accounts: {
+        ...baseAccounts,
+        "dr-mie": {
+          ...(baseAccounts["dr-mie"] || {}),
+          account_id: "dr-mie",
+          conservation_ok: true,
+          total_active: 1443,
+          aligned_count: 1280,
+          vault_pending_count: 93,
+          live_pending_count: 70,
+          action_breakdown: {
+            build_audio: 93,
+            build_srt: 0,
+            build_video: 0,
+            build_cover: 0,
+            swap_video: 2,
+            publish_new: 68,
+          },
+        },
+      },
+      recent_sealed: [
+        {
+          event_id: 901,
+          episode_key: "traveling-anthropologist:senses_s01:01_ice_trade",
+          account_id: "traveling-anthropologist",
+          series_id: "senses_s01",
+          series_display_name: "感官与黑夜的人类学",
+          title: "用帆船把北美冬天的冰块卖到赤道印度",
+          action_kind: "build_video",
+          event_type: "committed",
+          worker_node: "PUB-03",
+          duration_ms: 119400,
+          qa_score: 50.0,
+          note_id: "6b26e77e000000002903ed21",
+          live_state: "published",
+          cover_fresh: true,
+          next_action: "aligned",
+          created_at: "2026-12-23T20:00:00Z",
+        },
+        {
+          event_id: 902,
+          episode_key: "dr-mie:hypertension:07_keep_the_medicine",
+          account_id: "dr-mie",
+          series_id: "hypertension",
+          series_display_name: "高血压临床剧场",
+          title: "血压正常了能停药吗",
+          action_kind: "build_video",
+          event_type: "committed",
+          worker_node: "WS-M4MAX",
+          duration_ms: 88400,
+          qa_score: 50.0,
+          note_id: "6b216c51000000000b03afb1",
+          live_state: "published",
+          cover_fresh: true,
+          next_action: "swap_video",
+          created_at: "2026-12-23T21:00:00Z",
+        },
+      ],
+      edition_telemetry: {
+        schema: "opl.production_edition_telemetry.v1",
+        generatedAt: "2026-12-23T21:05:00Z",
+        targetEdition: "2.4",
+        headTargetEdition: "2.7",
+        headTargetEditionCode: "Std 2.7",
+        totalAnimations: 1443,
+        vaultAtTargetCount: 1443,
+        vaultBelowTargetCount: 0,
+        vaultAtHeadCount: 1280,
+        vaultBelowHeadCount: 163,
+        accounts: {
+          "dr-mie": {
+            targetEdition: "2.4",
+            headTargetEdition: "2.7",
+            headTargetEditionCode: "Std 2.7",
+            totalAnimations: 1443,
+            vaultAtTargetCount: 1443,
+            vaultBelowTargetCount: 0,
+            vaultAtTargetPct: 100,
+            vaultAtHeadCount: 1280,
+            vaultBelowHeadCount: 163,
+            vaultByEdition: { "2.7": 1280, "2.6": 163 },
+          },
+        },
+      },
+    };
+    const lf = normalizeV3SnapshotToLiveFloor(snap as never, "2026-12-23T21:05:00Z")!;
+    const finished = lf.activeEpisodes.filter((e) => e.status === "sealed");
+    const alignedEp = finished.find((e) => e.key === "ev:901")!;
+    const swapPendingEp = finished.find((e) => e.key === "ev:902")!;
+    expect(alignedEp.stageIndex).toBe(8);
+    expect(swapPendingEp.stageIndex).toBe(7);
+
+    setUiLocale("zh-CN");
+    const htmlZh = buildAutoCastLiveFloorHtml(
+      {
+        ownerEmail: "owner@example.com",
+        overallState: "operational",
+        headline: "ok",
+        subheadline: "ok",
+        staleRunningMinutes: 20,
+        prodSyncMinutes: null,
+        pubSyncMinutes: null,
+        liveFloorSyncSeconds: 2,
+        production: null,
+        publish: null,
+        liveFloor: { ...lf, receivedAt: "2026-12-23T21:05:00Z" },
+        funnel: {
+          totalSeries: 1,
+          plannedEpisodes: 1443,
+          sealedEpisodes: 1443,
+          liveTotalEpisodes: 1350,
+          liveAlignedEpisodes: 1280,
+          liveOutdatedEpisodes: 70,
+          stagedPendingPublishEpisodes: 0,
+          localOnlyEpisodes: 93,
+          papercutSealedEpisodes: 1443,
+          papercutLiveEpisodes: 1350,
+          graduatedSeriesCount: 1,
+        },
+        reconciledSeries: [],
+        upgradeCandidates: [],
+        history: [],
+        deadman: { status: "ok", reason: null, alertSince: null, lastAlertAt: null, lastRecoveryAt: null, recentEvents: [] },
+      },
+      { viewMode: "factory", liveFloorEnabled: true } as never,
+    );
+    expect(htmlZh).toContain("✓封面");
+    expect(htmlZh).toContain("✓发布");
+    expect(htmlZh).toContain("Std 2.7 1280/1443");
+    expect(htmlZh).toContain("Std 2.6 163");
+    expect(htmlZh).toContain("待配音 93");
+    expect(htmlZh).not.toContain("库待算");
   });
 });
