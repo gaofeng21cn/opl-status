@@ -241,6 +241,8 @@ function getActionUiMeta(key: string): { label: string; cls: string } {
       return { label: tr("原位换视频", "Video Swap"), cls: "is-act-swap" };
     case "swap_cover":
       return { label: tr("原位换封面", "Cover Swap"), cls: "is-act-cover" };
+    case "swap_carousel":
+      return { label: tr("原位换图文", "Carousel Swap"), cls: "is-act-swap" };
     case "republish_deleted":
       return { label: tr("重发修复", "Republish Repair"), cls: "is-act-repub" };
     default:
@@ -257,6 +259,7 @@ function humanizeInternalTerms(text: string): string {
     .replace(/\bpublish_new\b/gi, tr("新片首发", "New Premiere"))
     .replace(/\bswap_video\b/gi, tr("原位换视频", "In-Place Video Swap"))
     .replace(/\bswap_cover\b/gi, tr("原位换封面", "In-Place Cover Swap"))
+    .replace(/\bswap_carousel\b/gi, tr("原位换图文", "In-Place Carousel Swap"))
     .replace(/\brepublish_deleted\b/gi, tr("重发修复", "Republish Repair"));
 }
 
@@ -384,6 +387,7 @@ function friendlyStageName(
       case "publish_new":
       case "swap_video":
       case "swap_cover":
+      case "swap_carousel":
       case "republish_deleted":
         return tr("平台发布与同步", "Platform Live Sync");
       default:
@@ -887,6 +891,7 @@ function buildV3StatePlanePanelHtml(
       const ab = a.action_breakdown || {};
       const swapVid = Number(ab.swap_video || 0);
       const swapCov = Number(ab.swap_cover || 0);
+      const swapCar = Number(ab.swap_carousel || 0);
       const pubNew = Number(ab.publish_new || 0);
       const repub = Number(ab.republish_deleted || 0);
       const pct = a.total_active > 0 ? Math.min(100, Math.round((a.aligned_count / a.total_active) * 100)) : 100;
@@ -909,6 +914,7 @@ function buildV3StatePlanePanelHtml(
         editionTag,
         swapVid > 0 ? `<span class="ac-lf-mini-pill is-swap tabular">${esc(tr(`换视频 ${swapVid}`, `Video ${swapVid}`))}</span>` : "",
         swapCov > 0 ? `<span class="ac-lf-mini-pill is-cover tabular">${esc(tr(`换封面 ${swapCov}`, `Cover ${swapCov}`))}</span>` : "",
+        swapCar > 0 ? `<span class="ac-lf-mini-pill is-swap tabular">${esc(tr(`换图文 ${swapCar}`, `Carousel ${swapCar}`))}</span>` : "",
         pubNew > 0 ? `<span class="ac-lf-mini-pill is-prem tabular">${esc(tr(`待首发 ${pubNew}`, `Premiere ${pubNew}`))}</span>` : "",
         repub > 0 ? `<span class="ac-lf-mini-pill is-repub tabular">${esc(tr(`重发 ${repub}`, `Republish ${repub}`))}</span>` : "",
         a.vault_pending_count > 0 ? `<span class="ac-lf-mini-pill is-build tabular">${esc(tr(`库待算 ${a.vault_pending_count}`, `Vault ${a.vault_pending_count}`))}</span>` : "",
@@ -995,7 +1001,7 @@ function buildV3StatePlanePanelHtml(
     if (clean === "build_srt") return "srt";
     if (clean === "build_video") return "video";
     if (clean === "build_cover") return "cover";
-    if (clean === "publish_new" || clean === "swap_video" || clean === "swap_cover" || clean === "republish_deleted") return "publish";
+    if (clean === "publish_new" || clean === "swap_video" || clean === "swap_cover" || clean === "swap_carousel" || clean === "republish_deleted") return "publish";
     return clean;
   };
   const diagChips = (v3.bottlenecks || [])
@@ -1177,7 +1183,7 @@ function buildPendingQueueDrilldownHtml(
   const showAll = Boolean(state.livePendingExpanded) || Boolean(searchRaw);
   const visibleGroups = showAll ? groups : groups.slice(0, DEFAULT_SERIES_LIMIT);
 
-  const actionOrder = ["swap_video", "swap_cover", "publish_new", "republish_deleted", "build_audio", "build_srt", "build_video", "build_cover"];
+  const actionOrder = ["swap_video", "swap_cover", "swap_carousel", "publish_new", "republish_deleted", "build_audio", "build_srt", "build_video", "build_cover"];
   const actionKeys = [
     ...actionOrder.filter((k) => (countsByAction.get(k) || 0) > 0),
     ...[...countsByAction.keys()].filter((k) => !actionOrder.includes(k)),
@@ -1257,7 +1263,7 @@ function buildPendingQueueDrilldownHtml(
         <h2>
           <span>${esc(tr(`待处理与待同步队列明细（${rows.length} 集 · ${groups.length} 个专题）`, `Pending Queue Breakdown (${rows.length} items · ${groups.length} series)`))}</span>
           ${infoTipHtml(tr("队列下钻说明", "Queue Drill-down Guide"), [
-            tr("此处完整列出尚未与片库定版完全对齐的每一集（含原位换视频、原位换封面、新片待首发、重发修复及库待算），点击任一专题可展开单集明细。", "Lists every episode not yet aligned with its vault master (video swaps, cover swaps, premieres, republish repairs, and builds). Click any series to expand episodes."),
+            tr("此处完整列出尚未与片库定版完全对齐的每一集（含原位换视频、原位换封面、原位换图文、新片待首发、重发修复及库待算），点击任一专题可展开单集明细。", "Lists every episode not yet aligned with its vault master (video swaps, cover swaps, carousel swaps, premieres, republish repairs, and builds). Click any series to expand episodes."),
           ])}
         </h2>
         <div class="ac-lf-queue-search-wrap">
@@ -1486,7 +1492,7 @@ export function buildAutoCastLiveFloorHtml(
     for (const a of acctsFallback) {
       const ab = a.action_breakdown || {};
       swapSum +=
-        Number(ab.swap_video || 0) + Number(ab.swap_cover || 0) + Number(ab.republish_deleted || 0);
+        Number(ab.swap_video || 0) + Number(ab.swap_cover || 0) + Number(ab.swap_carousel || 0) + Number(ab.republish_deleted || 0);
       premSum += Number(ab.publish_new || 0);
     }
     const aligned = Number(ccFallback.aligned_count || 0);

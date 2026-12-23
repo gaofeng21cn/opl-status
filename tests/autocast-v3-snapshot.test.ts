@@ -2749,4 +2749,172 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(/[\u4e00-\u9fff]/.test(htmlEn.slice(card2Start, card3Start))).toBe(false);
     setUiLocale("zh-CN");
   });
+
+
+  it("surfaces swap_carousel (701 Dr. Mie historical carousels) across KPI breakdown, account cards, queue filter pills, Stage 8 backlog, and English UI", () => {
+    const snap = {
+      schema: "opl.autocast.dashboard_snapshot.v3",
+      schema_version: "3.1.0",
+      generated_at: "2026-12-23T13:15:00Z",
+      window_min: 60,
+      invariants_ok: true,
+      conservation_check: {
+        total_active: 3092,
+        aligned_count: 1857,
+        vault_pending_count: 0,
+        live_pending_count: 1235,
+        quarantined_count: 0,
+        blocked_compliance_count: 0,
+        sum_partitions: 3092,
+        zero_duplicate_active_leases: true,
+        ok: true,
+      },
+      queue_depth: { vault_pending: 0, live_pending: 1235, active_leases: 1, quarantined: 0 },
+      accounts: {
+        "clinician-pro": {
+          account_id: "clinician-pro",
+          display_name: "Dr.咩Pro",
+          display_name_en: "Dr. Mie Pro",
+          total_active: 32,
+          aligned_count: 2,
+          vault_pending_count: 0,
+          live_pending_count: 30,
+          quarantined_count: 0,
+          blocked_compliance_count: 0,
+          warmup_daily_cap: 2,
+          conservation_ok: true,
+          action_breakdown: { publish_new: 30, swap_video: 0, swap_cover: 0, swap_carousel: 0, republish_deleted: 0 },
+        },
+        "dr-mie": {
+          account_id: "dr-mie",
+          display_name: "Dr.咩🐑",
+          display_name_en: "Dr. Mie",
+          total_active: 2144,
+          aligned_count: 1148,
+          vault_pending_count: 0,
+          live_pending_count: 996,
+          quarantined_count: 0,
+          blocked_compliance_count: 0,
+          conservation_ok: true,
+          action_breakdown: { publish_new: 288, swap_video: 0, swap_cover: 0, swap_carousel: 701, republish_deleted: 7 },
+        },
+        "traveling-anthropologist": {
+          account_id: "traveling-anthropologist",
+          display_name: "旅行中的人类学家",
+          display_name_en: "The Traveling Anthropologist",
+          total_active: 916,
+          aligned_count: 707,
+          vault_pending_count: 0,
+          live_pending_count: 209,
+          quarantined_count: 0,
+          blocked_compliance_count: 0,
+          conservation_ok: true,
+          action_breakdown: { publish_new: 208, swap_video: 0, swap_cover: 0, swap_carousel: 0, republish_deleted: 1 },
+        },
+      },
+      pending_items: [
+        {
+          episode_key: "dr-mie:carousel_s01:01_sample_carousel",
+          account_id: "dr-mie",
+          series_slug: "carousel_s01",
+          series_title: "Dr.咩临床手记图文第 01 辑",
+          series_title_en: "Dr. Mie Clinical Carousel Vol. 01",
+          episode_slug: "01_sample_carousel",
+          title: "临床图文样例 01",
+          action_kind: "swap_carousel",
+          priority: 10,
+          live_state: "live_outdated",
+          note_id: "660000000000000000000001",
+        },
+      ],
+      schedules: {
+        in_place: [
+          {
+            wave_id: "dr-mie-carousel-wave",
+            account_id: "dr-mie",
+            wave_title: "历史图文合规换新（701 篇）",
+            wave_title_en: "Historical Carousel Compliance Swap (701 items)",
+            total: 701,
+            completed: 0,
+            ready_on_vault: 701,
+            remaining: 701,
+            status: "running",
+            eta_label: "低优推进中",
+            eta_label_en: "Low-priority draining",
+          },
+        ],
+        premiere: [],
+      },
+      nodes: [
+        {
+          node_id: "PUB-03",
+          role: "publisher",
+          status: "online",
+          capabilities: ["publish"],
+          slots: {
+            publish_busy: 1,
+            publish_profiles: 3,
+            account_states: {
+              "dr-mie": "executing:swap_carousel:dr-mie:carousel_s01:01_sample_carousel",
+            },
+          },
+        },
+      ],
+      active_leases: [],
+      throughput: { window_min: 60, committed_stages: 0, published_acks: 38, ep_per_hour: 38, by_action: { swap_carousel: { count: 2, avg_sec: 48 } } },
+      quarantined_top: [],
+    };
+
+    const lf = normalizeV3SnapshotToLiveFloor(snap as never, "2026-12-23T13:15:00Z");
+    expect(lf).not.toBeNull();
+    if (!lf) return;
+    expect(lf.workloads.newProd.breakdown).toEqual({
+      aligned: 1857,
+      syncing: 709,
+      premiereQueued: 526,
+      vaultPending: 0,
+      blocked: 0,
+      livePublished: 2566,
+    });
+    expect(lf.workloads.inPlaceUpdate.remaining).toBe(709);
+    expect(lf.workloads.inPlaceUpdate.note).toContain("待换图文 701");
+    expect(lf.workloads.inPlaceUpdate.noteEn).toContain("Carousel 701");
+    expect(lf.workloads.inPlaceUpdate.subItems).toContain("Dr.咩🐑：图文 701 · 重发 7");
+    expect(lf.workloads.inPlaceUpdate.subItemsEn).toContain("Dr. Mie: carousel 701 · republish 7");
+    expect(lf.inPlaceSchedule[0]?.mediaLabel).toBe("图文");
+    expect(lf.inPlaceSchedule[0]?.mediaLabelEn).toBe("Carousel");
+    const pubStage = lf.stages.find((s) => s.id === "publish");
+    expect(pubStage?.detail).toContain("换图文 701");
+    expect(pubStage?.detailEn).toContain("Carousel 701");
+    expect(pubStage?.queuedBreakdown?.some((b) => b.key === "swap_carousel" && b.count === 701)).toBe(true);
+
+    const ac = {
+      schema: "opl.autocast.view.v1",
+      accounts: [],
+      series: [],
+      metrics: {
+        totalEpisodes: 3092,
+        sealedEpisodes: 3092,
+        publishedEpisodes: 2566,
+        verifiedLiveEpisodes: 1857,
+        outdatedLiveEpisodes: 709,
+        stagedPendingPublishEpisodes: 526,
+        localOnlyEpisodes: 0,
+      },
+      liveFloor: lf,
+    } as unknown as AutoCastView;
+
+    setUiLocale("zh-CN");
+    const htmlZh = buildAutoCastLiveFloorHtml(ac, { viewMode: "factory", liveFloorEnabled: true } as never);
+    expect(htmlZh).toContain("换图文 701");
+    expect(htmlZh).toContain("原位换图文 (1)");
+    expect(htmlZh).toContain("换图文中");
+
+    setUiLocale("en");
+    const htmlEn = buildAutoCastLiveFloorHtml(ac, { viewMode: "factory", liveFloorEnabled: true } as never);
+    expect(htmlEn).toContain("Carousel 701");
+    expect(htmlEn).toContain("Carousel Swap (1)");
+    expect(htmlEn).toContain("Swapping Carousel");
+    setUiLocale("zh-CN");
+  });
 });

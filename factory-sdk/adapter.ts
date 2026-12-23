@@ -14,6 +14,9 @@ const CHANNEL_PALETTE = ['#d96b4e', '#0369a1', '#0f766e', '#7c3aed', '#b45309'];
 const ACTION_LABELS: Record<string, string> = {
   swap_video: '原位换视频',
   swap_cover: '原位换封面',
+  swap_carousel: '原位换图文',
+  republish_deleted: '重发修复',
+  publish_new: '新片首发',
   publish: '新片发布',
   build_video: '画面渲染封装',
   render: '画面渲染封装',
