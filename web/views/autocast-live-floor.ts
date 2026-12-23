@@ -1380,8 +1380,51 @@ export function buildAutoCastLiveFloorHtml(
           ...(a.detail_en ? { detailEn: a.detail_en } : {}),
         }))
       : [];
-  const alertsList: AutoCastLiveFloorAlert[] =
-    lf.alerts && lf.alerts.length > 0 ? lf.alerts : v3FallbackAlerts;
+  const baseAlertsList: AutoCastLiveFloorAlert[] =
+    lf.alerts && lf.alerts.length > 0 ? [...lf.alerts] : [...v3FallbackAlerts];
+  const laggingOnlineViewNodes = (lf.nodes || []).filter(
+    (n) => n.online && n.nodeId !== "PUB-03" && n.versionFenceState === "lagging",
+  );
+  if (
+    laggingOnlineViewNodes.length > 0 &&
+    !baseAlertsList.some((a) => String(a.id || "").startsWith("v3_version_fence_lagging"))
+  ) {
+    const idsText = laggingOnlineViewNodes.map((n) => n.nodeId).join(", ");
+    const lagDetailText = laggingOnlineViewNodes
+      .map((n) => {
+        const items = (n.laggingSubEngines || [])
+          .map((tok) => {
+            const m = String(tok || "").trim().match(/^([a-z0-9_:.-]+):([^<]+)<(.+)$/i);
+            if (!m) return tok;
+            return `${nodeSubEngineShortLabel(m[1] || "")} v${m[2]} (${tr(`需 v${m[3]}+`, `requires v${m[3]}+`)})`;
+          })
+          .join(", ");
+        return items ? `${n.nodeId}: ${items}` : n.nodeId;
+      })
+      .join(" · ");
+    const synthAlert: AutoCastLiveFloorAlert = {
+      id: `v3_version_fence_lagging:${laggingOnlineViewNodes.map((n) => n.nodeId).join("|")}`,
+      level: "warn",
+      title:
+        laggingOnlineViewNodes.length === 1
+          ? tr(
+              `在线算力节点 ${idsText} 子引擎版本落后，已被版本栅栏自动拦截`,
+              `Online compute node ${idsText} sub-engine lagging — automatically fenced out`,
+            )
+          : tr(
+              `${laggingOnlineViewNodes.length} 台在线算力节点（${idsText}）子引擎版本落后，已被版本栅栏自动拦截`,
+              `${laggingOnlineViewNodes.length} online compute nodes (${idsText}) lagging — automatically fenced out`,
+            ),
+      detail: tr(
+        `${lagDetailText} · 新任务已自动切流至达标节点，同步工作台清单后热重载即恢复`,
+        `${lagDetailText} · Jobs routed to aligned nodes; sync workbench manifest to hot-reload`,
+      ),
+    };
+    const insIdx = baseAlertsList.findIndex((a) => a.level !== "critical");
+    if (insIdx < 0) baseAlertsList.push(synthAlert);
+    else baseAlertsList.splice(insIdx, 0, synthAlert);
+  }
+  const alertsList: AutoCastLiveFloorAlert[] = baseAlertsList;
   const alertsOn = Boolean(state.liveAlertsEnabled);
   const alertSectionHtml = `
     <section class="ac-lf-alert-bar" aria-label="${esc(tr("完工播报与发布异常主动提醒", "Completion Milestones & Publish Health Alerts"))}">

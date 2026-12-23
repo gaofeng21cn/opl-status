@@ -2306,6 +2306,13 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(zhHtml).toContain("栅栏对齐");
     expect(zhHtml).toContain("栅栏拦截 (1)");
     expect(zhHtml).toContain("字幕 v2.6.0");
+    // Proactive top alert bar automatically surfaces a "warn" (需留意) notice for online lagging WS-4090
+    const fenceAlert = (norm.alerts || []).find((a) => a.id.startsWith("v3_version_fence_lagging:"));
+    expect(fenceAlert).toBeDefined();
+    expect(fenceAlert?.level).toBe("warn");
+    expect(fenceAlert?.title).toContain("WS-4090");
+    expect(zhHtml).toContain("需留意");
+    expect(zhHtml).toContain("在线算力节点 WS-4090 子引擎版本落后，已被版本栅栏自动拦截");
 
     setUiLocale("en");
     const enHtml = buildAutoCastLiveFloorHtml(view, {
@@ -2320,7 +2327,37 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(enHtml).toContain("Fence OK");
     expect(enHtml).toContain("Fenced (1)");
     expect(enHtml).toContain("Sub v2.6.0");
+    expect(enHtml).toContain("ATTENTION");
+    expect(enHtml).toContain("Online compute node WS-4090 sub-engine lagging");
     expect(enHtml).not.toMatch(/[\u4e00-\u9fff]/);
     setUiLocale("zh-CN");
+
+    // Sleeping / offline nodes with lagging cached sub_engines must NOT trigger a top alert bar warning
+    const sleepingRaw = buildSampleV3Snapshot();
+    sleepingRaw.alerts = [];
+    sleepingRaw.bottlenecks = [];
+    sleepingRaw.nodes = [
+      {
+        node_id: "ws-3090",
+        role: "tts-worker+render-worker",
+        status: "sleeping",
+        slots: {
+          render_total: 2,
+          sub_engines: { subtitle_engine: "2.5.0" },
+        },
+      },
+      {
+        node_id: "ws-4090",
+        role: "tts-worker+render-worker",
+        status: "online",
+        slots: {
+          render_ok: true,
+          render_total: 2,
+          sub_engines: { subtitle_engine: "2.6.0", voice_engine: "2.5.0", stage_engine: "2.5.0" },
+        },
+      },
+    ];
+    const sleepingNorm = normalizeV3SnapshotToLiveFloor(sleepingRaw, "2026-12-23T01:25:00Z")!;
+    expect((sleepingNorm.alerts || []).some((a) => a.id.startsWith("v3_version_fence_lagging:"))).toBe(false);
   });
 });

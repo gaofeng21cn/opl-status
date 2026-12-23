@@ -2000,6 +2000,14 @@ function playAutoCastAlertChime(isWarn: boolean): void {
 
 function notifyAutoCastLiveAlerts(incoming: AutoCastLiveFloorPayload): void {
   const list = incoming.alerts ?? [];
+  const activeFenceAlertIds = new Set(
+    list.map((a) => a.id).filter((id) => typeof id === "string" && id.startsWith("v3_version_fence_lagging:")),
+  );
+  for (const prevId of [...seenAutoCastAlertIds]) {
+    if (prevId.startsWith("v3_version_fence_lagging:") && !activeFenceAlertIds.has(prevId)) {
+      seenAutoCastAlertIds.delete(prevId);
+    }
+  }
   if (!seenAlertsSeeded) {
     list.forEach((a) => seenAutoCastAlertIds.add(a.id));
     seenAlertsSeeded = true;

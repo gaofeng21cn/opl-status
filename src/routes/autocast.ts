@@ -1707,6 +1707,70 @@ function evaluateNodeSubEngineFence(
   };
 }
 
+const V3_SUB_ENGINE_ALERT_NAMES: Record<string, { zh: string; en: string }> = {
+  subtitle_engine: { zh: "字幕引擎", en: "Subtitle" },
+  voice_engine: { zh: "配音引擎", en: "Voice" },
+  stage_engine: { zh: "舞台引擎", en: "Stage" },
+  qa_engine: { zh: "审片引擎", en: "QA" },
+  package_engine: { zh: "封包引擎", en: "Package" },
+  asset_engine: { zh: "素材引擎", en: "Asset" },
+};
+
+function formatFenceLagToken(rawTok: string, locale: "zh" | "en"): string {
+  const m = String(rawTok || "").trim().match(/^([a-z0-9_:.-]+):([^<]+)<(.+)$/i);
+  if (!m) return String(rawTok || "").trim();
+  const engId = m[1] || "";
+  const curV = m[2] || "";
+  const reqV = m[3] || "";
+  const names = V3_SUB_ENGINE_ALERT_NAMES[engId];
+  if (locale === "zh") {
+    const lbl = names?.zh || engId;
+    return `${lbl} v${curV}（需 v${reqV}+）`;
+  }
+  const lblEn = names?.en || engId;
+  return `${lblEn} v${curV} (requires v${reqV}+)`;
+}
+
+function buildOnlineFenceLaggingAlert(
+  nodes: AutoCastLiveFloorNode[],
+  timestamp: string,
+): AutoCastLiveFloorAlert | null {
+  const laggingOnline = nodes.filter(
+    (n) => n.online && n.nodeId !== "PUB-03" && n.versionFenceState === "lagging",
+  );
+  if (laggingOnline.length === 0) return null;
+  const sig = laggingOnline
+    .map((n) => `${n.nodeId}:${(n.laggingSubEngines || []).join(",")}`)
+    .join("|");
+  const nodeIdsZh = laggingOnline.map((n) => n.nodeId).join("、");
+  const nodeIdsEn = laggingOnline.map((n) => n.nodeId).join(", ");
+  const title =
+    laggingOnline.length === 1
+      ? `在线算力节点 ${nodeIdsZh} 子引擎版本落后，已被版本栅栏自动拦截`
+      : `${laggingOnline.length} 台在线算力节点（${nodeIdsZh}）子引擎版本落后，已被版本栅栏自动拦截`;
+  const titleEn =
+    laggingOnline.length === 1
+      ? `Online compute node ${nodeIdsEn} sub-engine lagging — automatically fenced out`
+      : `${laggingOnline.length} online compute nodes (${nodeIdsEn}) lagging — automatically fenced out`;
+  const detailZhParts = laggingOnline.map((n) => {
+    const items = (n.laggingSubEngines || []).map((t) => formatFenceLagToken(t, "zh")).join("、");
+    return items ? `${n.nodeId}：${items}` : n.nodeId;
+  });
+  const detailEnParts = laggingOnline.map((n) => {
+    const items = (n.laggingSubEngines || []).map((t) => formatFenceLagToken(t, "en")).join(", ");
+    return items ? `${n.nodeId}: ${items}` : n.nodeId;
+  });
+  return {
+    id: `v3_version_fence_lagging:${sig}`,
+    level: "warn",
+    title,
+    titleEn,
+    detail: `${detailZhParts.join("；")} · 新任务已自动切流至达标节点，同步工作台清单后热重载即恢复`,
+    detailEn: `${detailEnParts.join("; ")} · Jobs routed to aligned nodes; sync workbench manifest to hot-reload`,
+    timestamp,
+  };
+}
+
 function mergeCanonicalV3Nodes(nodes: AutoCastV3DashboardSnapshot["nodes"]): AutoCastV3DashboardSnapshot["nodes"] {
   const map = new Map<string, AutoCastV3DashboardSnapshot["nodes"][number]>();
   for (const n of nodes || []) {
@@ -3093,6 +3157,17 @@ export function normalizeV3SnapshotToLiveFloor(
       ...(fenceEval ? { versionFenceState: fenceEval.state, laggingSubEngines: fenceEval.lagging } : {}),
     };
   });
+
+  const fenceLagAlert = buildOnlineFenceLaggingAlert(liveNodes, snap.generated_at || nowIso);
+  if (fenceLagAlert && !mappedAlerts.some((a) => a.id.startsWith("v3_version_fence_lagging"))) {
+    const firstNonCritIdx = mappedAlerts.findIndex((a) => a.level !== "critical");
+    if (firstNonCritIdx < 0) {
+      mappedAlerts.push(fenceLagAlert);
+    } else {
+      mappedAlerts.splice(firstNonCritIdx, 0, fenceLagAlert);
+    }
+    if (mappedAlerts.length > 12) mappedAlerts.length = 12;
+  }
 
   const nonPubLiveNodes = liveNodes.filter((n) => n.nodeId !== "PUB-03");
   const onlineNonPubLiveNodes = nonPubLiveNodes.filter((n) => n.online);
