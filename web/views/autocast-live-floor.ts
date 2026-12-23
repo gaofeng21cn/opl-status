@@ -1475,6 +1475,91 @@ export function buildAutoCastLiveFloorHtml(
   const activeCat = state.liveCategoryFilter || null;
   const remakePct = wl.remake.total > 0 ? Math.min(100, (wl.remake.completed / wl.remake.total) * 100) : 0;
   const newProdPct = wl.newProd.total > 0 ? Math.min(100, (wl.newProd.completed / wl.newProd.total) * 100) : 0;
+  const npBreakdown = (() => {
+    if (!isV3Floor) return null;
+    if (wl.newProd.breakdown) return wl.newProd.breakdown;
+    const ccFallback = lf.v3Snapshot?.conservation_check;
+    if (!ccFallback) return null;
+    const acctsFallback = Object.values(lf.v3Snapshot?.accounts || {});
+    let swapSum = 0;
+    let premSum = 0;
+    for (const a of acctsFallback) {
+      const ab = a.action_breakdown || {};
+      swapSum +=
+        Number(ab.swap_video || 0) + Number(ab.swap_cover || 0) + Number(ab.republish_deleted || 0);
+      premSum += Number(ab.publish_new || 0);
+    }
+    const aligned = Number(ccFallback.aligned_count || 0);
+    const blocked = Number(ccFallback.quarantined_count || 0) + Number(ccFallback.blocked_compliance_count || 0);
+    const vaultPending = Number(ccFallback.vault_pending_count || 0);
+    if (swapSum === 0 && premSum === 0 && Number(ccFallback.live_pending_count || 0) > 0) {
+      swapSum = Number(ccFallback.live_pending_count || 0);
+    }
+    return {
+      aligned,
+      syncing: swapSum,
+      premiereQueued: premSum,
+      vaultPending,
+      blocked,
+      livePublished: aligned + swapSum,
+    };
+  })();
+  const npTotalBase = Math.max(1, wl.newProd.total || (npBreakdown ? npBreakdown.aligned + npBreakdown.syncing + npBreakdown.premiereQueued + npBreakdown.vaultPending + npBreakdown.blocked : 0));
+  const npAlignedPct = npBreakdown ? Math.min(100, (npBreakdown.aligned / npTotalBase) * 100) : newProdPct;
+  const npSyncingPct = npBreakdown ? Math.min(Math.max(0, 100 - npAlignedPct), (npBreakdown.syncing / npTotalBase) * 100) : 0;
+  const npPremierePct = npBreakdown ? Math.min(Math.max(0, 100 - npAlignedPct - npSyncingPct), (npBreakdown.premiereQueued / npTotalBase) * 100) : 0;
+  const npBlockedPct = npBreakdown ? Math.min(Math.max(0, 100 - npAlignedPct - npSyncingPct - npPremierePct), (npBreakdown.blocked / npTotalBase) * 100) : 0;
+  const npLiveAlignPct =
+    npBreakdown && npBreakdown.livePublished > 0
+      ? ((npBreakdown.aligned / npBreakdown.livePublished) * 100).toFixed(1)
+      : "100.0";
+  const npIsAllRollingOut = Boolean(
+    isV3Floor &&
+      wl.newProd.inFlight === 0 &&
+      npBreakdown &&
+      npBreakdown.vaultPending === 0 &&
+      npBreakdown.syncing === 0 &&
+      npBreakdown.blocked === 0 &&
+      npBreakdown.premiereQueued > 0,
+  );
+  const npBadgeText =
+    wl.newProd.inFlight > 0
+      ? tr(`处理中 ${wl.newProd.inFlight} 集`, `${wl.newProd.inFlight} active`)
+      : npIsAllRollingOut
+        ? tr("按日排期首发", "Rolling out")
+        : isV3Floor
+          ? tr("持续校验", "Verifying")
+          : tr("本波完工", "Wave done");
+  const npBadgeCls = wl.newProd.inFlight > 0 || npIsAllRollingOut ? "badge-ok" : "badge-neutral";
+  const npKpiSubText =
+    isV3Floor && npBreakdown && npBreakdown.livePublished > 0 && npBreakdown.premiereQueued > 0
+      ? tr(`共 ${wl.newProd.total} · 已发对齐 ${npLiveAlignPct}%`, `${wl.newProd.total} total · ${npLiveAlignPct}% live`)
+      : tr(`共 ${wl.newProd.total} · 待对齐 ${wl.newProd.remaining}`, `${wl.newProd.total} total · ${wl.newProd.remaining} left`);
+  const npProgressAria = npBreakdown
+    ? tr(
+        `全矩阵 ${wl.newProd.total} 集：已对齐 ${npBreakdown.aligned}，换新/重发 ${npBreakdown.syncing}，排期首发 ${npBreakdown.premiereQueued}，待产 ${npBreakdown.vaultPending}，异常 ${npBreakdown.blocked}`,
+        `Matrix ${wl.newProd.total}: ${npBreakdown.aligned} aligned, ${npBreakdown.syncing} swapping, ${npBreakdown.premiereQueued} scheduled, ${npBreakdown.vaultPending} building, ${npBreakdown.blocked} blocked`,
+      )
+    : tr(`完成度 ${newProdPct.toFixed(1)}%`, `${newProdPct.toFixed(1)}% complete`);
+  const npLegendItems = npBreakdown
+    ? [
+        npBreakdown.aligned > 0
+          ? `<span class="ac-seg-legend-item"><i class="ac-seg-dot ac-seg-verified" aria-hidden="true"></i>${esc(tr(`对齐 ${Math.round(npAlignedPct)}%`, `${Math.round(npAlignedPct)}% aligned`))}</span>`
+          : "",
+        npBreakdown.syncing > 0
+          ? `<span class="ac-seg-legend-item"><i class="ac-seg-dot ac-seg-outdated" aria-hidden="true"></i>${esc(tr(`换新 ${npBreakdown.syncing}`, `${npBreakdown.syncing} swap`))}</span>`
+          : "",
+        npBreakdown.premiereQueued > 0
+          ? `<span class="ac-seg-legend-item"><i class="ac-seg-dot ac-seg-premiere" aria-hidden="true"></i>${esc(tr(`排期 ${npBreakdown.premiereQueued}`, `${npBreakdown.premiereQueued} queued`))}</span>`
+          : "",
+        npBreakdown.vaultPending > 0
+          ? `<span class="ac-seg-legend-item"><i class="ac-seg-dot ac-seg-planned" aria-hidden="true"></i>${esc(tr(`待产 ${npBreakdown.vaultPending}`, `${npBreakdown.vaultPending} build`))}</span>`
+          : "",
+        npBreakdown.blocked > 0
+          ? `<span class="ac-seg-legend-item"><i class="ac-seg-dot ac-seg-danger" aria-hidden="true"></i>${esc(tr(`异常 ${npBreakdown.blocked}`, `${npBreakdown.blocked} blocked`))}</span>`
+          : "",
+      ].filter(Boolean)
+    : [];
   const inplacePct =
     wl.inPlaceUpdate.total > 0 ? Math.min(100, (wl.inPlaceUpdate.completed / wl.inPlaceUpdate.total) * 100) : 0;
   const inplaceReadyPct =
@@ -1564,18 +1649,30 @@ export function buildAutoCastLiveFloorHtml(
             <span class="ac-lf-title-text">${esc(isV3Floor ? tr("2 · 全矩阵核验对齐", "2 · Matrix Parity Check") : tr("2 · 新系列内容制作", "2 · New Series Production"))}</span>
             ${infoTipHtml(isV3Floor ? tr("全矩阵核验对齐说明", "Matrix Parity Scope") : tr("新系列排产规划", "New Series Roadmap"), [newProdNote, newProdEtaFull])}
           </span>
-          <span class="badge ${wl.newProd.inFlight > 0 ? "badge-ok" : "badge-neutral"}">${esc(wl.newProd.inFlight > 0 ? tr(`处理中 ${wl.newProd.inFlight} 集`, `${wl.newProd.inFlight} active`) : isV3Floor ? tr("持续校验", "Verifying") : tr("本波完工", "Wave done"))}</span>
+          <span class="badge ${npBadgeCls}">${esc(npBadgeText)}</span>
         </div>
         <div class="ac-lf-kpi-row tabular">
           <span class="ac-lf-kpi-main">${esc(isV3Floor ? tr(`已对齐 ${wl.newProd.completed} 集`, `${wl.newProd.completed} aligned`) : tr(`已做好 ${wl.newProd.completed} 篇`, `${wl.newProd.completed} done`))}</span>
-          <span class="ac-lf-kpi-sub">${esc(tr(`共 ${wl.newProd.total} · 待对齐 ${wl.newProd.remaining}`, `${wl.newProd.total} total · ${wl.newProd.remaining} left`))}</span>
+          <span class="ac-lf-kpi-sub">${esc(npKpiSubText)}</span>
         </div>
         <div class="ac-lf-eta-row">
           <span class="ac-lf-eta-pill" data-tip-body="${esc(newProdEtaFull)}">${esc(compactEtaText(newProdEtaFull))}</span>
         </div>
-        <div class="ac-progress-track">
+        ${
+          isV3Floor && npBreakdown
+            ? `<div class="ac-progress-block">
+          <div class="ac-progress-track is-segmented" role="img" aria-label="${esc(npProgressAria)}">
+            ${npBreakdown.aligned > 0 ? `<div class="ac-progress-seg ac-seg-verified" style="width:${npAlignedPct.toFixed(1)}%" title="${esc(tr(`已线上对齐 ${npBreakdown.aligned} 集 (${npAlignedPct.toFixed(1)}%)`, `Aligned live: ${npBreakdown.aligned} (${npAlignedPct.toFixed(1)}%)`))}"></div>` : ""}
+            ${npBreakdown.syncing > 0 ? `<div class="ac-progress-seg ac-seg-outdated ${npSyncingPct < 1.8 ? "is-min-visible" : ""}" style="width:${npSyncingPct.toFixed(1)}%" title="${esc(tr(`原位换新/重发中 ${npBreakdown.syncing} 集 (${npSyncingPct.toFixed(1)}%)`, `Swapping/republish: ${npBreakdown.syncing} (${npSyncingPct.toFixed(1)}%)`))}"></div>` : ""}
+            ${npBreakdown.premiereQueued > 0 ? `<div class="ac-progress-seg ac-seg-premiere" style="width:${npPremierePct.toFixed(1)}%" title="${esc(tr(`片库就绪·排期首发 ${npBreakdown.premiereQueued} 集 (${npPremierePct.toFixed(1)}%)`, `Vault-ready scheduled: ${npBreakdown.premiereQueued} (${npPremierePct.toFixed(1)}%)`))}"></div>` : ""}
+            ${npBreakdown.blocked > 0 ? `<div class="ac-progress-seg ac-seg-danger ${npBlockedPct < 1.8 ? "is-min-visible" : ""}" style="width:${npBlockedPct.toFixed(1)}%" title="${esc(tr(`隔离/拦截 ${npBreakdown.blocked} 集 (${npBlockedPct.toFixed(1)}%)`, `Blocked/quarantined: ${npBreakdown.blocked} (${npBlockedPct.toFixed(1)}%)`))}"></div>` : ""}
+          </div>
+          ${npLegendItems.length > 0 ? `<div class="ac-progress-legend tabular">${npLegendItems.join("")}</div>` : ""}
+        </div>`
+            : `<div class="ac-progress-track">
           <div class="ac-progress-seg ac-seg-staged" style="width:${newProdPct.toFixed(1)}%"></div>
-        </div>
+        </div>`
+        }
         ${renderSubItemsList(
           !isV3Floor && wl.newProd.subItems && wl.newProd.subItems.length === 2
             ? [...wl.newProd.subItems, tr(`下一波待排产储备：${wl.newProd.remaining} 篇`, `Next-wave staged reserve: ${wl.newProd.remaining} items`)]

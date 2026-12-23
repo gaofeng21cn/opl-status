@@ -1668,6 +1668,14 @@ export interface AutoCastLiveFloorWorkloads {
     noteEn?: string;
     subItems?: string[];
     subItemsEn?: string[];
+    breakdown?: {
+      aligned: number;
+      syncing: number;
+      premiereQueued: number;
+      vaultPending: number;
+      blocked: number;
+      livePublished: number;
+    };
   };
   inPlaceUpdate: {
     total: number;
@@ -2394,6 +2402,7 @@ export interface AutoCastV3DashboardSnapshot {
     string,
     {
       target_unlock_date?: string;
+      daily_cap?: number;
       total_reserve: number;
       vault_sealed_ready: number;
       ready_for_d3_unlock?: boolean;
