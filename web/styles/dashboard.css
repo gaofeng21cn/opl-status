@@ -378,6 +378,10 @@
   background: var(--warn);
 }
 
+.budget-meter-fill.is-bad {
+  background: var(--bad);
+}
+
 .badge {
   display: inline-flex;
   align-items: center;
@@ -793,6 +797,11 @@
   flex-direction: column;
   gap: 9px;
   min-width: 0;
+  transition: background-color 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.service-row:hover {
+  background: color-mix(in srgb, var(--bg-subtle) 58%, transparent);
 }
 
 .service-row:last-child {

@@ -1237,6 +1237,12 @@ html[data-theme="dark"] .badge-sleeping {
 
 .fleet-host-card:hover {
   border-color: var(--bp-accent);
+  box-shadow: 0 4px 14px -8px rgb(15 23 42 / 14%);
+}
+
+.fleet-host-card:focus-visible {
+  outline: 2px solid var(--bp-accent);
+  outline-offset: 2px;
 }
 
 .fleet-host-card.is-sleeping {

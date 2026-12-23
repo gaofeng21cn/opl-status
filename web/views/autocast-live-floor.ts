@@ -55,6 +55,7 @@ interface FactoryDeckCardItem {
   title: string;
   summary: string;
   bodyHtml: string;
+  infoHtml?: string;
   forceExpanded?: boolean;
 }
 
@@ -1939,7 +1940,7 @@ export function buildAutoCastLiveFloorHtml(
             ])}
           </h2>
         </div>
-        <div class="ac-lf-nodes-grid">
+        <div class="ac-lf-nodes-grid${lf.nodes.length === 5 ? " is-five-nodes" : ""}">
           ${[...lf.nodes]
             .sort((a, b) => {
               const ra = rankLiveFloorNode(a);
@@ -1956,31 +1957,44 @@ export function buildAutoCastLiveFloorHtml(
               const voiceBusyCnt = Math.max(0, Number(n.voiceBusy ?? 0));
               const voiceTotCnt = Math.max(0, Number(n.voiceTotal ?? 0));
 
-              const vramText =
-                typeof n.vramUsedMib === "number" && typeof n.vramTotalMib === "number" && n.vramTotalMib > 0
-                  ? tr(
-                      `显存 ${(n.vramUsedMib / 1024).toFixed(1)}/${(n.vramTotalMib / 1024).toFixed(0)}G`,
-                      `VRAM ${(n.vramUsedMib / 1024).toFixed(1)}/${(n.vramTotalMib / 1024).toFixed(0)}G`,
-                    )
-                  : null;
-              const gpuPct =
-                typeof n.gpuUtilPct === "number"
-                  ? `GPU ${n.gpuUtilPct.toFixed(0)}%`
-                  : null;
-              const thermText = [
-                typeof n.tempC === "number" ? `${n.tempC}°C` : null,
-                typeof n.powerW === "number" ? `${n.powerW.toFixed(0)}W` : null,
+              const thermTag = [
+                typeof n.tempC === "number" && n.tempC > 0 ? `${Math.round(n.tempC)}°C` : null,
+                typeof n.powerW === "number" && n.powerW > 0 ? `${n.powerW.toFixed(0)}W` : null,
               ]
                 .filter(Boolean)
                 .join(" · ");
-              const cpuText =
-                typeof n.cpuLoad1 === "number" ? `CPU ${n.cpuLoad1.toFixed(1)}` : null;
-              const ramText =
-                typeof n.memUsedGib === "number" && typeof n.memTotalGib === "number"
-                  ? tr(`内存 ${n.memUsedGib.toFixed(0)}/${n.memTotalGib.toFixed(0)}G`, `RAM ${n.memUsedGib.toFixed(0)}/${n.memTotalGib.toFixed(0)}G`)
-                  : null;
-
-              const hwMetrics = [gpuPct, vramText, thermText, cpuText, ramText].filter(Boolean);
+              const meterTone = (pct: number, subtle = false): string =>
+                pct >= 95 ? "is-bad" : pct >= 80 ? "warn" : subtle ? "is-subtle" : "is-ok";
+              const meterBlocks: string[] = [];
+              if (typeof n.gpuUtilPct === "number" && Number.isFinite(n.gpuUtilPct)) {
+                const gPct = Math.max(0, Math.min(100, n.gpuUtilPct));
+                const gVal = thermTag ? `${gPct.toFixed(0)}% · ${thermTag}` : `${gPct.toFixed(0)}%`;
+                meterBlocks.push(
+                  `<div class="ac-lf-meter"><div class="ac-lf-meter-label"><span>GPU</span><span class="ac-lf-meter-val">${esc(gVal)}</span></div><div class="budget-meter"><div class="budget-meter-fill ${meterTone(gPct)}" style="width:${gPct.toFixed(0)}%"></div></div></div>`,
+                );
+              }
+              if (typeof n.vramUsedMib === "number" && typeof n.vramTotalMib === "number" && n.vramTotalMib > 0) {
+                const vPct = Math.max(0, Math.min(100, (n.vramUsedMib / n.vramTotalMib) * 100));
+                const vLabel = tr("显存", "VRAM");
+                const vVal = `${(n.vramUsedMib / 1024).toFixed(1)}/${(n.vramTotalMib / 1024).toFixed(0)}G`;
+                meterBlocks.push(
+                  `<div class="ac-lf-meter"><div class="ac-lf-meter-label"><span>${esc(vLabel)}</span><span class="ac-lf-meter-val">${esc(vVal)}</span></div><div class="budget-meter"><div class="budget-meter-fill ${meterTone(vPct, true)}" style="width:${vPct.toFixed(0)}%"></div></div></div>`,
+                );
+              }
+              if (typeof n.memUsedGib === "number" && typeof n.memTotalGib === "number" && n.memTotalGib > 0) {
+                const rPct = Math.max(0, Math.min(100, (n.memUsedGib / n.memTotalGib) * 100));
+                const rLabel = tr("内存", "RAM");
+                const rVal = `${n.memUsedGib.toFixed(0)}/${n.memTotalGib.toFixed(0)}G`;
+                meterBlocks.push(
+                  `<div class="ac-lf-meter"><div class="ac-lf-meter-label"><span>${esc(rLabel)}</span><span class="ac-lf-meter-val">${esc(rVal)}</span></div><div class="budget-meter"><div class="budget-meter-fill ${meterTone(rPct, true)}" style="width:${rPct.toFixed(0)}%"></div></div></div>`,
+                );
+              }
+              const cpuPillText = typeof n.cpuLoad1 === "number" && Number.isFinite(n.cpuLoad1)
+                ? `CPU ${n.cpuLoad1.toFixed(1)}`
+                : "";
+              const nodeMetersHtml = meterBlocks.length > 0
+                ? `<div class="ac-lf-node-meters tabular">${meterBlocks.join("")}</div>`
+                : "";
 
               const slotItems: AutoCastLiveFloorSlotItem[] = n.slotItems ?? [];
               const busyRenderItemsCnt = slotItems.filter((si) => si.busy && !isVoiceSlotItem(si)).length;
@@ -2056,7 +2070,7 @@ export function buildAutoCastLiveFloorHtml(
                         .join("")}
                       ${
                         idleRemaining > 0 && n.nodeId !== "PUB-03"
-                          ? `<div class="ac-lf-slot-idle-note">${esc(
+                          ? `<div class="ac-lf-slot-idle-caption">${esc(
                               hasDualVoiceEngine
                                 ? tr(`其余 ${idleRemaining} 个渲染工位在线待命`, `${idleRemaining} render slot(s) on standby`)
                                 : tr(`其余 ${idleRemaining} 个工位在线待命`, `${idleRemaining} slot(s) on standby`),
@@ -2065,7 +2079,9 @@ export function buildAutoCastLiveFloorHtml(
                       }
                     </div>
                   `
-                  : `<div class="ac-lf-slot-idle-note">${esc(
+                  : acctRuntimeList.length > 0
+                    ? ""
+                    : `<div class="ac-lf-slot-idle-note">${esc(
                       !n.online
                         ? tr("节能休眠待命（有批次自动唤醒）", "Power-saving standby (auto-wakes on batch)")
                         : voiceBusyCnt > 0 && n.busySlots > 0
@@ -2103,13 +2119,10 @@ export function buildAutoCastLiveFloorHtml(
                   </div>
                   ${slotRowsHtml}
                   ${acctRuntimeHtml}
-                  <div class="ac-lf-node-vitals tabular">
-                    ${
-                      hwMetrics.length > 0
-                        ? `<div class="ac-lf-node-vitals-metrics">${hwMetrics.map((m) => `<span>${esc(m!)}</span>`).join("")}</div>`
-                        : `<span>${esc(nTask)}</span>`
-                    }
-                    ${hwMetrics.length > 0 ? `<span class="ac-lf-clamp-1" style="max-width:240px" data-tip-body="${esc(nTask)}">${esc(n.chipLabel || "")}</span>` : ""}
+                  ${nodeMetersHtml}
+                  <div class="ac-lf-node-foot tabular">
+                    <span class="ac-lf-node-foot-summary" data-tip-body="${esc(nTask)}">${esc(nTask)}</span>
+                    ${cpuPillText ? `<span class="ac-lf-node-foot-cpu">${esc(cpuPillText)}</span>` : ""}
                   </div>
                 </article>
               `;
@@ -2505,18 +2518,26 @@ export function buildAutoCastLiveFloorHtml(
     id: "conveyor",
     title: pipelineHeading,
     summary: pipelineActiveSlots > 0 ? tr(`${pipelineActiveSlots} 集运行中`, `${pipelineActiveSlots} active`) : tr("空闲", "Idle"),
+    infoHtml: infoTipHtml(tr("流水线环节与状态色说明", "Pipeline Guide & Status Colors"), pipelineGuideLines),
     bodyHtml: conveyorSectionHtml,
   });
   cardRegistry.set("running", {
     id: "running",
     title: tr("正在制作的单集", "Active Episodes"),
     summary: tr(`${filteredRunning.length} 集`, `${filteredRunning.length}`),
+    infoHtml: infoTipHtml(tr("实时单集列表说明", "Active Episodes Guide"), [
+      tr("紧贴上方环节分布排布：点击上方任意环节、账号卡或下方任意工作站即可即时筛选；点击单集行可查看校验码与分镜详情。", "Linked directly to the steps above and workstations below; click any episode row to inspect hash and shot details."),
+    ]),
     bodyHtml: runningSectionHtml,
   });
   cardRegistry.set("nodes", {
     id: "nodes",
     title: tr("协同工作站实时工位", "Workstation Live Slots"),
     summary: tr(`${lf.nodes.filter((n) => n.online).length}/${lf.nodes.length} 在线`, `${lf.nodes.filter((n) => n.online).length}/${lf.nodes.length} online`),
+    infoHtml: infoTipHtml(tr("多机协同与渲染/配音双引擎说明", "Render Slots vs GPU Voice Shards"), [
+      tr("显卡工作站（RTX 4090 / RTX 3090）同时具备「24fps 渲染工位」与「双分片 AI 配音槽」，两类槽位独立计数、互不混淆。", "GPU workstations (RTX 4090 & RTX 3090) run independent 24fps Render Slots and 2-shard AI Voiceover engines."),
+      tr("MacBook Pro Core i9 独立后台执行双号首发与原位换新，零主控焦点干扰。", "MacBook Pro Core i9 runs dual-account premieres & live note swaps in background with zero focus interference."),
+    ]),
     bodyHtml: nodesSectionHtml,
   });
   cardRegistry.set("finished", {
@@ -2525,6 +2546,9 @@ export function buildAutoCastLiveFloorHtml(
     summary: isFinishedFilteredOut
       ? `0 / ${recentFinishedEpisodes.length}`
       : tr(`${filteredFinished.length} 集`, `${filteredFinished.length}`),
+    infoHtml: infoTipHtml(tr("成片入库与交接规则", "NAS Handoff & Dispatch Rule"), [
+      tr("成片通过 50 分审片后自动写入 NAS 片库：已发旧帖移交独立发布工作站排队原位换新，未发新片排入每日首发日程。", "Episodes passing 50pt QA are sealed to NAS: live notes go to MacBook Pro Core i9 for in-place replacement; new episodes enter the daily premiere queue."),
+    ]),
     bodyHtml: finishedSectionHtml,
   });
   if (v3PanelHtml) {
@@ -2613,10 +2637,13 @@ export function buildAutoCastLiveFloorHtml(
                 <circle cx="5.5" cy="12" r="1.2"/><circle cx="10.5" cy="12" r="1.2"/>
               </svg>
             </button>
-            <button type="button" class="ac-lf-deck-title-btn" data-lf-card-toggle="${esc(card.id)}" aria-expanded="${isCollapsed ? "false" : "true"}" aria-controls="${esc(bodyId)}">
-              <span class="ac-lf-deck-title">${esc(card.title)}</span>
-              ${card.summary ? `<span class="ac-lf-deck-summary tabular">${esc(card.summary)}</span>` : ""}
-            </button>
+            <div class="ac-lf-deck-title-wrap">
+              <button type="button" class="ac-lf-deck-title-btn" data-lf-card-toggle="${esc(card.id)}" aria-expanded="${isCollapsed ? "false" : "true"}" aria-controls="${esc(bodyId)}">
+                <span class="ac-lf-deck-title">${esc(card.title)}</span>
+                ${card.summary ? `<span class="ac-lf-deck-summary tabular">${esc(card.summary)}</span>` : ""}
+              </button>
+              ${card.infoHtml || ""}
+            </div>
             <div class="ac-lf-card-actions">
               <button type="button" class="ac-lf-icon-btn" data-lf-card-move="${esc(card.id)}" data-lf-move-dir="-1" aria-label="${esc(tr(`上移「${card.title}」`, `Move ${card.title} up`))}" ${idx === 0 ? "disabled" : ""}>↑</button>
               <button type="button" class="ac-lf-icon-btn" data-lf-card-move="${esc(card.id)}" data-lf-move-dir="1" aria-label="${esc(tr(`下移「${card.title}」`, `Move ${card.title} down`))}" ${idx === visibleCards.length - 1 ? "disabled" : ""}>↓</button>
@@ -3207,7 +3234,8 @@ export function bindAutoCastLiveFloorEvents(
   };
 
   root.querySelectorAll<HTMLButtonElement>("[data-lf-card-toggle]").forEach((btn) => {
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", (ev) => {
+      if (isInfoBtnTarget(ev)) return;
       const cardId = btn.dataset.lfCardToggle || "";
       if (!cardId) return;
       const card = deck?.querySelector<HTMLElement>(`[data-lf-card="${cardId}"]`);

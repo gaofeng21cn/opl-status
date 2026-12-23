@@ -95,6 +95,11 @@
   --shadow-card: var(--opl-shadow-card);
   --radius-card: 14px;
   --radius-control: 8px;
+  --focus-ring: color-mix(in srgb, var(--bp-accent) 45%, transparent);
+}
+
+html {
+  scrollbar-gutter: stable;
 }
 
 @media (prefers-color-scheme: dark) {
