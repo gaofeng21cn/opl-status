@@ -43,6 +43,17 @@ function nodeStatusToStage(node: RawNode, busy: number): StageStatus {
   return busy > 0 ? 'active' : 'idle';
 }
 
+const CANONICAL_NODE_DISPLAY_NAMES: Record<string, string> = {
+  'WS-M5': 'Mac Mini M5 Pro',
+  'WS-4090': 'WS-4090',
+  'WS-3090': 'WS-3090',
+  'WS-M4MAX': 'MacBook Pro M4 Max',
+  'WS-MBA-M2': 'MacBook Air M2',
+  'WS-M1MAX': 'MacBook Pro M1 Max',
+  'WS-IMAC': 'iMac Core i9',
+  'PUB-03': 'MacBook Pro Core i9',
+};
+
 function formatNodeMeta(node: RawNode): { name: string; role: string } {
   const roleParts = (node.role || 'worker').split('+').filter(Boolean);
   const roleLabel = roleParts
@@ -55,8 +66,9 @@ function formatNodeMeta(node: RawNode): { name: string; role: string } {
       return p;
     })
     .join(' · ');
+  const upperId = node.node_id.trim().toUpperCase();
   return {
-    name: node.node_id.toUpperCase(),
+    name: CANONICAL_NODE_DISPLAY_NAMES[upperId] ?? upperId,
     role: roleLabel,
   };
 }

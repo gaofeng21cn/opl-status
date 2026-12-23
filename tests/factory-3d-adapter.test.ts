@@ -30,6 +30,16 @@ describe("AutoCast 3D Workshop adapter, spline conveyor & static asset routing",
     expect(computeFlowSpeed("idle", 1)).toBe(0);
     expect(computeFlowSpeed("active", 99)).toBe(1.75);
     expect(vm.globalFlowSpeed).toBeLessThanOrEqual(1.75);
+
+    const liveCanonicalSnap = JSON.parse(JSON.stringify(DEMO_BASE_SNAPSHOT));
+    liveCanonicalSnap.nodes = [
+      { node_id: "ws-m5", role: "state-hub+render-worker", status: "online", capabilities: ["tts", "render"], slots: { render_total: 3, tts_total: 1 } },
+      { node_id: "ws-4090", role: "tts-worker+render-worker", status: "online", capabilities: ["tts", "render"], slots: { render_total: 2, tts_total: 2 } },
+      { node_id: "pub-03", role: "publisher+render-worker", status: "online", capabilities: ["publisher", "render"], slots: { render_total: 2 } },
+    ];
+    const canonicalVm = adaptSnapshotToFactory(liveCanonicalSnap, { sourceLabel: "统一命名" });
+    const renderNames = canonicalVm.stages[5]!.workstations.map((w) => w.name);
+    expect(renderNames).toEqual(["Mac Mini M5 Pro", "WS-4090", "MacBook Pro Core i9"]);
   });
 
   it("samples smooth Catmull-Rom conveyor curve with U-turn banking, compliance gate pass, and process dwell stops", () => {

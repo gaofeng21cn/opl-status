@@ -108,16 +108,26 @@ function renderMemoryPressurePill(pressure: string | null | undefined): string {
   return `<span class="badge badge-ok">${esc(tr("内存压力正常", "Pressure Normal"))}</span>`;
 }
 
+function stripHypervisorRoleSuffix(name: string): string {
+  return name.replace(/^([A-Za-z0-9-]+ #\d+)\s+\S+$/u, "$1");
+}
+
 function resolveCanonicalHostDisplay(
   host: HomeInfraPveHostVitals,
   resolved: ResolvedTenantTopology,
 ): { title: string; model: string } {
   const cfg = resolved.home;
   if (host.nodeId === cfg.r76s1.id || host.id === cfg.r76s1.assetId) {
-    return { title: localizeDynamicText(cfg.r76s1.defaultName), model: localizeDynamicText(cfg.r76s1.defaultModel) };
+    return {
+      title: stripHypervisorRoleSuffix(localizeDynamicText(cfg.r76s1.defaultName)),
+      model: localizeDynamicText(cfg.r76s1.defaultModel),
+    };
   }
   if (host.nodeId === cfg.r76s2.id || host.id === cfg.r76s2.assetId) {
-    return { title: localizeDynamicText(cfg.r76s2.defaultName), model: localizeDynamicText(cfg.r76s2.defaultModel) };
+    return {
+      title: stripHypervisorRoleSuffix(localizeDynamicText(cfg.r76s2.defaultName)),
+      model: localizeDynamicText(cfg.r76s2.defaultModel),
+    };
   }
   const picked = pickLocale(host.displayName, host.displayNameEn);
   return {
