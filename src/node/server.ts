@@ -31,13 +31,19 @@ export function tryServeFactory3dNodeAsset(
 ): Response | null {
   if (method !== "GET" && method !== "HEAD") return null;
   const pathname = reqUrl.pathname;
-  if (pathname === "/autocast/3d") {
+  if (pathname === "/autocast/3d" || pathname === "/autocast/pixel") {
     return new Response(null, {
       status: 302,
-      headers: { Location: `/autocast/3d/${reqUrl.search}` },
+      headers: { Location: `${pathname}/${reqUrl.search}` },
     });
   }
-  if (!pathname.startsWith("/autocast/3d/")) return null;
+  if (
+    !pathname.startsWith("/autocast/3d/") &&
+    !pathname.startsWith("/autocast/pixel/") &&
+    !pathname.startsWith("/autocast/views/")
+  ) {
+    return null;
+  }
   let decodedRel: string;
   try {
     decodedRel = decodeURIComponent(pathname);
@@ -47,7 +53,7 @@ export function tryServeFactory3dNodeAsset(
   if (decodedRel.includes("..") || decodedRel.includes("\\") || decodedRel.includes("\0")) {
     return new Response("Forbidden", { status: 403 });
   }
-  const relFile = decodedRel === "/autocast/3d/" ? "autocast/3d/index.html" : decodedRel.slice(1);
+  const relFile = decodedRel.endsWith("/") ? `${decodedRel.slice(1)}index.html` : decodedRel.slice(1);
   const resolvedRoot = path.resolve(publicAssetsRoot);
   const targetPath = path.resolve(resolvedRoot, relFile);
   if (!targetPath.startsWith(`${resolvedRoot}${path.sep}`)) {

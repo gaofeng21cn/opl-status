@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { soundFx } from './audio/soundFx.ts';
+import { subscribeAutocastHostSync } from '@factory-sdk/bridge';
 import { StageRail } from './components/StageRail.tsx';
 import { StationInspector } from './components/StationInspector.tsx';
 import { TopBar } from './components/TopBar.tsx';
@@ -192,38 +193,17 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  // 同源 postMessage 零闪烁联动（父页面推送主题与实时 V3 快照）
+  // 同源 postMessage 零闪烁联动（兼容 opl-autocast-view/v1 与旧版 opl-3d-* 协议）
   useEffect(() => {
     if (!isEmbedded) return;
-    const onMessage = (ev: MessageEvent) => {
-      if (ev.origin !== window.location.origin) return;
-      const msg = ev.data as {
-        type?: string;
-        theme?: string;
-        snapshot?: RawDashboardSnapshot | null;
-      } | null;
-      if (!msg || typeof msg !== 'object') return;
-      if (msg.type === 'opl-3d-theme') {
-        if (msg.theme === 'dark') setThemeMode('night');
-        else if (msg.theme === 'light') setThemeMode('day');
-      } else if (
-        msg.type === 'opl-3d-snapshot' &&
-        msg.snapshot &&
-        msg.snapshot.conservation_check &&
-        Array.isArray(msg.snapshot.nodes)
-      ) {
-        setLiveSnapshot(msg.snapshot);
+    return subscribeAutocastHostSync('workshop3d', {
+      onTheme: (nextTheme) => setThemeMode(nextTheme),
+      onSnapshot: (snap) => {
+        setLiveSnapshot(snap);
         setFeedState('live');
         setLiveSourceLabel('实况同步');
-      }
-    };
-    window.addEventListener('message', onMessage);
-    try {
-      window.parent.postMessage({ type: 'opl-3d-ready' }, window.location.origin);
-    } catch {
-      // 忽略独立运行或跨源测试上下文
-    }
-    return () => window.removeEventListener('message', onMessage);
+      },
+    });
   }, [isEmbedded]);
 
   // 实况模式下每 10s 读取同源 /api/tenant/autocast/live-floor 兜底轮询
