@@ -1,4 +1,8 @@
-import { sendOwnerOnlyHomeInfraAlert } from "../alerts/dispatcher.ts";
+import {
+  sendOwnerOnlyHomeInfraAlert,
+  sendOwnerOnlyOplLinkAlert,
+  type ApnsHttpTransport,
+} from "../alerts/dispatcher.ts";
 import { getHomeInfraOwnerEmail } from "../auth/oidc.ts";
 import { INSTANCE_CONFIG } from "../catalog.ts";
 import { invalidateStatusCache } from "../storage.ts";
@@ -16,6 +20,7 @@ import {
 import type {
   AutoCastAccountSummary,
   AutoCastDeadmanEvent,
+  AutoCastDeadmanFenceNotifiedEntry,
   AutoCastDeadmanState,
   AutoCastEpisodeStage,
   AutoCastHistoryDay,
@@ -68,6 +73,7 @@ const AUTOCAST_SNAPSHOT_TTL_SEC = 90 * 86_400;
 const AUTOCAST_HISTORY_TTL_SEC = 120 * 86_400;
 const AUTOCAST_NAV_CACHE_TTL_MS = 60_000;
 const DEFAULT_AUTOCAST_STALE_MINUTES: number = INSTANCE_CONFIG.autoCast?.staleRunningMinutes ?? 20;
+export const AUTOCAST_FENCE_LAG_DEADMAN_MINUTES = 15;
 
 const autoCastNavFallbackCache = new WeakMap<
   D1Database,
@@ -3967,6 +3973,132 @@ export function normalizeV3SnapshotToLiveFloor(
   };
 }
 
+interface OnlineLaggingFenceNodeInfo {
+  nodeId: string;
+  laggingSubEngines: string[];
+  signature: string;
+}
+
+interface DueLaggingFenceNodeInfo extends OnlineLaggingFenceNodeInfo {
+  sinceIso: string;
+  elapsedMs: number;
+}
+
+function extractOnlineLaggingFenceNodes(
+  nodes: AutoCastLiveFloorNode[] | undefined,
+): OnlineLaggingFenceNodeInfo[] {
+  if (!Array.isArray(nodes)) return [];
+  const out: OnlineLaggingFenceNodeInfo[] = [];
+  for (const n of nodes) {
+    if (!n || !n.online || n.nodeId === "PUB-03" || n.versionFenceState !== "lagging") continue;
+    const laggingSubEngines = Array.isArray(n.laggingSubEngines) ? [...n.laggingSubEngines] : [];
+    out.push({
+      nodeId: n.nodeId,
+      laggingSubEngines,
+      signature: laggingSubEngines.join(",") || "lagging",
+    });
+  }
+  return out;
+}
+
+function areStringRecordsEqual(
+  a: Record<string, string> | undefined,
+  b: Record<string, string>,
+): boolean {
+  const aObj = a ?? {};
+  const aKeys = Object.keys(aObj);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  return bKeys.every((k) => aObj[k] === b[k]);
+}
+
+function areNotifiedRecordsEqual(
+  a: Record<string, AutoCastDeadmanFenceNotifiedEntry> | undefined,
+  b: Record<string, AutoCastDeadmanFenceNotifiedEntry>,
+): boolean {
+  const aObj = a ?? {};
+  const aKeys = Object.keys(aObj);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  return bKeys.every(
+    (k) => aObj[k]?.alertedAt === b[k]?.alertedAt && aObj[k]?.signature === b[k]?.signature,
+  );
+}
+
+function reconcileDeadmanFenceLagState(
+  prevSince: Record<string, string> | undefined,
+  prevNotified: Record<string, AutoCastDeadmanFenceNotifiedEntry> | undefined,
+  onlineLagging: OnlineLaggingFenceNodeInfo[],
+  defaultSinceIso: string,
+): {
+  fenceLaggingSince: Record<string, string>;
+  fenceNotifiedNodes: Record<string, AutoCastDeadmanFenceNotifiedEntry>;
+  changed: boolean;
+} {
+  const nextSince: Record<string, string> = {};
+  const nextNotified: Record<string, AutoCastDeadmanFenceNotifiedEntry> = {};
+  for (const item of onlineLagging) {
+    const existingSince = prevSince?.[item.nodeId];
+    nextSince[item.nodeId] =
+      existingSince && Number.isFinite(Date.parse(existingSince)) ? existingSince : defaultSinceIso;
+    const existingNotif = prevNotified?.[item.nodeId];
+    if (existingNotif) {
+      nextNotified[item.nodeId] = existingNotif;
+    }
+  }
+  const changed =
+    !areStringRecordsEqual(prevSince, nextSince) ||
+    !areNotifiedRecordsEqual(prevNotified, nextNotified);
+  return {
+    fenceLaggingSince: nextSince,
+    fenceNotifiedNodes: nextNotified,
+    changed,
+  };
+}
+
+function withDeadmanFenceFields(
+  base: Omit<AutoCastDeadmanState, "fenceLaggingSince" | "fenceNotifiedNodes">,
+  fenceLaggingSince: Record<string, string>,
+  fenceNotifiedNodes: Record<string, AutoCastDeadmanFenceNotifiedEntry>,
+): AutoCastDeadmanState {
+  return {
+    ...base,
+    ...(Object.keys(fenceLaggingSince).length > 0 ? { fenceLaggingSince } : {}),
+    ...(Object.keys(fenceNotifiedNodes).length > 0 ? { fenceNotifiedNodes } : {}),
+  };
+}
+
+function buildFenceLagDeadmanPushPayload(dueNodes: DueLaggingFenceNodeInfo[]): {
+  title: string;
+  summary: string;
+  details: string[];
+  earliestSinceIso: string;
+} {
+  const sortedByAge = [...dueNodes].sort((a, b) => b.elapsedMs - a.elapsedMs);
+  const earliestSinceIso = sortedByAge[0]?.sinceIso ?? new Date().toISOString();
+  const maxMinutes = Math.max(
+    AUTOCAST_FENCE_LAG_DEADMAN_MINUTES,
+    Math.floor((sortedByAge[0]?.elapsedMs ?? 0) / 60_000),
+  );
+  const nodeIdsZh = dueNodes.map((d) => d.nodeId).join("、");
+  const title =
+    dueNodes.length === 1
+      ? `算力节点 ${nodeIdsZh} 版本栅栏持续落后 (${maxMinutes}m)`
+      : `${dueNodes.length} 台算力节点（${nodeIdsZh}）版本栅栏持续落后 (${maxMinutes}m)`;
+  const summary =
+    dueNodes.length === 1
+      ? `在线算力节点 ${nodeIdsZh} 子引擎版本落后已持续 ${maxMinutes} 分钟（超过 ${AUTOCAST_FENCE_LAG_DEADMAN_MINUTES} 分钟阈值），已被版本栅栏持续拦截，请同步工作台清单触发热重载。`
+      : `${dueNodes.length} 台在线算力节点（${nodeIdsZh}）子引擎版本落后已持续超过 ${AUTOCAST_FENCE_LAG_DEADMAN_MINUTES} 分钟，已被版本栅栏持续拦截，请同步工作台清单触发热重载。`;
+  const details = dueNodes.map((d) => {
+    const durMin = Math.max(AUTOCAST_FENCE_LAG_DEADMAN_MINUTES, Math.floor(d.elapsedMs / 60_000));
+    const items = d.laggingSubEngines.map((t) => formatFenceLagToken(t, "zh")).join("、");
+    return items
+      ? `${d.nodeId}（持续 ${durMin}m，自 ${d.sinceIso}）：${items}`
+      : `${d.nodeId}（持续 ${durMin}m，自 ${d.sinceIso}）`;
+  });
+  return { title, summary, details, earliestSinceIso };
+}
+
 export async function persistAutoCastLiveFloorSnapshot(
   env: Env,
   body: AutoCastLiveFloorPayload,
@@ -4059,7 +4191,52 @@ export async function persistAutoCastLiveFloorSnapshot(
     const curDeadman =
       (await getTenantVaultEntry<AutoCastDeadmanState>(env, target.tenantSub, VAULT_DEADMAN_KEY, nowIso)) ??
       defaultAutoCastDeadman();
-    if (health.state === "operational" && curDeadman.status === "alerting") {
+    const onlineLagging = extractOnlineLaggingFenceNodes(stored.nodes);
+    const reconciledFence = reconcileDeadmanFenceLagState(
+      curDeadman.fenceLaggingSince,
+      curDeadman.fenceNotifiedNodes,
+      onlineLagging,
+      nowIso,
+    );
+    const hasActiveNotifiedFenceLag = Object.keys(reconciledFence.fenceNotifiedNodes).length > 0;
+
+    if (curDeadman.status === "alerting" && curDeadman.reason === "version_fence_lagging") {
+      if (!hasActiveNotifiedFenceLag) {
+        const nextDeadman = withDeadmanFenceFields(
+          {
+            status: "ok",
+            reason: null,
+            alertSince: null,
+            lastAlertAt: curDeadman.lastAlertAt,
+            lastRecoveryAt: nowIso,
+            recentEvents: appendDeadmanEvent(curDeadman.recentEvents, {
+              at: nowIso,
+              kind: "recovered",
+              status: "skipped",
+              summary: "在线算力节点版本栅栏已恢复对齐或进入休眠",
+              detail: health.subheadline,
+            }),
+          },
+          reconciledFence.fenceLaggingSince,
+          reconciledFence.fenceNotifiedNodes,
+        );
+        await setTenantVaultEntry(env, target.tenantSub, VAULT_DEADMAN_KEY, nextDeadman, AUTOCAST_HISTORY_TTL_SEC, nowMs);
+      } else if (reconciledFence.changed) {
+        const nextDeadman = withDeadmanFenceFields(
+          {
+            status: curDeadman.status,
+            reason: curDeadman.reason,
+            alertSince: curDeadman.alertSince,
+            lastAlertAt: curDeadman.lastAlertAt,
+            lastRecoveryAt: curDeadman.lastRecoveryAt,
+            recentEvents: curDeadman.recentEvents,
+          },
+          reconciledFence.fenceLaggingSince,
+          reconciledFence.fenceNotifiedNodes,
+        );
+        await setTenantVaultEntry(env, target.tenantSub, VAULT_DEADMAN_KEY, nextDeadman, AUTOCAST_HISTORY_TTL_SEC, nowMs);
+      }
+    } else if (health.state === "operational" && curDeadman.status === "alerting") {
       let alertRes: { status: "sent" | "partial" | "failed" | "skipped"; detail: string } = {
         status: "skipped",
         detail: "恢复通知未投递",
@@ -4082,20 +4259,38 @@ export async function persistAutoCastLiveFloorSnapshot(
           alertRes = { status: "failed", detail: "恢复通知发送异常" };
         }
       }
-      const nextDeadman: AutoCastDeadmanState = {
-        status: "ok",
-        reason: null,
-        alertSince: null,
-        lastAlertAt: curDeadman.lastAlertAt,
-        lastRecoveryAt: nowIso,
-        recentEvents: appendDeadmanEvent(curDeadman.recentEvents, {
-          at: nowIso,
-          kind: "recovered",
-          status: alertRes.status,
-          summary: "V3 状态中枢恢复正常，旧告警已清除",
-          detail: alertRes.detail,
-        }),
-      };
+      const nextDeadman = withDeadmanFenceFields(
+        {
+          status: hasActiveNotifiedFenceLag ? "alerting" : "ok",
+          reason: hasActiveNotifiedFenceLag ? "version_fence_lagging" : null,
+          alertSince: hasActiveNotifiedFenceLag ? nowIso : null,
+          lastAlertAt: curDeadman.lastAlertAt,
+          lastRecoveryAt: nowIso,
+          recentEvents: appendDeadmanEvent(curDeadman.recentEvents, {
+            at: nowIso,
+            kind: "recovered",
+            status: alertRes.status,
+            summary: "V3 状态中枢恢复正常，旧告警已清除",
+            detail: alertRes.detail,
+          }),
+        },
+        reconciledFence.fenceLaggingSince,
+        reconciledFence.fenceNotifiedNodes,
+      );
+      await setTenantVaultEntry(env, target.tenantSub, VAULT_DEADMAN_KEY, nextDeadman, AUTOCAST_HISTORY_TTL_SEC, nowMs);
+    } else if (reconciledFence.changed) {
+      const nextDeadman = withDeadmanFenceFields(
+        {
+          status: curDeadman.status,
+          reason: curDeadman.reason,
+          alertSince: curDeadman.alertSince,
+          lastAlertAt: curDeadman.lastAlertAt,
+          lastRecoveryAt: curDeadman.lastRecoveryAt,
+          recentEvents: curDeadman.recentEvents,
+        },
+        reconciledFence.fenceLaggingSince,
+        reconciledFence.fenceNotifiedNodes,
+      );
       await setTenantVaultEntry(env, target.tenantSub, VAULT_DEADMAN_KEY, nextDeadman, AUTOCAST_HISTORY_TTL_SEC, nowMs);
     }
   }
@@ -4205,41 +4400,164 @@ async function evaluateSingleTenantAutoCastDeadman(
   space: TenantSpaceRecord,
   nowMs: number,
   nowIso: string,
+  opts?: { apnsTransport?: ApnsHttpTransport },
 ): Promise<void> {
   const bundle = await readTenantAutoCastBundle(env, space.tenantSub, nowIso);
   const staleThreshold = space.autocastStaleMinutes || DEFAULT_AUTOCAST_STALE_MINUTES;
 
-  // V3 single-source deadman: edge only checks telemetry disconnection and forwards authoritative V3 outages.
+  // V3 single-source deadman: checks telemetry disconnection, authoritative V3 outages,
+  // and sustained (>15m) online compute node versionFenceState === "lagging" (OPL Link push).
   if (bundle.liveFloor?.v3Snapshot) {
     const v3 = bundle.liveFloor.v3Snapshot;
     const syncAgeMin = computeMinutesSince(bundle.liveFloor.receivedAt, nowMs);
     const isDisconnected = syncAgeMin !== null && syncAgeMin >= staleThreshold;
     const health = resolveV3Health(v3);
     const isV3Outage = health.state === "outage";
+    const onlineLagging = extractOnlineLaggingFenceNodes(bundle.liveFloor.nodes);
+    const reconciledFence = reconcileDeadmanFenceLagState(
+      bundle.deadman.fenceLaggingSince,
+      bundle.deadman.fenceNotifiedNodes,
+      onlineLagging,
+      bundle.liveFloor.receivedAt || nowIso,
+    );
 
     if (!isDisconnected && !isV3Outage) {
-      if (bundle.deadman.status === "alerting") {
-        const nextDeadman: AutoCastDeadmanState = {
-          status: "ok",
-          reason: null,
-          alertSince: null,
-          lastAlertAt: bundle.deadman.lastAlertAt,
-          lastRecoveryAt: nowIso,
-          recentEvents: appendDeadmanEvent(bundle.deadman.recentEvents, {
-            at: nowIso,
-            kind: "recovered",
-            status: "skipped",
-            summary: "V3 状态中枢遥测与健康态已恢复正常",
-            detail: health.subheadline,
-          }),
+      const fenceThresholdMs = AUTOCAST_FENCE_LAG_DEADMAN_MINUTES * 60_000;
+      const dueNodes: DueLaggingFenceNodeInfo[] = [];
+      for (const item of onlineLagging) {
+        const sinceIso = reconciledFence.fenceLaggingSince[item.nodeId] || nowIso;
+        const sinceMs = Date.parse(sinceIso);
+        const elapsedMs = Number.isFinite(sinceMs) ? Math.max(0, nowMs - sinceMs) : 0;
+        if (elapsedMs > fenceThresholdMs && !reconciledFence.fenceNotifiedNodes[item.nodeId]) {
+          dueNodes.push({ ...item, sinceIso, elapsedMs });
+        }
+      }
+
+      if (dueNodes.length > 0) {
+        const payload = buildFenceLagDeadmanPushPayload(dueNodes);
+        let pushRes: { status: "sent" | "failed" | "skipped"; targetSummary: string; detail: string } = {
+          status: "skipped",
+          targetSummary: "0 台设备",
+          detail: space.alertsEnabled ? "告警通道未启用" : "租户已关闭产线告警",
         };
+        if (space.alertsEnabled) {
+          try {
+            pushRes = await sendOwnerOnlyOplLinkAlert(env, space.tenantEmail, {
+              eventType: "incident_open",
+              serviceId: "autocast-version-fence",
+              title: payload.title,
+              summary: payload.summary,
+              details: payload.details,
+              occurredAt: nowIso,
+              ...(opts?.apnsTransport ? { apnsTransport: opts.apnsTransport } : {}),
+            });
+          } catch {
+            pushRes = { status: "failed", targetSummary: "OPL Link", detail: "版本栅栏落后推送发送异常" };
+          }
+        }
+
+        const deliveryFailed = space.alertsEnabled && pushRes.status === "failed";
+        const nextNotified = { ...reconciledFence.fenceNotifiedNodes };
+        if (!deliveryFailed) {
+          for (const d of dueNodes) {
+            nextNotified[d.nodeId] = { alertedAt: nowIso, signature: d.signature };
+          }
+        }
+        const nextDeadman = withDeadmanFenceFields(
+          {
+            status: deliveryFailed ? bundle.deadman.status : "alerting",
+            reason: deliveryFailed ? bundle.deadman.reason : "version_fence_lagging",
+            alertSince: deliveryFailed
+              ? bundle.deadman.alertSince
+              : bundle.deadman.reason === "version_fence_lagging" && bundle.deadman.alertSince
+                ? bundle.deadman.alertSince
+                : payload.earliestSinceIso,
+            lastAlertAt: deliveryFailed ? bundle.deadman.lastAlertAt : nowIso,
+            lastRecoveryAt: bundle.deadman.lastRecoveryAt,
+            recentEvents: appendDeadmanEvent(bundle.deadman.recentEvents, {
+              at: nowIso,
+              kind: "version_fence_lagging",
+              status: pushRes.status,
+              summary: payload.title,
+              detail: pushRes.detail,
+            }),
+          },
+          reconciledFence.fenceLaggingSince,
+          nextNotified,
+        );
+        await setTenantVaultEntry(env, space.tenantSub, VAULT_DEADMAN_KEY, nextDeadman, AUTOCAST_HISTORY_TTL_SEC, nowMs);
+        invalidateStatusCache(env.DB);
+        return;
+      }
+
+      const hasActiveNotifiedFenceLag = Object.keys(reconciledFence.fenceNotifiedNodes).length > 0;
+      if (bundle.deadman.status === "alerting") {
+        if (hasActiveNotifiedFenceLag && bundle.deadman.reason === "version_fence_lagging") {
+          if (reconciledFence.changed) {
+            const nextDeadman = withDeadmanFenceFields(
+              {
+                status: bundle.deadman.status,
+                reason: bundle.deadman.reason,
+                alertSince: bundle.deadman.alertSince,
+                lastAlertAt: bundle.deadman.lastAlertAt,
+                lastRecoveryAt: bundle.deadman.lastRecoveryAt,
+                recentEvents: bundle.deadman.recentEvents,
+              },
+              reconciledFence.fenceLaggingSince,
+              reconciledFence.fenceNotifiedNodes,
+            );
+            await setTenantVaultEntry(env, space.tenantSub, VAULT_DEADMAN_KEY, nextDeadman, AUTOCAST_HISTORY_TTL_SEC, nowMs);
+            invalidateStatusCache(env.DB);
+          }
+          return;
+        }
+
+        const nextDeadman = withDeadmanFenceFields(
+          {
+            status: hasActiveNotifiedFenceLag ? "alerting" : "ok",
+            reason: hasActiveNotifiedFenceLag ? "version_fence_lagging" : null,
+            alertSince: hasActiveNotifiedFenceLag ? nowIso : null,
+            lastAlertAt: bundle.deadman.lastAlertAt,
+            lastRecoveryAt: nowIso,
+            recentEvents: appendDeadmanEvent(bundle.deadman.recentEvents, {
+              at: nowIso,
+              kind: "recovered",
+              status: "skipped",
+              summary:
+                bundle.deadman.reason === "version_fence_lagging"
+                  ? "在线算力节点版本栅栏已恢复对齐或进入休眠"
+                  : "V3 状态中枢遥测与健康态已恢复正常",
+              detail: health.subheadline,
+            }),
+          },
+          reconciledFence.fenceLaggingSince,
+          reconciledFence.fenceNotifiedNodes,
+        );
+        await setTenantVaultEntry(env, space.tenantSub, VAULT_DEADMAN_KEY, nextDeadman, AUTOCAST_HISTORY_TTL_SEC, nowMs);
+        invalidateStatusCache(env.DB);
+        return;
+      }
+
+      if (reconciledFence.changed) {
+        const nextDeadman = withDeadmanFenceFields(
+          {
+            status: bundle.deadman.status,
+            reason: bundle.deadman.reason,
+            alertSince: bundle.deadman.alertSince,
+            lastAlertAt: bundle.deadman.lastAlertAt,
+            lastRecoveryAt: bundle.deadman.lastRecoveryAt,
+            recentEvents: bundle.deadman.recentEvents,
+          },
+          reconciledFence.fenceLaggingSince,
+          reconciledFence.fenceNotifiedNodes,
+        );
         await setTenantVaultEntry(env, space.tenantSub, VAULT_DEADMAN_KEY, nextDeadman, AUTOCAST_HISTORY_TTL_SEC, nowMs);
         invalidateStatusCache(env.DB);
       }
       return;
     }
 
-    if (bundle.deadman.status === "alerting") return;
+    if (bundle.deadman.status === "alerting" && bundle.deadman.reason !== "version_fence_lagging") return;
 
     const reason = isDisconnected ? "telemetry_disconnected" : "v3_health_outage";
     const subject = isDisconnected
@@ -4279,20 +4597,24 @@ async function evaluateSingleTenantAutoCastDeadman(
     }
 
     const deliveryFailed = space.alertsEnabled && alertRes.status === "failed";
-    const nextDeadman: AutoCastDeadmanState = {
-      status: deliveryFailed ? bundle.deadman.status : "alerting",
-      reason: deliveryFailed ? bundle.deadman.reason : reason,
-      alertSince: isDisconnected ? bundle.liveFloor.receivedAt : (v3.generated_at || nowIso),
-      lastAlertAt: deliveryFailed ? bundle.deadman.lastAlertAt : nowIso,
-      lastRecoveryAt: bundle.deadman.lastRecoveryAt,
-      recentEvents: appendDeadmanEvent(bundle.deadman.recentEvents, {
-        at: nowIso,
-        kind: "job_stalled",
-        status: alertRes.status,
-        summary: title,
-        detail: alertRes.detail,
-      }),
-    };
+    const nextDeadman = withDeadmanFenceFields(
+      {
+        status: deliveryFailed ? bundle.deadman.status : "alerting",
+        reason: deliveryFailed ? bundle.deadman.reason : reason,
+        alertSince: isDisconnected ? bundle.liveFloor.receivedAt : (v3.generated_at || nowIso),
+        lastAlertAt: deliveryFailed ? bundle.deadman.lastAlertAt : nowIso,
+        lastRecoveryAt: bundle.deadman.lastRecoveryAt,
+        recentEvents: appendDeadmanEvent(bundle.deadman.recentEvents, {
+          at: nowIso,
+          kind: "job_stalled",
+          status: alertRes.status,
+          summary: title,
+          detail: alertRes.detail,
+        }),
+      },
+      reconciledFence.fenceLaggingSince,
+      reconciledFence.fenceNotifiedNodes,
+    );
     await setTenantVaultEntry(env, space.tenantSub, VAULT_DEADMAN_KEY, nextDeadman, AUTOCAST_HISTORY_TTL_SEC, nowMs);
     invalidateStatusCache(env.DB);
     return;
@@ -4360,12 +4682,16 @@ async function evaluateSingleTenantAutoCastDeadman(
   invalidateStatusCache(env.DB);
 }
 
-export async function evaluateAutoCastDeadman(env: Env, nowIso: string): Promise<void> {
+export async function evaluateAutoCastDeadman(
+  env: Env,
+  nowIso: string,
+  opts?: { apnsTransport?: ApnsHttpTransport },
+): Promise<void> {
   const nowMs = Date.parse(nowIso);
   if (!Number.isFinite(nowMs)) return;
   const spaces = await listAllTenantSpaces(env.DB);
   for (const space of spaces) {
-    await evaluateSingleTenantAutoCastDeadman(env, space, nowMs, nowIso);
+    await evaluateSingleTenantAutoCastDeadman(env, space, nowMs, nowIso, opts);
   }
 }
 

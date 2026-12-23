@@ -1590,9 +1590,14 @@ export interface AutoCastHistoryDay {
   totalRiseFans: number;
 }
 
+export interface AutoCastDeadmanFenceNotifiedEntry {
+  alertedAt: string;
+  signature: string;
+}
+
 export interface AutoCastDeadmanEvent {
   at: string;
-  kind: "job_stalled" | "ledger_redline" | "recovered" | "test";
+  kind: "job_stalled" | "ledger_redline" | "version_fence_lagging" | "recovered" | "test";
   status: "sent" | "partial" | "failed" | "skipped";
   summary: string;
   detail: string;
@@ -1604,6 +1609,8 @@ export interface AutoCastDeadmanState {
   alertSince: string | null;
   lastAlertAt: string | null;
   lastRecoveryAt: string | null;
+  fenceLaggingSince?: Record<string, string>;
+  fenceNotifiedNodes?: Record<string, AutoCastDeadmanFenceNotifiedEntry>;
   recentEvents: AutoCastDeadmanEvent[];
 }
 

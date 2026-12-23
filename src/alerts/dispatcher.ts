@@ -1,5 +1,5 @@
 import deployConfig from "../../config/deploy.config.json" with { type: "json" };
-import { base64UrlEncode } from "../auth/oidc.ts";
+import { base64UrlEncode, isAuthorizedAdmin, isHomeInfraOwner } from "../auth/oidc.ts";
 import { CAPABILITIES_CONFIG, INSTANCE_CONFIG, SERVICES } from "../catalog.ts";
 import {
   canFederateToEdge,
@@ -1512,6 +1512,94 @@ export async function upsertPushBindTarget(
   return nextSettings;
 }
 
+export function selectOwnerOplLinkTargets(
+  env: Env,
+  targets: OplLinkPushTarget[],
+  ownerEmail: string,
+): OplLinkPushTarget[] {
+  const normOwner = ownerEmail.trim().toLowerCase();
+  if (!EMAIL_PATTERN.test(normOwner)) return [];
+  const exactMatches = targets.filter(
+    (t) => t.enabled && t.accountEmail?.trim().toLowerCase() === normOwner,
+  );
+  if (exactMatches.length > 0) return exactMatches;
+  if (isHomeInfraOwner({ email: normOwner }, env) || isAuthorizedAdmin(undefined, normOwner, env)) {
+    return targets.filter((t) => t.enabled && !t.accountEmail?.trim());
+  }
+  return [];
+}
+
+export async function sendOwnerOnlyOplLinkAlert(
+  env: Env,
+  ownerEmail: string,
+  opts: {
+    eventType?: "incident_open" | "incident_resolved" | "test";
+    serviceId?: string;
+    title: string;
+    summary: string;
+    details: string[];
+    occurredAt: string;
+    apnsTransport?: ApnsHttpTransport;
+  },
+): Promise<{ status: "sent" | "failed" | "skipped"; targetSummary: string; detail: string }> {
+  const normOwner = ownerEmail.trim().toLowerCase();
+  if (!EMAIL_PATTERN.test(normOwner)) {
+    return { status: "skipped", targetSummary: "0 台设备", detail: "所有者邮箱无效" };
+  }
+
+  const sharedSettings = await getAlertSettings(env);
+  if (!sharedSettings.oplLinkPush.enabled) {
+    return { status: "skipped", targetSummary: "0 台设备", detail: "OPL Link 加密推送未启用" };
+  }
+
+  const ownerTargets = selectOwnerOplLinkTargets(env, sharedSettings.oplLinkPush.targets, normOwner);
+  if (ownerTargets.length === 0) {
+    return { status: "skipped", targetSummary: "0 台设备", detail: "当前租户未绑定已启用的 OPL Link 设备" };
+  }
+
+  const resolvedOrigin = (env.APP_ORIGIN?.trim() || deployConfig.appOrigin).replace(/\/$/, "");
+  const detailLines = opts.details.filter(Boolean);
+  const bodyText = [
+    opts.title,
+    `时间：${opts.occurredAt}`,
+    `摘要：${opts.summary}`,
+    ...detailLines.map((line) => `- ${line}`),
+    `算力监控：${resolvedOrigin}/autocast?view=factory`,
+  ].join("\n");
+
+  const eventType = opts.eventType ?? "incident_open";
+  const serviceId = opts.serviceId ?? "autocast-version-fence";
+  const content: AlertMessageContent = {
+    eventType,
+    serviceId,
+    title: opts.title,
+    subject: opts.title,
+    bodyText,
+    bodyHtml: `<p>${escapeHtml(opts.summary)}</p>`,
+  };
+
+  const pushRes = await sendOplLinkPushChannel(
+    env,
+    ownerTargets,
+    content,
+    opts.apnsTransport ? { transport: opts.apnsTransport } : undefined,
+  );
+  try {
+    await recordAlertDelivery(env.DB, {
+      createdAt: opts.occurredAt,
+      eventType,
+      serviceId,
+      channel: "opl_link_push",
+      targetSummary: pushRes.targetSummary,
+      status: pushRes.status,
+      detail: pushRes.detail,
+    });
+  } catch {
+    // Audit log persistence is fail-open under D1 quota constraints
+  }
+  return pushRes;
+}
+
 export async function sendOwnerOnlyHomeInfraAlert(
   env: Env,
   ownerEmail: string,
@@ -1582,9 +1670,7 @@ export async function sendOwnerOnlyHomeInfraAlert(
   try {
     const sharedSettings = await getAlertSettings(env);
     if (sharedSettings.oplLinkPush.enabled) {
-      const ownerTargets = sharedSettings.oplLinkPush.targets.filter(
-        (t) => t.enabled && t.accountEmail?.trim().toLowerCase() === normOwner,
-      );
+      const ownerTargets = selectOwnerOplLinkTargets(env, sharedSettings.oplLinkPush.targets, normOwner);
       if (ownerTargets.length > 0) {
         const pushRes = await sendOplLinkPushChannel(env, ownerTargets, content);
         pushSent = pushRes.status === "sent";

@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  defaultAlertSettings,
+  listAlertDeliveries,
+  saveAlertSettings,
+} from "../src/alerts/dispatcher.ts";
+import {
+  decodeBase64Flexible,
+  encodeBase64UrlNoPad,
+  openOplLinkPush,
+  x25519BasePoint,
+} from "../src/alerts/hpke.ts";
+import {
+  AUTOCAST_FENCE_LAG_DEADMAN_MINUTES,
   buildAutoCastView,
   clearAutoCastNavSummary,
   evaluateAutoCastDeadman,
@@ -2359,5 +2371,241 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     ];
     const sleepingNorm = normalizeV3SnapshotToLiveFloor(sleepingRaw, "2026-12-23T01:25:00Z")!;
     expect((sleepingNorm.alerts || []).some((a) => a.id.startsWith("v3_version_fence_lagging:"))).toBe(false);
+  });
+
+  it("pushes an HPKE-encrypted OPL Link notification via deadman patrol only after an online compute node lags >15m, without duplicate spam or email noise", async () => {
+    expect(AUTOCAST_FENCE_LAG_DEADMAN_MINUTES).toBe(15);
+
+    // Ephemeral P-256 APNs JWT signing key + X25519 OPL Link device keypair
+    const kp = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign"]);
+    const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", kp.privateKey));
+    const b64 = Buffer.from(pkcs8).toString("base64").replace(/(.{64})/g, "$1\n");
+    const pemHeader = ["-----BEGIN", " PRIVATE KEY-----"].join("");
+    const pemFooter = ["-----END", " PRIVATE KEY-----"].join("");
+    const testPem = `${pemHeader}\n${b64}\n${pemFooter}`;
+
+    const ownerPriv = crypto.getRandomValues(new Uint8Array(32));
+    const ownerPubB64 = encodeBase64UrlNoPad(x25519BasePoint(ownerPriv));
+    const otherPriv = crypto.getRandomValues(new Uint8Array(32));
+    const otherPubB64 = encodeBase64UrlNoPad(x25519BasePoint(otherPriv));
+
+    let emailSendCalls = 0;
+    const db = createTestD1();
+    const env = makeEnv(db, {
+      TENANT_VAULT_KEY: "test-v3-fence-lag-deadman-key-32b!!",
+      APNS_TEAM_ID: "TEAM123456",
+      APNS_KEY_ID: "KEY1234567",
+      APNS_PRIVATE_KEY: testPem,
+      APNS_BUNDLE_ID: "org.onepersonlab.link",
+      ALERT_EMAIL: {
+        async send() {
+          emailSendCalls += 1;
+          return { messageId: "test_email_1" };
+        },
+      },
+    });
+
+    const t0 = Date.parse("2026-12-23T02:00:00Z");
+    const t0Iso = new Date(t0).toISOString();
+
+    const settings = defaultAlertSettings(env);
+    settings.oplLinkPush.enabled = true;
+    settings.oplLinkPush.targets = [
+      {
+        id: "cloud:fence@example.org:ios-owner",
+        name: "Owner iPhone",
+        apnsToken: "aa".repeat(32),
+        publicKey: ownerPubB64,
+        sandbox: false,
+        enabled: true,
+        source: "opl_cloud",
+        accountEmail: "fence@example.org",
+      },
+      {
+        id: "cloud:other@example.org:ios-other",
+        name: "Other Tenant iPhone",
+        apnsToken: "cc".repeat(32),
+        publicKey: otherPubB64,
+        sandbox: false,
+        enabled: true,
+        source: "opl_cloud",
+        accountEmail: "other@example.org",
+      },
+    ];
+    await saveAlertSettings(env, settings, "fence@example.org", t0Iso);
+
+    const space = await ensureTenantSpace(
+      env,
+      { tenantSub: "115", tenantEmail: "fence@example.org" },
+      t0Iso,
+    );
+    const target = { tenantSub: "115", tenantEmail: "fence@example.org", space };
+
+    const deliveredApns: Array<{ token: string; body: string }> = [];
+    const apnsTransport = async (_host: string, apnsToken: string, _headers: Record<string, string>, body: string) => {
+      deliveredApns.push({ token: apnsToken, body });
+      return { ok: true, status: 200 };
+    };
+
+    const makeFenceSnap = (
+      tsMs: number,
+      ws4090Ver: string,
+      ws4090Status: "online" | "sleeping" = "online",
+      healthState: "operational" | "outage" = "operational",
+    ) => ({
+      ...buildSampleV3Snapshot(),
+      generated_at: new Date(tsMs).toISOString(),
+      collectedAt: new Date(tsMs).toISOString(),
+      health:
+        healthState === "operational"
+          ? {
+              state: "operational",
+              headline: "V3 状态中枢运行平稳",
+              headline_en: "V3 healthy",
+              subheadline: "守恒恒等 60/100 已对齐",
+              subheadline_en: "Conserved 60/100 aligned",
+              reasons: [],
+            }
+          : {
+              state: "outage",
+              headline: "隔离区存在 1 集异常剧集待复核",
+              headline_en: "1 episode quarantined",
+              subheadline: "请排查隔离队列",
+              subheadline_en: "Inspect quarantined queue",
+              reasons: ["quarantined_episodes"],
+            },
+      nodes: [
+        {
+          node_id: "ws-m5",
+          role: "state-hub+reconciler+render-worker",
+          status: "online",
+          slots: {
+            render_ok: true,
+            render_total: 3,
+            sub_engines: { subtitle_engine: "2.6.0", voice_engine: "2.5.0", stage_engine: "2.5.0" },
+          },
+        },
+        {
+          node_id: "ws-4090",
+          role: "tts-worker+render-worker",
+          status: ws4090Status,
+          slots: {
+            render_ok: ws4090Status === "online",
+            render_total: 2,
+            sub_engines: { subtitle_engine: ws4090Ver, voice_engine: "2.5.0", stage_engine: "2.5.0" },
+          },
+        },
+        {
+          // Sleeping node with lagging version must never trigger OPL Link push
+          node_id: "ws-3090",
+          role: "tts-worker+render-worker",
+          status: "sleeping",
+          slots: {
+            render_total: 2,
+            sub_engines: { subtitle_engine: "2.5.0", voice_engine: "2.5.0" },
+          },
+        },
+      ],
+    });
+
+    // 1) T0: WS-4090 enters online lagging state (subtitle_engine 2.5.0 < 2.6.0)
+    await ingestRawAutoCastLiveFloorSnapshot(env, makeFenceSnap(t0, "2.5.0"), t0, target);
+    let dm = await getTenantVaultEntry<AutoCastDeadmanState>(env, "115", "autocast:deadman", t0Iso);
+    expect(dm?.fenceLaggingSince?.["WS-4090"]).toBe(t0Iso);
+    expect(dm?.fenceLaggingSince?.["WS-3090"]).toBeUndefined();
+
+    // 2) T+10m and exact T+15m00s (<=15m): telemetry refreshes keep T0 anchor, deadman stays silent
+    await ingestRawAutoCastLiveFloorSnapshot(env, makeFenceSnap(t0 + 10 * 60_000, "2.5.0"), t0 + 10 * 60_000, target);
+    await evaluateAutoCastDeadman(env, new Date(t0 + 10 * 60_000).toISOString(), { apnsTransport });
+    await ingestRawAutoCastLiveFloorSnapshot(env, makeFenceSnap(t0 + 14 * 60_000, "2.5.0"), t0 + 14 * 60_000, target);
+    await evaluateAutoCastDeadman(env, new Date(t0 + 15 * 60_000).toISOString(), { apnsTransport });
+    expect(deliveredApns).toHaveLength(0);
+    expect(emailSendCalls).toBe(0);
+
+    // 3) T+16m (>15m): deadman pushes 1 HPKE-encrypted OPL Link notification to owner device only (zero email)
+    const t16Iso = new Date(t0 + 16 * 60_000).toISOString();
+    await evaluateAutoCastDeadman(env, t16Iso, { apnsTransport });
+    expect(deliveredApns).toHaveLength(1);
+    expect(deliveredApns[0]?.token).toBe("aa".repeat(32));
+    expect(emailSendCalls).toBe(0);
+
+    const apnsJson = JSON.parse(deliveredApns[0]!.body) as { opl: { enc: string; ct: string } };
+    const openedBytes = await openOplLinkPush(
+      decodeBase64Flexible(apnsJson.opl.enc),
+      decodeBase64Flexible(apnsJson.opl.ct),
+      ownerPriv,
+    );
+    const wire = JSON.parse(new TextDecoder().decode(openedBytes)) as {
+      v: number;
+      type: string;
+      hostId: string;
+      threadId: string;
+      title: string;
+      body: string;
+    };
+    expect(wire.v).toBe(1);
+    expect(wire.type).toBe("status/alert");
+    expect(wire.hostId).toBe("opl-status");
+    expect(wire.threadId).toBe("opl-status-autocast-version-fence");
+    expect(wire.title).toContain("WS-4090");
+    expect(wire.title).toContain("16m");
+    expect(wire.title).not.toContain("WS-3090");
+    expect(wire.body).toContain("字幕引擎 v2.5.0（需 v2.6.0+）");
+    expect(wire.body).toContain("/autocast?view=factory");
+
+    const deliveries = await listAlertDeliveries(db, 10);
+    expect(deliveries).toHaveLength(1);
+    expect(deliveries[0]?.channel).toBe("opl_link_push");
+    expect(deliveries[0]?.serviceId).toBe("autocast-version-fence");
+    expect(deliveries[0]?.status).toBe("sent");
+
+    dm = await getTenantVaultEntry<AutoCastDeadmanState>(env, "115", "autocast:deadman", t16Iso);
+    expect(dm?.status).toBe("alerting");
+    expect(dm?.reason).toBe("version_fence_lagging");
+    expect(dm?.fenceNotifiedNodes?.["WS-4090"]?.alertedAt).toBe(t16Iso);
+
+    // 4) T+18m operational V3 ingest + T+22m deadman patrol while still lagging: zero duplicate push & zero spurious recovery email
+    await ingestRawAutoCastLiveFloorSnapshot(env, makeFenceSnap(t0 + 18 * 60_000, "2.5.0"), t0 + 18 * 60_000, target);
+    await evaluateAutoCastDeadman(env, new Date(t0 + 22 * 60_000).toISOString(), { apnsTransport });
+    expect(deliveredApns).toHaveLength(1);
+    expect(emailSendCalls).toBe(0);
+    dm = await getTenantVaultEntry<AutoCastDeadmanState>(env, "115", "autocast:deadman", new Date(t0 + 22 * 60_000).toISOString());
+    expect(dm?.status).toBe("alerting");
+    expect(dm?.reason).toBe("version_fence_lagging");
+
+    // 5) T+25m WS-4090 hot-reloads to aligned (2.6.0); WS-3090 stays sleeping -> deadman clears cleanly without email noise
+    const t25 = t0 + 25 * 60_000;
+    const t25Iso = new Date(t25).toISOString();
+    await ingestRawAutoCastLiveFloorSnapshot(env, makeFenceSnap(t25, "2.6.0"), t25, target);
+    dm = await getTenantVaultEntry<AutoCastDeadmanState>(env, "115", "autocast:deadman", t25Iso);
+    expect(dm?.status).toBe("ok");
+    expect(dm?.reason).toBeNull();
+    expect(dm?.fenceLaggingSince).toBeUndefined();
+    expect(dm?.fenceNotifiedNodes).toBeUndefined();
+    expect(emailSendCalls).toBe(0);
+
+    // Sleeping WS-3090 after 35m still triggers zero push
+    await ingestRawAutoCastLiveFloorSnapshot(env, makeFenceSnap(t0 + 35 * 60_000, "2.6.0"), t0 + 35 * 60_000, target);
+    await evaluateAutoCastDeadman(env, new Date(t0 + 36 * 60_000).toISOString(), { apnsTransport });
+    expect(deliveredApns).toHaveLength(1);
+
+    // 6) Re-arming & critical outage escalation: WS-4090 lags again at T+40m -> notifies at T+56m -> escalates to v3_health_outage at T+58m
+    await ingestRawAutoCastLiveFloorSnapshot(env, makeFenceSnap(t0 + 40 * 60_000, "2.5.0"), t0 + 40 * 60_000, target);
+    await ingestRawAutoCastLiveFloorSnapshot(env, makeFenceSnap(t0 + 52 * 60_000, "2.5.0"), t0 + 52 * 60_000, target);
+    await evaluateAutoCastDeadman(env, new Date(t0 + 56 * 60_000).toISOString(), { apnsTransport });
+    expect(deliveredApns).toHaveLength(2);
+
+    await ingestRawAutoCastLiveFloorSnapshot(
+      env,
+      makeFenceSnap(t0 + 57 * 60_000, "2.5.0", "online", "outage"),
+      t0 + 57 * 60_000,
+      target,
+      { skipAlertDispatch: true },
+    );
+    await evaluateAutoCastDeadman(env, new Date(t0 + 58 * 60_000).toISOString(), { apnsTransport });
+    dm = await getTenantVaultEntry<AutoCastDeadmanState>(env, "115", "autocast:deadman", new Date(t0 + 58 * 60_000).toISOString());
+    expect(dm?.status).toBe("alerting");
+    expect(dm?.reason).toBe("v3_health_outage");
+    expect(emailSendCalls).toBe(1);
   });
 });
