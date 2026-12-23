@@ -14,6 +14,12 @@
   justify-content: space-between;
   align-items: flex-start;
   gap: 12px;
+  min-width: 0;
+}
+
+.home-page-title-block {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .home-page-title-block h1 {
@@ -21,6 +27,7 @@
   font-size: 1.24rem;
   font-weight: 680;
   letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
 }
 
 .home-page-actions {
@@ -80,6 +87,7 @@
 @media (min-width: 961px) {
   .rail-cell {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     grid-row: span 3;
     grid-template-rows: subgrid;
     row-gap: 4px;
@@ -274,7 +282,7 @@
 
 .pve-hosts-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
   gap: 10px;
 }
 
@@ -330,7 +338,7 @@
 
 .compute-cpu-hosts-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(310px, 100%), 1fr));
   gap: 10px;
 }
 
@@ -712,7 +720,7 @@ html[data-theme="dark"] .inv-kind-lxc {
 
 .home-backup-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
   gap: 10px;
 }
 
@@ -808,7 +816,7 @@ html[data-theme="dark"] .inv-kind-service {
 
 .storage-pools-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
   gap: 10px;
 }
 
@@ -1199,13 +1207,13 @@ html[data-theme="dark"] .badge-sleeping {
   align-items: stretch;
 }
 
-@media (max-width: 1119px) {
+@media (max-width: 1239px) {
   .fleet-monitor-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
-@media (max-width: 719px) {
+@media (max-width: 839px) {
   .fleet-monitor-grid {
     grid-template-columns: 1fr;
   }
@@ -1225,9 +1233,10 @@ html[data-theme="dark"] .badge-sleeping {
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-@media (min-width: 720px) {
+@media (min-width: 840px) {
   .fleet-host-card {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     grid-row: span 4;
     grid-template-rows: subgrid;
     row-gap: 10px;
@@ -1255,7 +1264,7 @@ html[data-theme="dark"] .badge-sleeping {
   background: color-mix(in srgb, var(--bad) 4%, var(--bg-page));
 }
 
-/* Slot 1: Header (Fixed 3-Line Structure) */
+/* Slot 1: Header (Subgrid-Synchronized Structure) */
 .fleet-slot-head {
   display: flex;
   flex-direction: column;
@@ -1268,8 +1277,8 @@ html[data-theme="dark"] .badge-sleeping {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 8px;
-  flex-wrap: nowrap;
+  gap: 4px 8px;
+  flex-wrap: wrap;
   min-height: 24px;
   min-width: 0;
 }
@@ -1279,7 +1288,7 @@ html[data-theme="dark"] .badge-sleeping {
   align-items: center;
   gap: 7px;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 124px;
 }
 
 .fleet-title-wrap .status-dot {
@@ -1301,15 +1310,17 @@ html[data-theme="dark"] .badge-sleeping {
 .fleet-card-actions {
   display: flex;
   align-items: center;
-  gap: 5px;
-  flex-wrap: nowrap;
+  gap: 4px 5px;
+  flex-wrap: wrap;
   justify-content: flex-end;
-  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .fleet-card-actions .badge {
   white-space: nowrap;
-  flex-shrink: 0;
+  flex-shrink: 1;
+  max-width: 100%;
 }
 
 .fleet-role-line {
@@ -1327,8 +1338,8 @@ html[data-theme="dark"] .badge-sleeping {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px;
-  flex-wrap: nowrap;
+  gap: 3px 6px;
+  flex-wrap: wrap;
   min-height: 21px;
   min-width: 0;
 }
@@ -1338,7 +1349,7 @@ html[data-theme="dark"] .badge-sleeping {
   line-height: 1.35;
   color: var(--text-muted);
   min-width: 0;
-  flex: 1;
+  flex: 1 1 132px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1371,6 +1382,7 @@ html[data-theme="dark"] .badge-sleeping {
 
 /* Slot 2: Uniform Accelerator / Compute Engine Box */
 .fleet-slot-accel {
+  container: fleet-accel / inline-size;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -1396,10 +1408,10 @@ html[data-theme="dark"] .badge-sleeping {
 
 .fleet-gpu-head {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: 6px;
+  gap: 4px 6px;
   min-height: 21px;
   min-width: 0;
 }
@@ -1409,7 +1421,7 @@ html[data-theme="dark"] .badge-sleeping {
   font-weight: 650;
   color: var(--text-primary);
   min-width: 0;
-  flex: 1;
+  flex: 1 1 124px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1417,10 +1429,11 @@ html[data-theme="dark"] .badge-sleeping {
 
 .fleet-gpu-pills {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
-  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .fleet-gpu-pills .badge {
@@ -1458,6 +1471,12 @@ html[data-theme="dark"] .badge-sleeping {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px 10px;
+}
+
+@container fleet-accel (inline-size < 342px) {
+  .fleet-gpu-meters {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 440px) {

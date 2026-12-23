@@ -176,8 +176,9 @@ body.is-wide-view .topbar {
   top: calc(100% + 7px);
   left: 0;
   z-index: 80;
-  min-width: 280px;
-  max-width: min(344px, calc(100vw - 24px));
+  min-width: min(280px, calc(100vw - 16px));
+  max-width: min(344px, calc(100vw - 16px));
+  box-sizing: border-box;
   padding: 6px;
   border-radius: 12px;
   background: var(--bg-card);
@@ -476,8 +477,9 @@ body.is-wide-view .topbar {
   top: calc(100% + 7px);
   right: 0;
   z-index: 85;
-  min-width: 236px;
-  max-width: min(300px, calc(100vw - 24px));
+  min-width: min(236px, calc(100vw - 16px));
+  max-width: min(300px, calc(100vw - 16px));
+  box-sizing: border-box;
   padding: 7px;
   border-radius: 12px;
   background: var(--bg-card);
@@ -582,7 +584,7 @@ body.is-wide-view .topbar {
 
 .space-form-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
   gap: 12px;
 }
 
@@ -593,6 +595,7 @@ body.is-wide-view .topbar {
   font-size: 0.8rem;
   font-weight: 600;
   color: var(--text-primary);
+  min-width: 0;
 }
 
 .space-input,
@@ -605,6 +608,8 @@ body.is-wide-view .topbar {
   font-family: inherit;
   font-size: 0.84rem;
   font-weight: 400;
+  min-width: 0;
+  max-width: 100%;
   transition: border-color 0.14s ease, background-color 0.14s ease;
 }
 
@@ -618,6 +623,7 @@ body.is-wide-view .topbar {
 .slug-preview-pill {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 3px 9px;
   border-radius: 6px;
@@ -627,6 +633,8 @@ body.is-wide-view .topbar {
   font-size: 0.74rem;
   font-weight: 500;
   width: fit-content;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .slug-preview-pill code {

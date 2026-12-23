@@ -780,9 +780,31 @@ body,
   line-height: 1.4;
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1200px) {
   .brand-metrics .source-only {
     display: none;
+  }
+}
+
+@media (max-width: 1080px) {
+  .top-bar {
+    height: auto;
+    min-height: 50px;
+    padding: 8px 12px;
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .brand-group {
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    flex: 1 1 auto;
+  }
+
+  .brand-metrics {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
   }
 }
 
@@ -810,10 +832,22 @@ body,
   .brand-metrics {
     font-size: 12px;
     width: 100%;
+    white-space: normal;
+    overflow: visible;
   }
 
   .control-group {
-    justify-content: flex-end;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+    gap: 6px;
+  }
+
+  .segmented {
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
   }
 
   .seg-item {

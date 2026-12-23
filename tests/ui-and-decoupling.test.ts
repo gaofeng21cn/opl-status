@@ -616,4 +616,46 @@ describe("3-Axis Decoupling, Bilingual UI Localization, CLI Init & Zero-Disclosu
     expect(parsedCheck.ok).toBe(true);
     expect(parsedCheck.violations).toBe(0);
   });
+
+  it("enforces multi-width responsive & CSS subgrid invariants across main, 3D, and Pixel stylesheets", async () => {
+    const fs = await import("node:fs");
+    const stylesDir = path.join(ROOT, "web", "styles");
+    const cssFiles = fs.readdirSync(stylesDir).filter((f) => f.endsWith(".css"));
+    expect(cssFiles.length).toBeGreaterThanOrEqual(6);
+
+    for (const file of cssFiles) {
+      const css = fs.readFileSync(path.join(stylesDir, file), "utf8");
+      // 1. Every subgrid rule block must explicitly clamp its column track to minmax(0, 1fr)
+      //    and must never declare layout containment (container / container-type) on the subgrid item itself.
+      const ruleBlocks = css.match(/[^{}]+\{[^{}]*\}/g) ?? [];
+      for (const block of ruleBlocks) {
+        if (block.includes("grid-template-rows: subgrid")) {
+          expect(block, `${file} subgrid block missing explicit minmax(0, 1fr) column`).toContain(
+            "grid-template-columns: minmax(0, 1fr)",
+          );
+          expect(block, `${file} subgrid block must not set container containment`).not.toMatch(
+            /\bcontainer(?:-type)?\s*:/,
+          );
+        }
+      }
+      // 2. Every auto-fit / auto-fill minmax() grid must clamp min track width via min(..., 100%) for 320px safety.
+      const rawAutoMinmax = css.match(/repeat\(\s*auto-(?:fit|fill)\s*,\s*minmax\(\s*\d+px/g);
+      expect(rawAutoMinmax, `${file} has unclamped repeat(auto-fit/fill, minmax(Npx, ...))`).toBeNull();
+    }
+
+    const homeInfraCss = fs.readFileSync(path.join(stylesDir, "home-infra.css"), "utf8");
+    const fleetCardBlock = homeInfraCss.match(/\.fleet-host-card\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(fleetCardBlock).not.toMatch(/\bcontainer(?:-type)?\s*:/);
+    expect(homeInfraCss).toContain("container: fleet-accel / inline-size;");
+
+    const appTs = fs.readFileSync(path.join(ROOT, "web", "app.ts"), "utf8");
+    expect(appTs).toContain("clampPopoverMenuToViewport");
+    expect(appTs).toContain("clampAllOpenTopbarPopovers");
+
+    const pixelCss = fs.readFileSync(path.join(ROOT, "factory-pixel", "src", "styles.css"), "utf8");
+    expect(pixelCss).toContain("max-width: calc(100% - 176px)");
+    const threeCss = fs.readFileSync(path.join(ROOT, "factory-3d", "src", "styles", "app.css"), "utf8");
+    expect(threeCss).toContain("@media (max-width: 1200px)");
+    expect(threeCss).toContain("@media (max-width: 720px)");
+  });
 });

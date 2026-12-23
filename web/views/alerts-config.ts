@@ -519,7 +519,7 @@ export function createAlertsController(deps: AlertsControllerDeps): {
               <button type="button" class="btn btn-sm test-channel-btn" data-channel="webhook">${esc(tr("发送测试 Webhook", "Send Test Webhook"))}</button>
             </div>
             <div class="inline-form" style="align-items:center">
-              <label class="field" style="flex:1;min-width:260px">
+              <label class="field" style="flex:1 1 220px;min-width:0;max-width:100%">
                 ${esc(tr("Webhook 地址", "Webhook URL"))} ${settings.webhook.hasUrl ? esc(tr(`（已保存：${settings.webhook.urlPreview}）`, `(Saved: ${settings.webhook.urlPreview})`)) : ""}
                 <input name="webhookUrl" class="input-ctrl input-full" value="${esc(draft.webhookUrl)}" placeholder="${esc(settings.webhook.hasUrl ? tr("留空保持已保存地址不变，或输入新 URL 覆盖", "Leave blank to keep saved URL, or enter a new URL to replace") : "https://open.feishu.cn/open-apis/bot/v2/hook/...")}" />
               </label>

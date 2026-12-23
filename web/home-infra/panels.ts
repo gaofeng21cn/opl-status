@@ -172,22 +172,22 @@ export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageS
 
   const sharedGovernanceHtml = shared
     ? `
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-bottom:14px">
-        <div style="padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column;gap:8px">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-            <strong style="font-size:13px">${esc(tr("空间可见范围与查看者脱敏策略", "Visibility Scope & Viewer Privacy Policy"))}</strong>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:12px;margin-bottom:14px">
+        <div style="padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column;gap:8px;min-width:0">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
+            <strong style="font-size:13px;min-width:0">${esc(tr("空间可见范围与查看者脱敏策略", "Visibility Scope & Viewer Privacy Policy"))}</strong>
             <span class="badge badge-neutral mono">/spaces/${esc(shared.slug)}</span>
           </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
-            <input type="text" id="shared-space-name-input" value="${esc(shared.name)}" placeholder="${esc(tr("共享大屏名称（如：课题组计算资源）", "Shared dashboard name (e.g. Lab Compute Pool)"))}" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px" />
-            <select id="shared-space-visibility-select" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:8px">
+            <input type="text" id="shared-space-name-input" value="${esc(shared.name)}" placeholder="${esc(tr("共享大屏名称（如：课题组计算资源）", "Shared dashboard name (e.g. Lab Compute Pool)"))}" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px;min-width:0;width:100%;max-width:100%" />
+            <select id="shared-space-visibility-select" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px;min-width:0;width:100%;max-width:100%">
               <option value="internal_members" ${shared.visibilityMode === "internal_members" ? "selected" : ""}>${esc(tr("内部成员自动只读可见（推荐）", "Internal members read-only (Recommended)"))}</option>
               <option value="members_only" ${shared.visibilityMode === "members_only" ? "selected" : ""}>${esc(tr("仅右侧名单内成员可见", "Listed members only"))}</option>
               <option value="all_authenticated" ${shared.visibilityMode === "all_authenticated" ? "selected" : ""}>${esc(tr("全部登录用户只读可见", "All signed-in users read-only"))}</option>
             </select>
           </div>
-          <input type="text" id="shared-space-desc-input" value="${esc(shared.description)}" placeholder="${esc(tr("大屏副标题说明（如：实验室 GPU 工作站、推理节点与共享数据集 NAS 实时负载）", "Subtitle (e.g. Lab GPU workstations, inference nodes, and shared NAS load)"))}" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px" />
-          <input type="text" id="shared-space-domains-input" value="${esc(shared.viewerDomains.join(", "))}" placeholder="${esc(tr("额外自动放行只读查看的邮箱后缀（可选，逗号分隔，如 lab.example.org）", "Additional allowed viewer email domains (optional, comma-separated)"))}" class="mono" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12px" />
+          <input type="text" id="shared-space-desc-input" value="${esc(shared.description)}" placeholder="${esc(tr("大屏副标题说明（如：实验室 GPU 工作站、推理节点与共享数据集 NAS 实时负载）", "Subtitle (e.g. Lab GPU workstations, inference nodes, and shared NAS load)"))}" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px;min-width:0;max-width:100%" />
+          <input type="text" id="shared-space-domains-input" value="${esc(shared.viewerDomains.join(", "))}" placeholder="${esc(tr("额外自动放行只读查看的邮箱后缀（可选，逗号分隔，如 lab.example.org）", "Additional allowed viewer email domains (optional, comma-separated)"))}" class="mono" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12px;min-width:0;max-width:100%" />
           <label class="check-field" style="font-size:12px;margin:2px 0">
             <input type="checkbox" id="shared-space-hide-ip-checkbox" ${shared.hideIpForViewers ? "checked" : ""} />
             ${esc(tr("对普通查看成员隐藏节点内网 IP（若需组内同学查看空闲机器内网 IP 连 SSH 可取消勾选）", "Mask LAN IPs for read-only viewers (uncheck so team members can see idle node IPs for SSH)"))}
@@ -197,14 +197,14 @@ export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageS
             ${shared.canDelete ? `<button type="button" id="delete-shared-space-btn" class="btn btn-sm" style="color:var(--bad)">${esc(tr("删除此共享大屏", "Delete Shared Space"))}</button>` : ""}
           </div>
         </div>
-        <div style="padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column;gap:8px">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-            <strong style="font-size:13px">${esc(tr("空间管理员（Admin）与指定查看成员（Viewer）", "Space Admins & Explicit Viewers"))}</strong>
+        <div style="padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column;gap:8px;min-width:0">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
+            <strong style="font-size:13px;min-width:0">${esc(tr("空间管理员（Admin）与指定查看成员（Viewer）", "Space Admins & Explicit Viewers"))}</strong>
             <span class="badge badge-neutral">${esc(tr(`${(shared.members ?? []).length} 人在列`, `${(shared.members ?? []).length} listed`))}</span>
           </div>
           <p style="margin:0;font-size:12px;color:var(--text-muted)">${esc(tr("支持粘贴个人邮箱（逗号或空格分隔）补充不在企业域名内的课题组成员，或单独指定 1–2 位负责维护探针的协管员：", "Add external collaborators by email (comma- or space-separated) or grant co-admin access for probe maintenance:"))}</p>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
-            <input type="text" id="shared-space-member-emails-input" placeholder="${esc(tr("输入邮箱（支持逗号分隔批量添加）", "Enter email(s), comma-separated"))}" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);flex:1;min-width:170px;font-size:12.5px" />
+            <input type="text" id="shared-space-member-emails-input" placeholder="${esc(tr("输入邮箱（支持逗号分隔批量添加）", "Enter email(s), comma-separated"))}" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);flex:1 1 160px;min-width:0;max-width:100%;font-size:12.5px" />
             <select id="shared-space-member-role-select" style="padding:6px 8px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px">
               <option value="viewer">${esc(tr("只读查看", "Viewer"))}</option>
               <option value="admin">${esc(tr("空间管理", "Admin"))}</option>
@@ -218,7 +218,7 @@ export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageS
                     .map(
                       (m) => `
                   <div class="mini-item" style="align-items:center;gap:8px">
-                    <div style="min-width:0;flex:1">
+                    <div style="min-width:0;flex:1 1 160px">
                       <strong class="mono" style="font-size:12px">${esc(m.email)}</strong>
                       <span class="badge ${m.role === "admin" ? "badge-ok" : "badge-neutral"}" style="margin-left:6px">${esc(m.role === "admin" ? tr("空间管理", "Admin") : tr("只读查看", "Viewer"))}</span>
                     </div>
@@ -267,30 +267,30 @@ export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageS
       </div>
       ${newTokenBanner}
       ${sharedGovernanceHtml}
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-bottom:14px">
-        <div style="padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column;gap:8px">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-            <strong style="font-size:13px">${esc(tr("接入方式一（零安装）：网页直配云端定时探活", "Option 1 (Zero-Install): Cloud HTTP Availability Probes"))}</strong>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:12px;margin-bottom:14px">
+        <div style="padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column;gap:8px;min-width:0">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
+            <strong style="font-size:13px;min-width:0">${esc(tr("接入方式一（零安装）：网页直配云端定时探活", "Option 1 (Zero-Install): Cloud HTTP Availability Probes"))}</strong>
             <span class="badge badge-ok">${esc(tr("免服务器", "Agentless"))}</span>
           </div>
           <p style="margin:0;font-size:12px;color:var(--text-muted)">${esc(tr("无需部署脚本或签发 Token。每行填入一个公网可达的 HTTP/HTTPS 地址，由云端每 5 分钟自动加密巡检并绘图：", "No agent or token required. Enter one public HTTP/HTTPS endpoint per line for automated 5-minute encrypted probing:"))}</p>
-          <input type="text" id="cloud-targets-site-name" value="${esc(savedSiteName)}" placeholder="${esc(shared ? tr("站点组名称（如：课题组公网推理端点）", "Group name (e.g. Lab Public Endpoints)") : tr("私人空间名称（如：我的实验与个人服务）", "Space name (e.g. Personal Services)"))}" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px" />
-          <textarea id="cloud-targets-textarea" rows="4" placeholder="${esc(placeholderTargets)}" class="mono" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12px;resize:vertical">${esc(savedTargetsLines)}</textarea>
+          <input type="text" id="cloud-targets-site-name" value="${esc(savedSiteName)}" placeholder="${esc(shared ? tr("站点组名称（如：课题组公网推理端点）", "Group name (e.g. Lab Public Endpoints)") : tr("私人空间名称（如：我的实验与个人服务）", "Space name (e.g. Personal Services)"))}" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px;min-width:0;max-width:100%" />
+          <textarea id="cloud-targets-textarea" rows="4" placeholder="${esc(placeholderTargets)}" class="mono" style="padding:8px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12px;resize:vertical;min-width:0;max-width:100%">${esc(savedTargetsLines)}</textarea>
           <div>
             <button type="button" id="save-cloud-targets-btn" class="btn btn-sm btn-primary">${esc(tr("保存并立即探测", "Save & Probe Now"))}</button>
           </div>
         </div>
-        <div style="padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column;gap:8px">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
-            <strong style="font-size:13px">${esc(tr("接入方式二（内网 GPU 算力机 / NAS）：单文件零依赖探针", "Option 2 (LAN GPU Nodes / NAS): Zero-Dependency Single-File Probe"))}</strong>
+        <div style="padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column;gap:8px;min-width:0">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
+            <strong style="font-size:13px;min-width:0">${esc(tr("接入方式二（内网 GPU 算力机 / NAS）：单文件零依赖探针", "Option 2 (LAN GPU Nodes / NAS): Zero-Dependency Single-File Probe"))}</strong>
             <a class="btn btn-sm" href="${esc(probeDownloadHref)}" download="private-probe.py">${esc(tr("下载 private-probe.py", "Download private-probe.py"))}</a>
           </div>
-          <p style="margin:0;font-size:12px;color:var(--text-muted)">${tr(
+          <p style="margin:0;font-size:12px;color:var(--text-muted);overflow-wrap:anywhere">${tr(
             `适合无公网入站端口的共享 Linux GPU 工作站（普通账号免 <code>sudo</code>）、Mac Studio、PVE 或 NAS：签发下方 <code>opls_</code> 令牌后运行 <code>python3 private-probe.py --install --url ${esc(origin)} --token &lt;TOKEN&gt;</code>（可在 <code>private-probe.env</code> 配置 <code>PROBE_NODES</code> 一并汇总同网段多台算力机）：`,
             `Ideal for firewalled Linux GPU workstations (runs unprivileged without <code>sudo</code>), Mac Studio, Proxmox VE, or NAS: issue an <code>opls_</code> token below and run <code>python3 private-probe.py --install --url ${esc(origin)} --token &lt;TOKEN&gt;</code>:`,
           )}</p>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-            <input type="text" id="new-tenant-token-label" placeholder="${esc(shared ? tr("算力节点备注（如 gpu-4090-01、lab-nas）", "Node label (e.g. gpu-4090-01, lab-nas)") : tr("节点备注（如 home-mac 或 nas）", "Node label (e.g. home-mac or nas)"))}" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);flex:1;min-width:180px;font-size:12.5px" />
+            <input type="text" id="new-tenant-token-label" placeholder="${esc(shared ? tr("算力节点备注（如 gpu-4090-01、lab-nas）", "Node label (e.g. gpu-4090-01, lab-nas)") : tr("节点备注（如 home-mac 或 nas）", "Node label (e.g. home-mac or nas)"))}" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);flex:1 1 160px;min-width:0;max-width:100%;font-size:12.5px" />
             <button type="button" id="create-tenant-token-btn" class="btn btn-sm btn-primary">${esc(tr("生成令牌", "Generate Token"))}</button>
           </div>
           <div class="home-details-stack" style="margin-top:2px">${tokenRows}</div>

@@ -334,6 +334,31 @@ const tooltipEl = document.getElementById("bar-tooltip")!;
 const themeToggle = document.getElementById("theme-toggle") as HTMLButtonElement;
 const langToggle = document.getElementById("lang-toggle") as HTMLButtonElement | null;
 
+function clampPopoverMenuToViewport(menu: HTMLElement | null | undefined): void {
+  if (!menu || menu.hidden || typeof window === "undefined") return;
+  menu.style.transform = "";
+  const vw = document.documentElement.clientWidth || window.innerWidth;
+  if (!vw) return;
+  const pad = 8;
+  const rect = menu.getBoundingClientRect();
+  let shiftX = 0;
+  if (rect.right > vw - pad) {
+    shiftX = vw - pad - rect.right;
+  }
+  if (rect.left + shiftX < pad) {
+    shiftX = pad - rect.left;
+  }
+  if (Math.abs(shiftX) > 0.5) {
+    menu.style.transform = `translateX(${Math.round(shiftX)}px)`;
+  }
+}
+
+function clampAllOpenTopbarPopovers(): void {
+  clampPopoverMenuToViewport(topbarNav?.querySelector<HTMLElement>(".nav-dropdown-menu"));
+  clampPopoverMenuToViewport(authControls.querySelector<HTMLElement>(".account-menu"));
+  clampPopoverMenuToViewport(document.querySelector<HTMLElement>(".opl-switcher__panel"));
+}
+
 function setPrivateMenuOpenState(nextOpen: boolean): void {
   privateMenuOpen = nextOpen;
   if (nextOpen && accountMenuOpen) {
@@ -344,7 +369,11 @@ function setPrivateMenuOpenState(nextOpen: boolean): void {
   const menu = wrap?.querySelector<HTMLElement>(".nav-dropdown-menu");
   if (wrap) wrap.classList.toggle("is-open", nextOpen);
   if (btn) btn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
-  if (menu) menu.hidden = !nextOpen;
+  if (menu) {
+    menu.hidden = !nextOpen;
+    if (nextOpen) clampPopoverMenuToViewport(menu);
+    else menu.style.transform = "";
+  }
 }
 
 function setAccountMenuOpenState(nextOpen: boolean): void {
@@ -357,7 +386,11 @@ function setAccountMenuOpenState(nextOpen: boolean): void {
   const menu = wrap?.querySelector<HTMLElement>(".account-menu");
   if (wrap) wrap.classList.toggle("is-open", nextOpen);
   if (btn) btn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
-  if (menu) menu.hidden = !nextOpen;
+  if (menu) {
+    menu.hidden = !nextOpen;
+    if (nextOpen) clampPopoverMenuToViewport(menu);
+    else menu.style.transform = "";
+  }
 }
 
 function syncInitialSkeletonCopy(): void {
@@ -685,6 +718,10 @@ function renderAuthControls(data: StatusResponse): void {
   document.getElementById("logout-btn")?.addEventListener("click", () => {
     void runSignOut();
   });
+
+  if (privateMenuOpen || accountMenuOpen) {
+    clampAllOpenTopbarPopovers();
+  }
 }
 
 function parseCloudTargetsText(targetsText: string): Array<{ name?: string; url: string }> {
@@ -1842,6 +1879,13 @@ document.addEventListener("click", (e) => {
       setAccountMenuOpenState(false);
     }
   }
+  if (e.target instanceof Element && e.target.closest(".opl-switcher__btn")) {
+    requestAnimationFrame(() => clampAllOpenTopbarPopovers());
+  }
+});
+
+window.addEventListener("resize", () => {
+  clampAllOpenTopbarPopovers();
 });
 
 document.addEventListener("keydown", (e) => {

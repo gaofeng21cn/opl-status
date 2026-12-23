@@ -59,6 +59,12 @@
   .page-shell {
     padding: 14px 12px 44px;
   }
+  .section-card {
+    padding: 14px;
+  }
+  .alerts-block {
+    padding: 12px;
+  }
   .region-header,
   .service-row,
   .host-strip,
@@ -120,5 +126,11 @@
   .unsaved-save-bar {
     bottom: 8px;
     padding: 10px 12px;
+  }
+}
+
+@media (max-width: 420px) {
+  .bars-wrap {
+    gap: 0.5px;
   }
 }

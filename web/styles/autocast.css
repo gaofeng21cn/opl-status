@@ -151,6 +151,7 @@
 @supports (grid-template-rows: subgrid) {
   .ac-kpi-card {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     grid-row: span 4;
     grid-template-rows: subgrid;
     row-gap: 6px;
@@ -237,7 +238,7 @@
 /* 2. Account Matrix Cards — Strict 5-Row Subgrid Alignment */
 .ac-account-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
   column-gap: 12px;
   row-gap: 10px;
   margin-top: 12px;
@@ -256,6 +257,7 @@
   flex-direction: column;
   gap: 10px;
   min-width: 0;
+  max-width: 100%;
   cursor: pointer;
   text-align: left;
   color: inherit;
@@ -265,6 +267,7 @@
 @supports (grid-template-rows: subgrid) {
   .ac-account-card {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     grid-row: span 5;
     grid-template-rows: subgrid;
     row-gap: 10px;
@@ -356,8 +359,9 @@
 }
 
 .ac-mini-tag {
-  display: inline-flex;
-  align-items: center;
+  display: inline-block;
+  vertical-align: middle;
+  line-height: 1.38;
   padding: 1.5px 7px;
   border-radius: 999px;
   font-size: 10.5px;
@@ -366,6 +370,10 @@
   background: var(--bg-card);
   color: var(--text-muted);
   white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ac-mini-tag.is-engine {
@@ -443,6 +451,7 @@
 @supports (grid-template-rows: subgrid) {
   .ac-lane-card {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     grid-row: span 4;
     grid-template-rows: subgrid;
     row-gap: 12px;
@@ -505,6 +514,7 @@
 @supports (grid-template-rows: subgrid) {
   .ac-bay-card {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     grid-row: span 3;
     grid-template-rows: subgrid;
     row-gap: 4px;
@@ -771,7 +781,10 @@
 }
 
 .ac-search-input {
-  min-width: 220px;
+  min-width: 0;
+  width: min(240px, 100%);
+  max-width: 100%;
+  flex: 1 1 180px;
   padding: 6px 11px;
   border-radius: var(--radius-control);
   border: 1px solid var(--border);
@@ -821,7 +834,7 @@
 
 .ac-series-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(248px, 100%), 1fr));
   gap: 10px;
 }
 
@@ -1110,7 +1123,7 @@
 
 @media (max-width: 1120px) {
   .ac-account-grid.is-tri-grid {
-    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
   }
   .ac-funnel-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1147,6 +1160,8 @@
   justify-content: space-between;
   gap: 12px 16px;
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
   padding: 8px 12px;
   margin-bottom: 14px;
   border-radius: var(--radius-card);
@@ -1158,6 +1173,9 @@
 .ac-mode-tabs {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
   gap: 6px;
   padding: 3px;
   border-radius: 10px;
@@ -1168,7 +1186,10 @@
 .ac-mode-tab {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+  gap: 5px 7px;
   padding: 6px 12px;
   border-radius: 8px;
   border: 1px solid transparent;
@@ -1178,6 +1199,25 @@
   font-weight: 600;
   cursor: pointer;
   transition: background 0.16s ease, color 0.16s ease, border-color 0.16s ease;
+}
+
+@media (max-width: 760px) {
+  .ac-mode-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+  .ac-mode-tab {
+    width: 100%;
+    justify-content: space-between;
+    padding: 6px 10px;
+  }
+}
+
+@media (max-width: 460px) {
+  .ac-mode-tabs {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .ac-mode-tab:hover {
@@ -1451,6 +1491,7 @@ a.ac-mode-tab {
 @supports (grid-template-rows: subgrid) {
   .ac-lf-work-card {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     grid-row: span 5;
     grid-template-rows: subgrid;
     row-gap: 8px;
@@ -1658,6 +1699,7 @@ a.ac-mode-tab {
 @supports (grid-template-rows: subgrid) {
   .ac-lf-stage-card {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     grid-row: span 5;
     grid-template-rows: subgrid;
     row-gap: 6px;
@@ -1716,8 +1758,10 @@ a.ac-mode-tab {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 4px;
+  flex-wrap: wrap;
+  gap: 3px 4px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .ac-lf-stage-code {
@@ -1728,6 +1772,7 @@ a.ac-mode-tab {
   background: var(--bg-card);
   border: 1px solid var(--border);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .ac-lf-stage-wip {
@@ -1737,6 +1782,8 @@ a.ac-mode-tab {
   font-size: 12.5px;
   font-weight: 700;
   white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .ac-lf-stage-wip small {
@@ -1957,10 +2004,20 @@ a.ac-mode-tab {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 4px;
+  flex-wrap: wrap;
+  gap: 3px 6px;
   font-size: 11px;
   color: var(--text-muted);
   white-space: nowrap;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ac-lf-stage-foot > span:first-child {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ac-lf-bneck-tag {
@@ -2113,6 +2170,11 @@ a.ac-mode-tab {
   flex: 1;
 }
 
+.ac-lf-slot-row-main > .ac-mini-tag {
+  flex-shrink: 0;
+  max-width: 118px;
+}
+
 .ac-lf-slot-pill {
   padding: 1.5px 6px;
   border-radius: 6px;
@@ -2135,6 +2197,7 @@ a.ac-mode-tab {
   font-size: 11.5px;
   font-weight: 650;
   color: var(--text-primary);
+  flex: 1 1 64px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2153,6 +2216,26 @@ a.ac-mode-tab {
   font-size: 11px;
   font-weight: 600;
   color: var(--text-muted);
+}
+
+@container lf-node (inline-size < 385px) {
+  .ac-lf-slot-row {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .ac-lf-slot-row-main {
+    flex-wrap: wrap;
+    flex: 1 1 100%;
+    max-width: 100%;
+  }
+  .ac-lf-slot-ep {
+    flex: 1 1 120px;
+    max-width: 100%;
+  }
+  .ac-lf-slot-row-right {
+    width: 100%;
+    justify-content: space-between;
+  }
 }
 
 .ac-lf-slot-idle-note {
@@ -2798,12 +2881,15 @@ html[data-theme="dark"] .ac-lf-slot-pill.is-voice {
   }
 }
 
+@media (max-width: 1320px) {
+  .ac-lf-conveyor-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(205px, 100%), 1fr));
+  }
+}
+
 @media (max-width: 1180px) {
   .ac-lf-workloads-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .ac-lf-conveyor-grid {
-    grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
   }
   .ac-lf-preprod-row {
     flex-direction: column;
@@ -2855,7 +2941,7 @@ html[data-theme="dark"] .ac-lf-slot-pill.is-voice {
     grid-template-columns: 1fr;
   }
   .ac-lf-conveyor-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
   }
   .ac-lf-preprod-right {
     width: 100%;
@@ -2887,6 +2973,14 @@ html[data-theme="dark"] .ac-lf-slot-pill.is-voice {
     row-gap: 4px;
     max-width: 100%;
   }
+  .ac-lf-acct-rt-left {
+    flex-wrap: wrap;
+    gap: 2px 7px;
+    flex: 1 1 160px;
+  }
+  .ac-lf-acct-rt-detail {
+    flex: 1 1 88px;
+  }
   .ac-lf-node-meters {
     grid-template-columns: 1fr;
   }
@@ -2901,6 +2995,14 @@ html[data-theme="dark"] .ac-lf-slot-pill.is-voice {
   .ac-lf-queue-series-right {
     width: 100%;
     justify-content: space-between;
+  }
+  .ac-lf-queue-ep-row {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .ac-lf-queue-ep-title {
+    flex: 1 1 calc(100% - 48px);
+    min-width: 132px;
   }
   .ac-lf-queue-search {
     width: 100%;
@@ -2933,7 +3035,7 @@ html[data-theme="dark"] .ac-lf-slot-pill.is-voice {
 
 .ac-lf-v3-acct-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
   gap: 10px;
 }
 
@@ -3419,6 +3521,43 @@ html[data-theme="dark"] .ac-lf-slot-pill.is-voice {
   margin-top: 10px;
 }
 
+@media (max-width: 640px) {
+  .ac-lf-acct-rt-row {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    max-width: 100%;
+  }
+  .ac-lf-acct-rt-left {
+    flex-wrap: wrap;
+    gap: 2px 7px;
+    flex: 1 1 160px;
+  }
+  .ac-lf-acct-rt-detail {
+    flex: 1 1 88px;
+  }
+  .ac-lf-queue-series-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+  }
+  .ac-lf-queue-series-right {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .ac-lf-queue-ep-row {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .ac-lf-queue-ep-title {
+    flex: 1 1 calc(100% - 48px);
+    min-width: 132px;
+  }
+  .ac-lf-queue-search-wrap,
+  .ac-lf-queue-search {
+    width: 100%;
+  }
+}
+
 /* 6-Sub-Engine SemVer Watermarks & Minimal-Cost Surgical Upgrade Routing */
 .ac-lf-mini-pill.is-edition {
   background: color-mix(in srgb, #3b82f6 12%, transparent);
@@ -3544,9 +3683,11 @@ html[data-theme="dark"] .ac-lf-slot-pill.is-voice {
   padding: 10px 12px;
   background: var(--bg-subtle);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto 1fr auto;
   gap: 7px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .ac-lf-subengine-card.is-ready {
@@ -3695,7 +3836,7 @@ html[data-theme="dark"] .ac-lf-slot-pill.is-voice {
 
 .ac-lf-routing-strip {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(168px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(168px, 100%), 1fr));
   gap: 7px;
 }
 
@@ -3833,10 +3974,34 @@ html[data-theme="dark"] .ac-lf-slot-pill.is-voice {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   padding: 8px 12px 8px 10px;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
   background: var(--bg-subtle);
   border-radius: 13px 13px 0 0;
+}
+
+@media (max-width: 580px) {
+  .ac-lf-deck-bar {
+    flex-wrap: wrap;
+    row-gap: 5px;
+  }
+  .ac-lf-deck-title-wrap {
+    flex: 1 1 calc(100% - 118px);
+    flex-wrap: wrap;
+    row-gap: 3px;
+  }
+  .ac-lf-deck-title-btn {
+    min-width: 108px;
+    flex: 1 1 auto;
+  }
+  .ac-lf-deck-summary {
+    max-width: 100%;
+    min-width: 0;
+    flex-shrink: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 }
 
 .ac-lf-deck-card.is-collapsed > .ac-lf-deck-bar {

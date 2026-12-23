@@ -352,6 +352,50 @@ body,
   border-radius: 8px;
 }
 
+.ap-hud-tl {
+  max-width: calc(100% - 176px);
+}
+
+@media (max-width: 720px) {
+  .ap-hud-tl {
+    top: 8px;
+    left: 8px;
+    max-width: calc(100% - 166px);
+    gap: 5px;
+  }
+
+  .ap-hud-tr {
+    top: 8px;
+    right: 8px;
+    gap: 4px;
+  }
+
+  .ap-seg-group {
+    flex-wrap: wrap;
+    max-width: 100%;
+  }
+
+  .ap-seg-btn {
+    padding: 3px 6px;
+    font-size: 10.5px;
+  }
+
+  .ap-inspector {
+    top: auto;
+    bottom: 58px;
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-width: none;
+    max-height: 48dvh;
+  }
+
+  .ap-stage-rail {
+    bottom: 8px;
+    max-width: calc(100% - 16px);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ap-icon-btn,
   .ap-chip {
