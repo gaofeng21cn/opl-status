@@ -362,52 +362,30 @@ export async function runPublicHttpProbes(
     const targetHostId = svc.pushHost || "opl-hub-hk";
     const endpointLabel = svc.endpoint || svc.name;
     const prewarmKey = `alert:dl_prewarm:${targetHostId}`;
-    const prevPw = await getKvCache<{ active: boolean; summary?: string }>(env.DB, prewarmKey, nowIso);
-    const errText = (pw.lastError ?? "").trim();
-    const isAnomaly = !pw.enabled || pw.failedTargets > 0 || errText.length > 0;
-    if (isAnomaly && !prevPw?.active) {
-      const summary = !pw.enabled
-        ? `${endpointLabel} 静默预热调度已禁用 (enabled=false)`
-        : `预热轮次异常：失败目标 ${pw.failedTargets} 项（来源 ${pw.lastTriggerSource || "periodic"} · 耗时 ${pw.lastDurationMs} ms${errText ? ` · ${errText.slice(0, 140)}` : ""}）`;
+    const prevPw = await getKvCache<DlPrewarmAlertState>(env.DB, prewarmKey, nowIso);
+    const decision = evaluateDlPrewarmAlertTransition(prevPw, pw, { endpointLabel });
+    if (decision.stateChanged) {
       await setKvCache(
         env.DB,
         prewarmKey,
-        { active: true, summary },
+        decision.nextState,
         DNS_DRIFT_STATE_TTL_SEC,
         Number.isFinite(nowMs) ? nowMs : Date.now(),
       );
+    }
+    if (decision.transition) {
       dnsTransitions.push({
-        eventType: "incident_open",
+        eventType: decision.transition.eventType,
         serviceId: `dl-prewarm:${targetHostId}`,
         serviceName: `${svc.name} 静默预热`,
         tier: svc.tier,
         region: svc.region,
         visibility: "private",
-        severity: "major",
+        severity: decision.transition.severity,
+        ...(decision.transition.openedSeverity ? { openedSeverity: decision.transition.openedSeverity } : {}),
         statusCode: rec.statusCode,
         latencyMs: pw.lastDurationMs || rec.latencyMs,
-        summary,
-        occurredAt: nowIso,
-      });
-    } else if (!isAnomaly && prevPw?.active) {
-      await setKvCache(
-        env.DB,
-        prewarmKey,
-        { active: false },
-        DNS_DRIFT_STATE_TTL_SEC,
-        Number.isFinite(nowMs) ? nowMs : Date.now(),
-      );
-      dnsTransitions.push({
-        eventType: "incident_resolved",
-        serviceId: `dl-prewarm:${targetHostId}`,
-        serviceName: `${svc.name} 静默预热`,
-        tier: svc.tier,
-        region: svc.region,
-        visibility: "private",
-        severity: "minor",
-        statusCode: rec.statusCode,
-        latencyMs: pw.lastDurationMs || rec.latencyMs,
-        summary: `静默预热已恢复正常（累计 ${pw.runsTotal} 轮 · 最近耗时 ${pw.lastDurationMs} ms · 失败目标 0 项）。`,
+        summary: decision.transition.summary,
         occurredAt: nowIso,
       });
     }
@@ -477,6 +455,186 @@ export function dlGitHubQuotaWarnFloor(limit: number): number {
   if (!Number.isFinite(limit) || limit <= 0) return 0;
   if (limit >= 1000) return Math.min(DL_GH_AUTH_QUOTA_LOW_REMAINING, Math.max(1, Math.floor(limit / 10)));
   return Math.min(DL_GH_ANON_QUOTA_LOW_REMAINING, Math.max(1, Math.floor(limit / 4)));
+}
+
+export const DEFAULT_PREWARM_CONSECUTIVE_FAIL_THRESHOLD = 2;
+
+export interface DlPrewarmAlertState {
+  active: boolean;
+  severity?: "major" | "minor";
+  summary?: string;
+  consecutiveFailedCycles?: number;
+  lastFailedCycleKey?: string;
+}
+
+export interface DlPrewarmAlertEvalOptions {
+  endpointLabel: string;
+  extraAlerts?: Record<string, string>;
+  requiredConsecutiveCycles?: number;
+}
+
+export interface DlPrewarmAlertDecision {
+  nextState: DlPrewarmAlertState;
+  stateChanged: boolean;
+  transition?: {
+    eventType: "incident_open" | "incident_resolved";
+    severity: "major" | "minor";
+    openedSeverity?: "major" | "minor";
+    summary: string;
+  };
+}
+
+function samePrewarmAlertState(a: DlPrewarmAlertState | null | undefined, b: DlPrewarmAlertState): boolean {
+  if (!a) return false;
+  return (
+    Boolean(a.active) === Boolean(b.active) &&
+    (a.severity ?? undefined) === (b.severity ?? undefined) &&
+    (a.summary ?? undefined) === (b.summary ?? undefined) &&
+    (a.consecutiveFailedCycles ?? 0) === (b.consecutiveFailedCycles ?? 0) &&
+    (a.lastFailedCycleKey ?? undefined) === (b.lastFailedCycleKey ?? undefined)
+  );
+}
+
+export function evaluateDlPrewarmAlertTransition(
+  prev: DlPrewarmAlertState | null | undefined,
+  pw: DlPrewarmStats | undefined,
+  opts: DlPrewarmAlertEvalOptions,
+): DlPrewarmAlertDecision {
+  const extra = opts.extraAlerts ?? {};
+  const hasDisabled = Boolean((pw && !pw.enabled) || extra["dl:prewarm_disabled"]);
+  const hasStale = Boolean(extra["dl:prewarm_stale"]);
+  const failedTargets = Number(pw?.failedTargets ?? 0);
+  const checkedTargets = Number(pw?.checkedTargets ?? 0);
+  const errText = (pw?.lastError ?? "").trim();
+  const isTotalFailure = Boolean(pw && pw.enabled && checkedTargets > 0 && failedTargets >= checkedTargets);
+  const hasCycleFailure = Boolean(
+    (pw && pw.enabled && (failedTargets > 0 || errText.length > 0)) || (!hasDisabled && extra["dl:prewarm_failed"]),
+  );
+  const requiredCycles = Math.max(1, opts.requiredConsecutiveCycles ?? DEFAULT_PREWARM_CONSECUTIVE_FAIL_THRESHOLD);
+
+  const lastRunAt = (pw?.lastRunAt ?? "").trim();
+  const runsTotal = Number(pw?.runsTotal ?? 0);
+  const cycleKey = lastRunAt
+    ? `run:${lastRunAt}`
+    : runsTotal > 0
+      ? `runs:${runsTotal}`
+      : `err:${failedTargets}:${(errText || extra["dl:prewarm_failed"] || "").slice(0, 80)}`;
+
+  if (hasDisabled || hasStale || isTotalFailure) {
+    const parts: string[] = [];
+    if (hasDisabled) {
+      parts.push(extra["dl:prewarm_disabled"] || `${opts.endpointLabel} 静默预热调度已禁用 (enabled=false)`);
+    }
+    if (hasStale) {
+      parts.push(extra["dl:prewarm_stale"]!);
+    }
+    if (isTotalFailure) {
+      const src = pw?.lastTriggerSource || "periodic";
+      const errTail = errText ? ` · ${errText.slice(0, 140)}` : "";
+      parts.push(
+        `预热轮次全量失败：${failedTargets}/${checkedTargets} 项（来源 ${src} · 耗时 ${pw?.lastDurationMs ?? 0} ms${errTail}）`,
+      );
+    }
+    const summary = parts.join("；");
+    const nextStreak = isTotalFailure
+      ? prev?.lastFailedCycleKey === cycleKey
+        ? Math.max(prev.consecutiveFailedCycles ?? 1, 1)
+        : (prev?.consecutiveFailedCycles ?? 0) + 1
+      : prev?.consecutiveFailedCycles ?? 0;
+    const nextState: DlPrewarmAlertState = {
+      active: true,
+      severity: prev?.active ? prev.severity ?? "major" : "major",
+      summary,
+      ...(nextStreak > 0 ? { consecutiveFailedCycles: nextStreak } : {}),
+      ...(isTotalFailure ? { lastFailedCycleKey: cycleKey } : prev?.lastFailedCycleKey ? { lastFailedCycleKey: prev.lastFailedCycleKey } : {}),
+    };
+    const stateChanged = !samePrewarmAlertState(prev, nextState);
+    if (!prev?.active) {
+      return {
+        nextState,
+        stateChanged: true,
+        transition: {
+          eventType: "incident_open",
+          severity: "major",
+          summary,
+        },
+      };
+    }
+    return { nextState, stateChanged };
+  }
+
+  if (hasCycleFailure) {
+    const nextStreak =
+      prev?.lastFailedCycleKey === cycleKey
+        ? Math.max(prev.consecutiveFailedCycles ?? 1, 1)
+        : (prev?.consecutiveFailedCycles ?? 0) + 1;
+    const ratioText = checkedTargets > 0 ? `${failedTargets}/${checkedTargets}` : String(failedTargets);
+    const partialSummary = pw
+      ? `连续 ${nextStreak} 轮预热部分异常：失败目标 ${ratioText} 项（来源 ${pw.lastTriggerSource || "periodic"} · 耗时 ${pw.lastDurationMs ?? 0} ms${errText ? ` · ${errText.slice(0, 140)}` : ""}）`
+      : extra["dl:prewarm_failed"] || `${opts.endpointLabel} 预热部分异常`;
+
+    if (prev?.active) {
+      const nextState: DlPrewarmAlertState = {
+        active: true,
+        severity: prev.severity ?? "minor",
+        summary: partialSummary,
+        consecutiveFailedCycles: nextStreak,
+        lastFailedCycleKey: cycleKey,
+      };
+      return { nextState, stateChanged: !samePrewarmAlertState(prev, nextState) };
+    }
+    if (nextStreak >= requiredCycles) {
+      const nextState: DlPrewarmAlertState = {
+        active: true,
+        severity: "minor",
+        summary: partialSummary,
+        consecutiveFailedCycles: nextStreak,
+        lastFailedCycleKey: cycleKey,
+      };
+      return {
+        nextState,
+        stateChanged: true,
+        transition: {
+          eventType: "incident_open",
+          severity: "minor",
+          summary: partialSummary,
+        },
+      };
+    }
+    const nextState: DlPrewarmAlertState = {
+      active: false,
+      consecutiveFailedCycles: nextStreak,
+      lastFailedCycleKey: cycleKey,
+    };
+    return { nextState, stateChanged: !samePrewarmAlertState(prev, nextState) };
+  }
+
+  if (prev?.active) {
+    const openedSeverity = prev.severity ?? "major";
+    const resolvedSummary = pw
+      ? `静默预热已恢复正常（累计 ${pw.runsTotal} 轮 · 最近耗时 ${pw.lastDurationMs} ms · 失败目标 0 项）。`
+      : `${opts.endpointLabel} 下载镜像静默预热轮次已恢复正常。`;
+    return {
+      nextState: { active: false, consecutiveFailedCycles: 0 },
+      stateChanged: true,
+      transition: {
+        eventType: "incident_resolved",
+        severity: "minor",
+        openedSeverity,
+        summary: resolvedSummary,
+      },
+    };
+  }
+  if ((prev?.consecutiveFailedCycles ?? 0) > 0 || Boolean(prev?.lastFailedCycleKey)) {
+    return {
+      nextState: { active: false, consecutiveFailedCycles: 0 },
+      stateChanged: true,
+    };
+  }
+  return {
+    nextState: { active: false, consecutiveFailedCycles: 0 },
+    stateChanged: false,
+  };
 }
 
 export function evaluateDlGitHubQuotaAlerts(

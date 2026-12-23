@@ -1,5 +1,9 @@
 import { HOST_MAP } from "../catalog.ts";
-import { evaluateDlGitHubQuotaAlerts } from "./http-probes.ts";
+import {
+  evaluateDlGitHubQuotaAlerts,
+  evaluateDlPrewarmAlertTransition,
+  type DlPrewarmAlertState,
+} from "./http-probes.ts";
 import { getKvCache, setKvCache } from "../storage.ts";
 import type { HostNetworkMetrics, HostTelemetryPayload, IncidentTransition, RegionId } from "../types.ts";
 
@@ -353,51 +357,39 @@ export async function processHostNetworkTelemetry(
   }
   if (payload.dlCache || prewarmAlertEntries.length > 0) {
     const prewarmKey = `alert:dl_prewarm:${hostId}`;
-    const prevPw = await getKvCache<{ active: boolean; summary?: string }>(db, prewarmKey, nowIso);
-    const curPwMessages = Object.entries(mergedAlerts)
-      .filter(([k]) => k.startsWith("dl:prewarm_"))
-      .map(([, v]) => v);
-    if (curPwMessages.length > 0 && !prevPw?.active) {
-      const summary = curPwMessages.join("；");
+    const prevPw = await getKvCache<DlPrewarmAlertState>(db, prewarmKey, nowIso);
+    const prewarmAlertMap: Record<string, string> = {};
+    for (const [k, v] of Object.entries(mergedAlerts)) {
+      if (k.startsWith("dl:prewarm_")) {
+        prewarmAlertMap[k] = v;
+      }
+    }
+    const decision = evaluateDlPrewarmAlertTransition(prevPw, pwSnap, {
+      endpointLabel: hostLabel,
+      extraAlerts: prewarmAlertMap,
+    });
+    if (decision.stateChanged) {
       await setKvCache(
         db,
         prewarmKey,
-        { active: true, summary },
+        decision.nextState,
         TRAFFIC_STATE_TTL_SEC,
         Number.isFinite(nowMs) ? nowMs : Date.now(),
       );
+    }
+    if (decision.transition) {
       transitions.push({
-        eventType: "incident_open",
+        eventType: decision.transition.eventType,
         serviceId: `dl-prewarm:${hostId}`,
         serviceName: `${hostLabel} 下载镜像静默预热`,
         tier: hostTier,
         region,
         visibility: "private",
-        severity: "major",
-        statusCode: 0,
+        severity: decision.transition.severity,
+        ...(decision.transition.openedSeverity ? { openedSeverity: decision.transition.openedSeverity } : {}),
+        statusCode: decision.transition.eventType === "incident_resolved" ? 200 : 0,
         latencyMs: pwSnap?.lastDurationMs ?? 0,
-        summary,
-        occurredAt: collectedIso,
-      });
-    } else if (curPwMessages.length === 0 && prevPw?.active) {
-      await setKvCache(
-        db,
-        prewarmKey,
-        { active: false },
-        TRAFFIC_STATE_TTL_SEC,
-        Number.isFinite(nowMs) ? nowMs : Date.now(),
-      );
-      transitions.push({
-        eventType: "incident_resolved",
-        serviceId: `dl-prewarm:${hostId}`,
-        serviceName: `${hostLabel} 下载镜像静默预热`,
-        tier: hostTier,
-        region,
-        visibility: "private",
-        severity: "minor",
-        statusCode: 200,
-        latencyMs: pwSnap?.lastDurationMs ?? 0,
-        summary: `${hostLabel} 下载镜像静默预热轮次已恢复正常。`,
+        summary: decision.transition.summary,
         occurredAt: collectedIso,
       });
     }
