@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { Suspense, useEffect, useMemo, useRef } from 'react';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { BASE_DEPTH, BASE_WIDTH, COMPLIANCE_GATE_POS } from './layout.ts';
+import { GlbComplianceGate, GlbWorkshopPlanter } from './models/GlbAssets.tsx';
 import type { SceneThemePalette } from './themePalette.ts';
 
 const SUNBEAM_VERTEX = /* glsl */ `
@@ -34,21 +35,21 @@ function createSectionLabelTexture(
   const ctx = canvas.getContext('2d');
   if (ctx) {
     ctx.clearRect(0, 0, 512, 96);
-    ctx.fillStyle = isDark ? 'rgba(20, 26, 36, 0.82)' : 'rgba(255, 252, 246, 0.90)';
+    ctx.fillStyle = isDark ? 'rgba(20, 25, 35, 0.88)' : 'rgba(255, 255, 255, 0.94)';
     ctx.beginPath();
     ctx.roundRect(12, 14, 488, 68, 16);
     ctx.fill();
-    ctx.strokeStyle = isDark ? 'rgba(202, 162, 86, 0.65)' : 'rgba(140, 101, 70, 0.38)';
+    ctx.strokeStyle = isDark ? 'rgba(154, 163, 178, 0.55)' : 'rgba(184, 194, 208, 0.85)';
     ctx.lineWidth = 2.5;
     ctx.stroke();
 
-    ctx.fillStyle = isDark ? '#f4ede1' : '#3a2d21';
+    ctx.fillStyle = isDark ? '#f1f5f9' : '#161b22';
     ctx.font = '600 28px "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(title, 256, 39);
 
-    ctx.fillStyle = isDark ? '#b6ad9e' : '#7a6855';
+    ctx.fillStyle = isDark ? '#94a3b8' : '#525d6d';
     ctx.font = '500 18px "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
     ctx.fillText(subtitle, 256, 65);
   }
@@ -64,7 +65,7 @@ function createGateSignTexture(isDark: boolean): THREE.CanvasTexture {
   canvas.height = 64;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.fillStyle = isDark ? '#1a2d27' : '#e6f4ee';
+    ctx.fillStyle = isDark ? '#152723' : '#ecf8f3';
     ctx.beginPath();
     ctx.roundRect(4, 6, 248, 52, 10);
     ctx.fill();
@@ -90,8 +91,8 @@ function createDustSpriteTexture(): THREE.CanvasTexture {
   if (ctx) {
     const grad = ctx.createRadialGradient(16, 16, 1, 16, 16, 15);
     grad.addColorStop(0, 'rgba(255, 255, 255, 1)');
-    grad.addColorStop(0.45, 'rgba(255, 248, 225, 0.65)');
-    grad.addColorStop(1, 'rgba(255, 248, 225, 0)');
+    grad.addColorStop(0.45, 'rgba(248, 250, 252, 0.65)');
+    grad.addColorStop(1, 'rgba(248, 250, 252, 0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 32, 32);
   }
@@ -105,8 +106,8 @@ function WindowLightShafts({ isDark }: { isDark: boolean }) {
     () =>
       new THREE.ShaderMaterial({
         uniforms: {
-          uColor: { value: new THREE.Color(isDark ? '#6aa6ff' : '#f5c76b') },
-          uOpacity: { value: isDark ? 0.14 : 0.12 },
+          uColor: { value: new THREE.Color(isDark ? '#6aa6ff' : '#fff4d8') },
+          uOpacity: { value: isDark ? 0.14 : 0.10 },
         },
         vertexShader: SUNBEAM_VERTEX,
         fragmentShader: SUNBEAM_FRAGMENT,
@@ -154,10 +155,9 @@ function AtmosphereMotes({
     const pos = new Float32Array(MOTE_COUNT * 3);
     const seedArr: Array<{ bx: number; by: number; bz: number; spd: number; ph: number }> = [];
     for (let i = 0; i < MOTE_COUNT; i += 1) {
-      // Deterministic golden-ratio spread across the diorama volume
-      const u = ((i * 0.6180339887) % 1);
-      const v = (((i * 0.3819660112) + 0.17) % 1);
-      const w = (((i * 0.7548776662) + 0.31) % 1);
+      const u = (i * 0.6180339887) % 1;
+      const v = (i * 0.3819660112 + 0.17) % 1;
+      const w = (i * 0.7548776662 + 0.31) % 1;
       const bx = (u - 0.5) * (BASE_WIDTH - 2.2);
       const by = 0.45 + w * 2.45;
       const bz = (v - 0.5) * (BASE_DEPTH - 1.8);
@@ -198,11 +198,11 @@ function AtmosphereMotes({
     <points ref={pointsRef} geometry={geometry}>
       <pointsMaterial
         map={spriteTex}
-        color={isDark ? '#ffd584' : '#fff7df'}
-        size={isDark ? 0.19 : 0.14}
+        color={isDark ? '#ffd584' : '#ffffff'}
+        size={isDark ? 0.19 : 0.13}
         sizeAttenuation
         transparent
-        opacity={isDark ? 0.72 : 0.48}
+        opacity={isDark ? 0.72 : 0.44}
         blending={THREE.AdditiveBlending}
         depthWrite={false}
       />
@@ -247,9 +247,9 @@ export function WorkshopBase({
   useFrame(({ clock }) => {
     if (!gateLaserRef.current) return;
     if (!paused && !reducedMotion) {
-      gateLaserRef.current.position.y = 0.88 + Math.sin(clock.getElapsedTime() * 2.6) * 0.56;
+      gateLaserRef.current.position.y = 0.92 + Math.sin(clock.getElapsedTime() * 2.6) * 0.56;
     } else {
-      gateLaserRef.current.position.y = 0.9;
+      gateLaserRef.current.position.y = 0.94;
     }
   });
 
@@ -259,34 +259,34 @@ export function WorkshopBase({
 
   return (
     <group name="workshop-base">
-      {/* 精装胡桃木底层托盘 */}
+      {/* 阳极氧化石墨灰微缩展台底座 */}
       <mesh position={[0, -baseDepthHeight * 0.5 - 0.14, 0]} receiveShadow castShadow>
         <boxGeometry args={[BASE_WIDTH + 0.9, baseDepthHeight, BASE_DEPTH + 0.9]} />
-        <meshStandardMaterial color={theme.woodBaseDark} roughness={0.54} metalness={0.08} />
+        <meshStandardMaterial color={theme.woodBaseDark} roughness={0.48} metalness={0.16} />
       </mesh>
 
-      {/* 胡桃木边框上沿 */}
+      {/* 浅白蜡木展台包边上沿 */}
       <mesh position={[0, -0.09, 0]} receiveShadow castShadow>
         <boxGeometry args={[BASE_WIDTH + frameThickness * 2, 0.22, BASE_DEPTH + frameThickness * 2]} />
-        <meshStandardMaterial color={theme.woodFrame} roughness={0.48} metalness={0.06} />
+        <meshStandardMaterial color={theme.woodFrame} roughness={0.50} metalness={0.04} />
       </mesh>
 
-      {/* 展台四周边角黄铜包角铆钉 + 压条 */}
+      {/* 四周拉丝钛银微缩护角压条与角铆钉 */}
       <mesh position={[0, -0.01, (BASE_DEPTH + frameThickness * 2) / 2 - 0.02]}>
         <boxGeometry args={[BASE_WIDTH + frameThickness * 2 + 0.04, 0.08, 0.06]} />
-        <meshStandardMaterial color={theme.brassTrim} roughness={0.26} metalness={0.88} />
+        <meshStandardMaterial color={theme.brassTrim} roughness={0.24} metalness={0.84} />
       </mesh>
       <mesh position={[0, -0.01, -(BASE_DEPTH + frameThickness * 2) / 2 + 0.02]}>
         <boxGeometry args={[BASE_WIDTH + frameThickness * 2 + 0.04, 0.08, 0.06]} />
-        <meshStandardMaterial color={theme.brassTrim} roughness={0.26} metalness={0.88} />
+        <meshStandardMaterial color={theme.brassTrim} roughness={0.24} metalness={0.84} />
       </mesh>
       <mesh position={[(BASE_WIDTH + frameThickness * 2) / 2 - 0.02, -0.01, 0]}>
         <boxGeometry args={[0.06, 0.08, BASE_DEPTH + frameThickness * 2 + 0.04]} />
-        <meshStandardMaterial color={theme.brassTrim} roughness={0.26} metalness={0.88} />
+        <meshStandardMaterial color={theme.brassTrim} roughness={0.24} metalness={0.84} />
       </mesh>
       <mesh position={[-(BASE_WIDTH + frameThickness * 2) / 2 + 0.02, -0.01, 0]}>
         <boxGeometry args={[0.06, 0.08, BASE_DEPTH + frameThickness * 2 + 0.04]} />
-        <meshStandardMaterial color={theme.brassTrim} roughness={0.26} metalness={0.88} />
+        <meshStandardMaterial color={theme.brassTrim} roughness={0.24} metalness={0.84} />
       </mesh>
       {[
         [-1, -1],
@@ -302,48 +302,48 @@ export function WorkshopBase({
             sz * ((BASE_DEPTH + frameThickness * 2) / 2 - 0.06),
           ]}
         >
-          <cylinderGeometry args={[0.09, 0.1, 0.06, 14]} />
-          <meshStandardMaterial color={theme.brassTrim} roughness={0.24} metalness={0.9} />
+          <cylinderGeometry args={[0.09, 0.1, 0.06, 16]} />
+          <meshStandardMaterial color={theme.brassTrim} roughness={0.22} metalness={0.86} />
         </mesh>
       ))}
 
-      {/* 前区地坪（暖木色 · 前期筹备） */}
+      {/* 前区地坪（哑光暖瓷白石材 · 前期筹备） */}
       <mesh position={[0, 0.001, -BASE_DEPTH / 4]} receiveShadow>
         <boxGeometry args={[BASE_WIDTH - 0.04, 0.04, BASE_DEPTH / 2]} />
-        <meshStandardMaterial color={theme.preprodFloor} roughness={0.74} />
+        <meshStandardMaterial color={theme.preprodFloor} roughness={0.68} />
       </mesh>
 
-      {/* 后区地坪（水磨石灰 · 生产与发布） */}
+      {/* 后区地坪（缎面微水泥石材 · 生产与发布） */}
       <mesh position={[0, 0.001, BASE_DEPTH / 4]} receiveShadow>
         <boxGeometry args={[BASE_WIDTH - 0.04, 0.04, BASE_DEPTH / 2]} />
-        <meshStandardMaterial color={theme.productionFloor} roughness={0.64} />
+        <meshStandardMaterial color={theme.productionFloor} roughness={0.62} />
       </mesh>
 
-      {/* 中央走廊嵌条 */}
+      {/* 中央走廊金属分界嵌条 */}
       <mesh position={[0, 0.023, 0]} receiveShadow>
         <boxGeometry args={[BASE_WIDTH - 0.2, 0.014, 0.16]} />
-        <meshStandardMaterial color={theme.floorDivider} roughness={0.5} metalness={0.15} />
+        <meshStandardMaterial color={theme.floorDivider} roughness={0.44} metalness={0.24} />
       </mesh>
 
-      {/* 地面木地板细缝 / 生产区网格参考线 */}
+      {/* 统一色温地坪微缩建筑伸缩缝参考线 */}
       {[-6, -3, 0, 3, 6].map((x) => (
         <mesh key={`pgrid-${x}`} position={[x, 0.022, BASE_DEPTH / 4]}>
-          <boxGeometry args={[0.03, 0.008, BASE_DEPTH / 2 - 0.4]} />
-          <meshStandardMaterial color={isDark ? '#2c3547' : '#c6cfd8'} roughness={0.8} />
+          <boxGeometry args={[0.028, 0.008, BASE_DEPTH / 2 - 0.4]} />
+          <meshStandardMaterial color={isDark ? '#262e3d' : '#cfd6e0'} roughness={0.8} />
         </mesh>
       ))}
       {[-4.2, -2.6, -1.0].map((z) => (
         <mesh key={`wgrid-${z}`} position={[0, 0.022, z]}>
-          <boxGeometry args={[BASE_WIDTH - 0.4, 0.008, 0.03]} />
-          <meshStandardMaterial color={isDark ? '#4a392b' : '#d2be9d'} roughness={0.82} />
+          <boxGeometry args={[BASE_WIDTH - 0.4, 0.008, 0.028]} />
+          <meshStandardMaterial color={isDark ? '#29303e' : '#d8dde5'} roughness={0.8} />
         </mesh>
       ))}
 
-      {/* 双区微缩匾额：前区挂后墙上方居中，后区挂右前侧展台空白地坪，为前排工位铭牌留出清爽空间 */}
+      {/* 双区微缩匾额 */}
       <group position={[-2.8, 2.28, -BASE_DEPTH / 2 + 0.34]}>
         <mesh castShadow>
           <boxGeometry args={[4.45, 0.86, 0.08]} />
-          <meshStandardMaterial color={theme.woodBaseDark} roughness={0.5} />
+          <meshStandardMaterial color={theme.woodBaseDark} roughness={0.46} />
         </mesh>
         <mesh position={[0, 0, 0.045]}>
           <planeGeometry args={[4.3, 0.8]} />
@@ -355,88 +355,71 @@ export function WorkshopBase({
         <meshBasicMaterial map={prodTex} transparent />
       </mesh>
 
-      {/* 后侧半高微缩矮墙 */}
+      {/* 后侧与左侧半高微缩剖面墙 */}
       <mesh position={[0, wallHeight / 2, -BASE_DEPTH / 2 + 0.14]} castShadow receiveShadow>
         <boxGeometry args={[BASE_WIDTH, wallHeight, 0.28]} />
-        <meshStandardMaterial color={theme.wallColor} roughness={0.82} />
+        <meshStandardMaterial color={theme.wallColor} roughness={0.78} />
       </mesh>
       <mesh position={[0, wallHeight + 0.05, -BASE_DEPTH / 2 + 0.14]} castShadow>
         <boxGeometry args={[BASE_WIDTH + 0.12, 0.12, 0.38]} />
-        <meshStandardMaterial color={theme.wallTrim} roughness={0.58} />
+        <meshStandardMaterial color={theme.wallTrim} roughness={0.54} />
       </mesh>
 
-      {/* 后墙三扇微缩采光窗 */}
       {[-5.6, 0, 5.6].map((wx) => (
         <group key={`win-${wx}`} position={[wx, 1.48, -BASE_DEPTH / 2 + 0.3]}>
           <mesh>
             <boxGeometry args={[2.1, 1.12, 0.08]} />
-            <meshStandardMaterial color={theme.wallTrim} roughness={0.56} />
+            <meshStandardMaterial color={theme.wallTrim} roughness={0.52} />
           </mesh>
           <mesh position={[0, 0, 0.03]}>
             <boxGeometry args={[1.88, 0.92, 0.05]} />
             <meshStandardMaterial
               color={theme.windowGlass}
               emissive={theme.windowGlow}
-              emissiveIntensity={isDark ? 0.65 : 0.35}
-              roughness={0.14}
+              emissiveIntensity={isDark ? 0.65 : 0.32}
+              roughness={0.12}
               metalness={0.15}
             />
           </mesh>
           <mesh position={[0, 0, 0.06]}>
-            <boxGeometry args={[0.06, 0.94, 0.04]} />
-            <meshStandardMaterial color={theme.wallTrim} roughness={0.62} />
+            <boxGeometry args={[0.055, 0.94, 0.04]} />
+            <meshStandardMaterial color={theme.wallTrim} roughness={0.58} />
           </mesh>
           <mesh position={[0, 0, 0.06]}>
-            <boxGeometry args={[1.9, 0.06, 0.04]} />
-            <meshStandardMaterial color={theme.wallTrim} roughness={0.62} />
+            <boxGeometry args={[1.9, 0.055, 0.04]} />
+            <meshStandardMaterial color={theme.wallTrim} roughness={0.58} />
           </mesh>
         </group>
       ))}
 
-      {/* 采光窗斜射体积光束 + 室内漂浮微尘/萤火粒子 */}
       <WindowLightShafts isDark={isDark} />
       <AtmosphereMotes isDark={isDark} paused={paused} reducedMotion={reducedMotion} />
 
-      {/* 左侧半高微缩矮墙 */}
       <mesh position={[-BASE_WIDTH / 2 + 0.14, wallHeight / 2, -2.55]} castShadow receiveShadow>
         <boxGeometry args={[0.28, wallHeight, BASE_DEPTH / 2 + 0.6]} />
-        <meshStandardMaterial color={theme.wallColor} roughness={0.82} />
+        <meshStandardMaterial color={theme.wallColor} roughness={0.78} />
       </mesh>
       <mesh position={[-BASE_WIDTH / 2 + 0.14, wallHeight + 0.05, -2.55]} castShadow>
         <boxGeometry args={[0.38, 0.12, BASE_DEPTH / 2 + 0.72]} />
-        <meshStandardMaterial color={theme.wallTrim} roughness={0.58} />
+        <meshStandardMaterial color={theme.wallTrim} roughness={0.54} />
       </mesh>
 
-      {/* 角落纸艺盆栽 + 画卷木桶微缩生活摆件 */}
-      {[
-        [-8.85, -4.65],
-        [8.85, -4.65],
-      ].map(([px, pz], idx) => (
-        <group key={`plant-${idx}`} position={[px, 0.02, pz]}>
-          <mesh position={[0, 0.22, 0]} castShadow receiveShadow>
-            <cylinderGeometry args={[0.24, 0.18, 0.42, 12]} />
-            <meshStandardMaterial color="#c97b55" roughness={0.74} />
-          </mesh>
-          <mesh position={[0, 0.62, 0]} castShadow>
-            <dodecahedronGeometry args={[0.34, 0]} />
-            <meshStandardMaterial color="#4e8f65" roughness={0.78} />
-          </mesh>
-          <mesh position={[0.16, 0.85, -0.06]} castShadow>
-            <dodecahedronGeometry args={[0.22, 0]} />
-            <meshStandardMaterial color="#67a879" roughness={0.78} />
-          </mesh>
-        </group>
-      ))}
+      {/* CC0 1.0 景观植物箱与合规质检工业桁架门 */}
+      <Suspense fallback={null}>
+        <GlbWorkshopPlanter position={[-8.82, 0.02, -4.65]} rotationY={0.25} />
+        <GlbWorkshopPlanter position={[8.82, 0.02, -4.65]} rotationY={-0.65} />
+        <GlbWorkshopPlanter position={[8.82, 0.02, 4.65]} rotationY={2.15} scale={0.92} />
+      </Suspense>
 
-      {/* 左前侧微缩原纸画轴木桶（呼应剪纸手作坊主题） */}
+      {/* 左前侧微缩原纸画轴收纳桶（浅白蜡木 + 钛银箍环，呼应剪纸手作工坊） */}
       <group position={[-8.65, 0.02, -1.55]}>
         <mesh position={[0, 0.24, 0]} castShadow receiveShadow>
-          <cylinderGeometry args={[0.24, 0.21, 0.48, 14]} />
-          <meshStandardMaterial color={theme.woodFrame} roughness={0.62} />
+          <cylinderGeometry args={[0.24, 0.21, 0.48, 16]} />
+          <meshStandardMaterial color={theme.woodFrame} roughness={0.56} />
         </mesh>
         <mesh position={[0, 0.34, 0]}>
-          <cylinderGeometry args={[0.248, 0.248, 0.035, 14]} />
-          <meshStandardMaterial color={theme.brassTrim} roughness={0.3} metalness={0.85} />
+          <cylinderGeometry args={[0.248, 0.248, 0.032, 16]} />
+          <meshStandardMaterial color={theme.brassTrim} roughness={0.24} metalness={0.85} />
         </mesh>
         {[
           [-0.07, 0.52, 0.04, 0.14],
@@ -444,29 +427,19 @@ export function WorkshopBase({
           [0.0, 0.50, -0.08, 0.08],
         ].map(([sx, sy, sz, tilt], si) => (
           <mesh key={si} position={[sx, sy, sz]} rotation={[tilt, 0, -tilt * 0.8]} castShadow>
-            <cylinderGeometry args={[0.048, 0.048, 0.38, 10]} />
-            <meshStandardMaterial color={si === 1 ? '#f6dc84' : '#fff8ea'} roughness={0.8} />
+            <cylinderGeometry args={[0.048, 0.048, 0.38, 12]} />
+            <meshStandardMaterial color={si === 1 ? '#f6dc84' : '#fcfbf8'} roughness={0.78} />
           </mesh>
         ))}
       </group>
 
-      {/* 右侧合规质检闸门（配备动态光学扫描激光幕帘） */}
+      {/* 右侧 CC0 KayKit 精密桁架合规质检闸门 + 光学扫描激光幕帘 */}
       <group position={COMPLIANCE_GATE_POS} name="compliance-gate">
-        <mesh position={[-0.78, 0.92, 0]} castShadow receiveShadow>
-          <boxGeometry args={[0.26, 1.84, 0.72]} />
-          <meshStandardMaterial color={theme.wallTrim} roughness={0.54} />
-        </mesh>
-        <mesh position={[0.78, 0.92, 0]} castShadow receiveShadow>
-          <boxGeometry args={[0.26, 1.84, 0.72]} />
-          <meshStandardMaterial color={theme.wallTrim} roughness={0.54} />
-        </mesh>
-        <mesh position={[0, 1.9, 0]} castShadow receiveShadow>
-          <boxGeometry args={[1.92, 0.3, 0.8]} />
-          <meshStandardMaterial color={theme.woodFrame} roughness={0.48} />
-        </mesh>
-        {/* 闸门光学质检幕帘 + 上下扫光激光线 */}
-        <mesh position={[0, 0.95, 0]}>
-          <planeGeometry args={[1.28, 1.52]} />
+        <Suspense fallback={null}>
+          <GlbComplianceGate />
+        </Suspense>
+        <mesh position={[0, 0.96, 0]}>
+          <planeGeometry args={[1.24, 1.56]} />
           <meshBasicMaterial
             color={complianceOk ? '#10b981' : '#ef4444'}
             transparent
@@ -475,38 +448,28 @@ export function WorkshopBase({
             depthWrite={false}
           />
         </mesh>
-        <mesh ref={gateLaserRef} position={[0, 0.9, 0]}>
-          <boxGeometry args={[1.3, 0.028, 0.12]} />
+        <mesh ref={gateLaserRef} position={[0, 0.94, 0]}>
+          <boxGeometry args={[1.26, 0.028, 0.14]} />
           <meshStandardMaterial
             color={complianceOk ? '#34d399' : '#f87171'}
             emissive={complianceOk ? '#10b981' : '#ef4444'}
             emissiveIntensity={isDark ? 2.1 : 1.1}
             transparent
-            opacity={0.85}
+            opacity={0.86}
           />
         </mesh>
-        {/* 闸门双面标识牌 + 顶部黄铜猫头鹰栖木横杆 */}
-        <mesh position={[0, 2.24, 0.18]}>
-          <boxGeometry args={[1.66, 0.42, 0.08]} />
-          <meshStandardMaterial color={theme.woodBaseDark} roughness={0.48} />
-        </mesh>
-        <mesh position={[0, 2.24, 0.23]}>
+        <mesh position={[0, 2.24, 0.226]}>
           <planeGeometry args={[1.56, 0.36]} />
           <meshBasicMaterial map={gateTex} />
         </mesh>
-        <mesh position={[0, 2.48, 0.16]} rotation={[0, 0, Math.PI / 2]}>
-          <cylinderGeometry args={[0.028, 0.028, 0.56, 12]} />
-          <meshStandardMaterial color={theme.brassTrim} roughness={0.26} metalness={0.88} />
-        </mesh>
-        {/* 闸门两侧立柱顶部对称语义状态灯（零遮挡标识牌与猫头鹰） */}
         {[-0.78, 0.78].map((lx, li) => (
-          <mesh key={li} position={[lx, 2.13, 0.22]}>
-            <sphereGeometry args={[0.095, 14, 14]} />
+          <mesh key={li} position={[lx, 2.14, 0.24]}>
+            <sphereGeometry args={[0.088, 16, 16]} />
             <meshStandardMaterial
               color={complianceOk ? '#10b981' : '#ef4444'}
               emissive={complianceOk ? '#10b981' : '#ef4444'}
               emissiveIntensity={isDark ? 2.0 : 1.05}
-              roughness={0.22}
+              roughness={0.20}
             />
           </mesh>
         ))}

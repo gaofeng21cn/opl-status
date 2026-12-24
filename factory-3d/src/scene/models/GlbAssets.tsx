@@ -5,16 +5,26 @@ import * as THREE from 'three';
 import type { FactoryStageId, StageStatus } from '../../data/types.ts';
 
 const BASE = import.meta.env.BASE_URL;
+export const ASSET_VERSION = '20261224v2';
+
 export const MODEL_PATHS = {
-  worker: `${BASE}models/worker.glb`,
-  papercutTheatre: `${BASE}models/papercut_theatre.glb`,
-  gpuTower: `${BASE}models/gpu_tower.glb`,
-  studioMic: `${BASE}models/studio_mic.glb`,
-  deskLamp: `${BASE}models/desk_lamp.glb`,
-  bookshelf: `${BASE}models/bookshelf.glb`,
-  publishTerminal: `${BASE}models/publish_terminal.glb`,
-  ledgerOwl: `${BASE}models/ledger_owl.glb`,
-  xunxunRabbit: `${BASE}models/xunxun_rabbit.glb`,
+  worker: `${BASE}models/worker.glb?v=${ASSET_VERSION}`,
+  papercutTheatre: `${BASE}models/papercut_theatre.glb?v=${ASSET_VERSION}`,
+  gpuTower: `${BASE}models/gpu_tower.glb?v=${ASSET_VERSION}`,
+  studioMic: `${BASE}models/studio_mic.glb?v=${ASSET_VERSION}`,
+  deskLamp: `${BASE}models/desk_lamp.glb?v=${ASSET_VERSION}`,
+  bookshelf: `${BASE}models/bookshelf.glb?v=${ASSET_VERSION}`,
+  publishTerminal: `${BASE}models/publish_terminal.glb?v=${ASSET_VERSION}`,
+  ledgerOwl: `${BASE}models/ledger_owl.glb?v=${ASSET_VERSION}`,
+  xunxunRabbit: `${BASE}models/xunxun_rabbit.glb?v=${ASSET_VERSION}`,
+  researchDesk: `${BASE}models/research_desk.glb?v=${ASSET_VERSION}`,
+  scriptDesk: `${BASE}models/script_desk.glb?v=${ASSET_VERSION}`,
+  craftBench: `${BASE}models/craft_bench.glb?v=${ASSET_VERSION}`,
+  audioBooth: `${BASE}models/audio_booth.glb?v=${ASSET_VERSION}`,
+  srtConsole: `${BASE}models/srt_console.glb?v=${ASSET_VERSION}`,
+  vaultNasScanner: `${BASE}models/vault_nas_scanner.glb?v=${ASSET_VERSION}`,
+  workshopPlanter: `${BASE}models/workshop_planter.glb?v=${ASSET_VERSION}`,
+  complianceGate: `${BASE}models/compliance_gate.glb?v=${ASSET_VERSION}`,
 } as const;
 
 Object.values(MODEL_PATHS).forEach((p) => {
@@ -36,23 +46,25 @@ function cloneAndPrepare(
     if (obj instanceof THREE.Mesh) {
       obj.castShadow = true;
       obj.receiveShadow = true;
-      if (materialPatches) {
-        const applyMat = (m: THREE.Material): THREE.Material => {
-          const patch = materialPatches[m.name];
-          if (!patch || !(m instanceof THREE.MeshStandardMaterial)) return m;
-          const next = m.clone();
-          if (patch.color) next.color.set(patch.color);
-          if (patch.emissive) next.emissive.set(patch.emissive);
-          if (patch.emissiveIntensity !== undefined) {
-            next.emissiveIntensity = patch.emissiveIntensity;
-          }
-          return next;
-        };
-        if (Array.isArray(obj.material)) {
-          obj.material = obj.material.map(applyMat);
-        } else if (obj.material) {
-          obj.material = applyMat(obj.material);
+      const hasColorAttr = Boolean(obj.geometry?.getAttribute('color'));
+      const prepareMat = (m: THREE.Material): THREE.Material => {
+        if (!(m instanceof THREE.MeshStandardMaterial)) return m;
+        const patch = materialPatches?.[m.name];
+        if (!patch && m.vertexColors === hasColorAttr) return m;
+        const next = m.clone();
+        next.vertexColors = hasColorAttr;
+        if (patch?.color) next.color.set(patch.color);
+        if (patch?.emissive) next.emissive.set(patch.emissive);
+        if (patch?.emissiveIntensity !== undefined) {
+          next.emissiveIntensity = patch.emissiveIntensity;
         }
+        next.needsUpdate = true;
+        return next;
+      };
+      if (Array.isArray(obj.material)) {
+        obj.material = obj.material.map(prepareMat);
+      } else if (obj.material) {
+        obj.material = prepareMat(obj.material);
       }
     }
   });
@@ -81,7 +93,6 @@ function createEmoteTexture(kind: Exclude<EmoteKind, 'none'>, isNight: boolean):
       sleep: '#94a3b8',
     };
 
-    // Speech bubble circle + cute bottom pointer triangle
     ctx.fillStyle = bgMap[kind];
     ctx.strokeStyle = borderMap[kind];
     ctx.lineWidth = 5;
@@ -143,7 +154,7 @@ export function GlbWorker({
   rotationY = 0,
   role = 'research',
   shirtColor,
-  hairColor = '#3a2c24',
+  hairColor = '#2a2e35',
   hasHeadset = false,
   status,
   flowSpeed,
@@ -228,14 +239,12 @@ export function GlbWorker({
     const t = clockRef.current;
     const grp = rootGroupRef.current;
 
-    // 1. Natural eye blink (scale Y -> 0.1 during 150ms blink window)
     if (rigged.eyes) {
       const blinking = blinkTimerRef.current <= 0 && blinkTimerRef.current > -0.15;
       const targetEyeY = status === 'idle' && isNight ? 0.18 : blinking ? 0.08 : 1.0;
       rigged.eyes.scale.y = THREE.MathUtils.damp(rigged.eyes.scale.y, targetEyeY, 28, dt);
     }
 
-    // 2. Breathing Squash & Stretch on Torso
     const breath = Math.sin(t * 0.75);
     if (rigged.torso) {
       rigged.torso.scale.set(
@@ -245,7 +254,6 @@ export function GlbWorker({
       );
     }
 
-    // Base defaults
     let posOffsetX = 0;
     let posOffsetZ = 0;
     let posOffsetY = 0;
@@ -265,7 +273,6 @@ export function GlbWorker({
     if (isWorking && !paused && !reducedMotion) {
       switch (role) {
         case 'research': {
-          // Periodically pivots left toward bookshelf, reaches up for a book, then leans over manuscript
           const cycle = (t * 0.22) % (Math.PI * 2);
           const browseBook = Math.max(0, Math.sin(cycle) - 0.38) / 0.62;
           yawOffset = browseBook * 0.68;
@@ -277,7 +284,6 @@ export function GlbWorker({
           break;
         }
         case 'script': {
-          // Rapid dual-hand keyboard typing + scanning across dual monitors & storyboard wall
           torsoPitch = 0.12 + Math.sin(t * 0.9) * 0.025;
           headYaw = Math.sin(t * 0.52) * 0.28;
           headPitch = 0.04 + Math.sin(t * 0.35) * 0.1;
@@ -286,7 +292,6 @@ export function GlbWorker({
           break;
         }
         case 'assets': {
-          // Crafter leaning over cutting mat making lateral papercut strokes + admiring theatre
           const admire = Math.max(0, Math.sin(t * 0.24) - 0.55) / 0.45;
           yawOffset = -admire * 0.52;
           torsoPitch = 0.18 * (1 - admire * 0.7);
@@ -298,7 +303,6 @@ export function GlbWorker({
           break;
         }
         case 'audio': {
-          // Studio engineer nodding to voiceover beat & tapping right foot
           const beat = Math.sin(t * 1.65);
           torsoRoll = Math.sin(t * 0.82) * 0.05;
           headPitch = 0.05 + Math.abs(beat) * 0.13;
@@ -309,7 +313,6 @@ export function GlbWorker({
           break;
         }
         case 'srt': {
-          // Eyes & head tracking the subtitle waveform playhead left-to-right
           const sweep = Math.sin(t * 0.65);
           headYaw = -sweep * 0.3;
           headPitch = 0.07;
@@ -318,7 +321,6 @@ export function GlbWorker({
           break;
         }
         case 'video': {
-          // Walking patrol across the 3 GPU towers (-1.45 .. +0.05 relative to base X=0.85 -> spans [-0.60, +0.90])
           const patrolPhase = t * 0.24;
           const rawSlide = Math.sin(patrolPhase);
           const velocity = Math.cos(patrolPhase);
@@ -333,7 +335,6 @@ export function GlbWorker({
             armRPitch = -0.35 + stride * 0.32;
             posOffsetY = Math.abs(Math.cos(t * 2.6)) * 0.028;
           } else {
-            // Pause to inspect GPU rack load meters
             torsoPitch = 0.06;
             headPitch = -0.14;
             armRPitch = -0.88 + Math.sin(t * 2.0) * 0.12;
@@ -342,7 +343,6 @@ export function GlbWorker({
           break;
         }
         case 'cover': {
-          // Inspector alternating between optical scan arch & 4-bay NAS vault
           const checkNas = Math.sin(t * 0.42);
           yawOffset = -checkNas * 0.42;
           headPitch = 0.05 + Math.sin(t * 1.2) * 0.07;
@@ -351,7 +351,6 @@ export function GlbWorker({
           break;
         }
         case 'publish': {
-          // Broadcast operator tuning rotary knobs & glancing up at parabolic dish
           const lookUp = Math.max(0, Math.sin(t * 0.34) - 0.6) / 0.4;
           torsoPitch = 0.1 * (1 - lookUp);
           headPitch = 0.08 - lookUp * 0.32;
@@ -363,7 +362,6 @@ export function GlbWorker({
       }
     }
 
-    // 3. Joyful celebration jump when an ack arrives or user interacts
     if (hopTimerRef.current > 0) {
       const p = 1 - hopTimerRef.current / 0.95;
       const hopArc = Math.sin(Math.min(1, p * 1.35) * Math.PI);
@@ -506,13 +504,34 @@ export function GlbPapercutTheatre({
 export function GlbGpuTower({
   position = [0, 0, 0],
   scale = 1,
+  active = false,
+  busy = false,
+  paused = false,
+  reducedMotion = false,
 }: {
   position?: [number, number, number];
   scale?: number;
+  active?: boolean;
+  busy?: boolean;
+  paused?: boolean;
+  reducedMotion?: boolean;
 }) {
   const { scene } = useGLTF(MODEL_PATHS.gpuTower);
-  const obj = useMemo(() => cloneAndPrepare(scene), [scene]);
-  return <primitive object={obj} position={position} scale={scale} />;
+  const { root, rotor } = useMemo(() => {
+    const cloned = cloneAndPrepare(scene);
+    return {
+      root: cloned,
+      rotor: cloned.getObjectByName('TowerRotor'),
+    };
+  }, [scene]);
+
+  useFrame((_, rawDelta) => {
+    if (!rotor || !active || paused || reducedMotion) return;
+    const dt = Math.min(rawDelta, 0.05);
+    rotor.rotation.y += dt * (busy ? 12.5 : 7.0);
+  });
+
+  return <primitive object={root} position={position} scale={scale} />;
 }
 
 export function GlbStudioMic({
@@ -554,19 +573,31 @@ export function GlbDeskLamp({
   return <primitive object={obj} position={position} rotation={[0, rotationY, 0]} scale={scale} />;
 }
 
-export function GlbBookshelf({
-  position = [0, 0, 0],
-  rotationY = 0,
-  scale = 1,
-}: {
-  position?: [number, number, number];
-  rotationY?: number;
-  scale?: number;
-}) {
-  const { scene } = useGLTF(MODEL_PATHS.bookshelf);
-  const obj = useMemo(() => cloneAndPrepare(scene), [scene]);
-  return <primitive object={obj} position={position} rotation={[0, rotationY, 0]} scale={scale} />;
+function createStaticGlbComponent(pathKey: keyof typeof MODEL_PATHS) {
+  return function StaticGlbAsset({
+    position = [0, 0, 0],
+    rotationY = 0,
+    scale = 1,
+  }: {
+    position?: [number, number, number];
+    rotationY?: number;
+    scale?: number;
+  }) {
+    const { scene } = useGLTF(MODEL_PATHS[pathKey]);
+    const obj = useMemo(() => cloneAndPrepare(scene), [scene]);
+    return <primitive object={obj} position={position} rotation={[0, rotationY, 0]} scale={scale} />;
+  };
 }
+
+export const GlbBookshelf = createStaticGlbComponent('bookshelf');
+export const GlbResearchDesk = createStaticGlbComponent('researchDesk');
+export const GlbScriptDesk = createStaticGlbComponent('scriptDesk');
+export const GlbCraftBench = createStaticGlbComponent('craftBench');
+export const GlbAudioBooth = createStaticGlbComponent('audioBooth');
+export const GlbSrtConsole = createStaticGlbComponent('srtConsole');
+export const GlbVaultNasScanner = createStaticGlbComponent('vaultNasScanner');
+export const GlbWorkshopPlanter = createStaticGlbComponent('workshopPlanter');
+export const GlbComplianceGate = createStaticGlbComponent('complianceGate');
 
 export function GlbPublishTerminal({
   position = [0, 0, 0],
@@ -620,17 +651,15 @@ export function GlbPublishTerminal({
     clockRef.current += dt * spd;
     const t = clockRef.current;
 
-    // Spin 35mm broadcast spoked reels & gently sweep sky dish
     if (nodes.reelL) nodes.reelL.rotation.z -= dt * (2.6 + spd * 1.4);
     if (nodes.reelR) nodes.reelR.rotation.z -= dt * (2.2 + spd * 1.2);
     if (nodes.dish) {
       nodes.dish.rotation.y = Math.sin(t * 0.9) * 0.3;
     }
 
-    // Dual staggered expanding emerald radar rings from beacon tip
     [wave1Ref.current, wave2Ref.current].forEach((mesh, idx) => {
       if (!mesh) return;
-      const phase = ((t * 0.65 + idx * 0.5) % 1);
+      const phase = (t * 0.65 + idx * 0.5) % 1;
       const s = 0.25 + phase * 1.55;
       mesh.scale.setScalar(s);
       const mat = mesh.material as THREE.MeshBasicMaterial;

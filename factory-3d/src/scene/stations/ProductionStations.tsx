@@ -8,9 +8,12 @@ import type {
 } from '../../data/types.ts';
 import { MiniatureWorker } from '../MiniatureWorker.tsx';
 import {
+  GlbAudioBooth,
   GlbGpuTower,
   GlbPublishTerminal,
+  GlbSrtConsole,
   GlbStudioMic,
+  GlbVaultNasScanner,
 } from '../models/GlbAssets.tsx';
 import { PublishBubbleStream } from '../PublishBubbleStream.tsx';
 import { STATUS_COLORS, type SceneThemePalette } from '../themePalette.ts';
@@ -49,7 +52,7 @@ export function AudioStationContent({
               0.72
           : 0.14;
       m.scale.y = h;
-      m.position.y = 0.24 + h * 0.24;
+      m.position.y = 0.28 + h * 0.24;
     });
     if (onAirRef.current) {
       onAirRef.current.emissiveIntensity =
@@ -63,51 +66,41 @@ export function AudioStationContent({
 
   return (
     <group name="station-audio">
-      {/* 迷你玻璃隔音录音棚 */}
+      {/* CC0 建筑声学木格栅录音棚 + 超白光学石英玻璃侧窗（彻底杜绝发雾蓝灰半透明塑料感） */}
       <group position={[0, 0, -0.15]}>
-        <mesh position={[0, 0.72, -0.68]} castShadow>
-          <boxGeometry args={[1.65, 1.44, 0.12]} />
-          <meshStandardMaterial color="#3c4c5e" roughness={0.7} />
-        </mesh>
-        <mesh position={[-0.78, 0.72, 0]} castShadow>
-          <boxGeometry args={[0.1, 1.44, 1.38]} />
-          <meshStandardMaterial
-            color="#a9d1e8"
-            transparent
-            opacity={0.34}
-            roughness={0.1}
-            metalness={0.15}
-          />
-        </mesh>
-        <mesh position={[0.78, 0.72, 0]} castShadow>
-          <boxGeometry args={[0.1, 1.44, 1.38]} />
-          <meshStandardMaterial
-            color="#a9d1e8"
-            transparent
-            opacity={0.34}
-            roughness={0.1}
-            metalness={0.15}
-          />
-        </mesh>
-        <mesh position={[0, 1.45, 0]} castShadow>
-          <boxGeometry args={[1.72, 0.09, 1.48]} />
-          <meshStandardMaterial color={theme.woodFrame} roughness={0.5} />
-        </mesh>
+        <GlbAudioBooth />
+
+        {[-0.805, 0.805].map((gx, gi) => (
+          <mesh key={gi} position={[gx, 0.79, 0]}>
+            <boxGeometry args={[0.026, 1.24, 1.22]} />
+            <meshPhysicalMaterial
+              color="#ffffff"
+              transmission={0.92}
+              opacity={1}
+              transparent
+              roughness={0.05}
+              ior={1.48}
+              thickness={0.08}
+              envMapIntensity={1.25}
+              depthWrite={false}
+            />
+          </mesh>
+        ))}
 
         {/* 门楣 ON-AIR 录音状态指示灯 */}
-        <mesh position={[0, 1.46, 0.75]}>
-          <boxGeometry args={[0.46, 0.11, 0.06]} />
+        <mesh position={[0, 1.49, 0.77]}>
+          <boxGeometry args={[0.46, 0.10, 0.055]} />
           <meshStandardMaterial
             ref={onAirRef}
             color={isLit ? '#fb7185' : '#475569'}
             emissive={isLit ? '#f43f5e' : '#000000'}
             emissiveIntensity={isLit ? 1.2 : 0.1}
-            roughness={0.25}
+            roughness={0.22}
           />
         </mesh>
 
         {/* 播音室大振膜电容麦 (.glb) */}
-        <GlbStudioMic position={[0, 0, 0.12]} scale={0.95} />
+        <GlbStudioMic position={[0, 0.05, 0.12]} scale={0.95} />
 
         {/* 5 根多频段跳动声波频谱柱 */}
         {[-0.48, -0.24, 0, 0.24, 0.48].map((bx, i) => (
@@ -116,9 +109,9 @@ export function AudioStationContent({
             ref={(el) => {
               barRefs.current[i] = el;
             }}
-            position={[bx, 0.45, -0.56]}
+            position={[bx, 0.48, -0.54]}
           >
-            <boxGeometry args={[0.13, 0.48, 0.055]} />
+            <boxGeometry args={[0.12, 0.48, 0.048]} />
             <meshStandardMaterial
               color={isLit ? (i % 2 === 0 ? '#10b981' : '#38bdf8') : '#586d80'}
               emissive={isLit ? (i % 2 === 0 ? '#34d399' : '#38bdf8') : '#2b3947'}
@@ -161,7 +154,7 @@ export function SrtStationContent({
     if (!playheadRef.current) return;
     if (isLit && !paused && !reducedMotion) {
       playheadRef.current.position.x =
-        Math.sin(clock.getElapsedTime() * (1.2 + stage.flowSpeed)) * 0.6;
+        Math.sin(clock.getElapsedTime() * (1.2 + stage.flowSpeed)) * 0.56;
     } else {
       playheadRef.current.position.x = 0;
     }
@@ -169,30 +162,13 @@ export function SrtStationContent({
 
   return (
     <group name="station-srt">
-      {/* 字幕时间轴校对台 */}
-      <mesh position={[0, 0.42, -0.05]} castShadow receiveShadow>
-        <boxGeometry args={[1.82, 0.12, 0.9]} />
-        <meshStandardMaterial color={theme.deskWood} roughness={0.56} />
-      </mesh>
-      {[
-        [-0.78, -0.36],
-        [0.78, -0.36],
-        [-0.78, 0.28],
-        [0.78, 0.28],
-      ].map(([lx, lz], idx) => (
-        <mesh key={idx} position={[lx, 0.2, lz]} castShadow>
-          <boxGeometry args={[0.08, 0.4, 0.08]} />
-          <meshStandardMaterial color={theme.woodBaseDark} roughness={0.65} />
-        </mesh>
-      ))}
-      <mesh position={[0, 0.86, -0.34]} castShadow>
-        <boxGeometry args={[1.56, 0.66, 0.08]} />
-        <meshStandardMaterial color={theme.screenBg} roughness={0.26} />
-      </mesh>
-      {/* 双轨分段词界字幕块 */}
-      {[-0.44, -0.08, 0.34].map((sx, idx) => (
-        <mesh key={`sub-a-${idx}`} position={[sx, 0.96, -0.29]}>
-          <boxGeometry args={[idx === 1 ? 0.36 : 0.28, 0.085, 0.02]} />
+      {/* CC0 Kenney 办公桌 + 带支架超宽字幕校对大屏 + 人体工学转椅 + 钛银飞梭控台 (.glb) */}
+      <GlbSrtConsole />
+
+      {/* 紧贴 Kenney 超宽屏黑曜石玻璃面 (z = -0.309) 的双轨词界字幕条与扫动节拍游标 */}
+      {[-0.42, -0.06, 0.34].map((sx, idx) => (
+        <mesh key={`sub-a-${idx}`} position={[sx, 0.94, -0.296]}>
+          <boxGeometry args={[idx === 1 ? 0.34 : 0.26, 0.075, 0.012]} />
           <meshStandardMaterial
             color={isLit ? '#34d399' : '#4a6073'}
             emissive={isLit ? '#10b981' : '#000000'}
@@ -200,9 +176,9 @@ export function SrtStationContent({
           />
         </mesh>
       ))}
-      {[-0.38, 0.05, 0.42].map((sx, idx) => (
-        <mesh key={`sub-b-${idx}`} position={[sx, 0.76, -0.29]}>
-          <boxGeometry args={[idx === 0 ? 0.38 : 0.26, 0.08, 0.02]} />
+      {[-0.36, 0.05, 0.40].map((sx, idx) => (
+        <mesh key={`sub-b-${idx}`} position={[sx, 0.77, -0.296]}>
+          <boxGeometry args={[idx === 0 ? 0.36 : 0.25, 0.072, 0.012]} />
           <meshStandardMaterial
             color={isLit ? '#60a5fa' : '#405060'}
             emissive={isLit ? '#3b82f6' : '#000000'}
@@ -210,23 +186,17 @@ export function SrtStationContent({
           />
         </mesh>
       ))}
-      {/* 移动节拍游标 */}
-      <mesh ref={playheadRef} position={[0, 0.86, -0.272]}>
-        <boxGeometry args={[0.042, 0.52, 0.032]} />
+      <mesh ref={playheadRef} position={[0, 0.855, -0.286]}>
+        <boxGeometry args={[0.036, 0.44, 0.018]} />
         <meshStandardMaterial
           color="#fbbf24"
           emissive="#f59e0b"
           emissiveIntensity={isLit ? 1.65 : 0.25}
         />
       </mesh>
-      {/* 桌面校对旋钮盘 */}
-      <mesh position={[0.42, 0.5, 0.14]} castShadow>
-        <cylinderGeometry args={[0.095, 0.11, 0.04, 16]} />
-        <meshStandardMaterial color={theme.brassTrim} roughness={0.28} metalness={0.85} />
-      </mesh>
 
       <MiniatureWorker
-        position={[0.1, 0, 0.78]}
+        position={[0.14, 0, 0.78]}
         rotationY={Math.PI}
         role="srt"
         shirtColor="#6a72b5"
@@ -249,7 +219,6 @@ export function VideoStationContent({
   reducedMotion,
   selected = false,
 }: ProdStationProps) {
-  const fanRefs = useRef<Array<THREE.Group | null>>([]);
   const isNight = theme.mode === 'night';
 
   const racks = useMemo(() => {
@@ -269,17 +238,6 @@ export function VideoStationContent({
     return ws;
   }, [stage.workstations]);
 
-  useFrame((_, rawDelta) => {
-    const dt = Math.min(rawDelta, 0.05);
-    fanRefs.current.forEach((fan, idx) => {
-      if (!fan) return;
-      const r = racks[idx];
-      if (!r || r.status === 'idle' || paused || reducedMotion) return;
-      const spd = r.status === 'busy' ? 12.5 : 7.0;
-      fan.rotation.y += dt * spd;
-    });
-  });
-
   return (
     <group name="station-video">
       {racks.map((rack, idx) => {
@@ -288,11 +246,17 @@ export function VideoStationContent({
         const isOn = rack.status === 'active' || rack.status === 'busy';
         return (
           <group key={rack.id} position={[x, 0, -0.05]}>
-            {/* 精雕 GPU / 工作站渲染塔机 (.glb) */}
-            <GlbGpuTower position={[0, 0, 0]} />
+            {/* CC0 模块化刀片液冷渲染塔 (.glb，内置 6 叶精雕涡轮 TowerRotor 旋转节点) */}
+            <GlbGpuTower
+              position={[0, 0, 0]}
+              active={isOn}
+              busy={rack.status === 'busy'}
+              paused={paused}
+              reducedMotion={reducedMotion}
+            />
             {/* 机柜前缘指示灯条 */}
-            <mesh position={[0, 1.18, 0.43]}>
-              <boxGeometry args={[0.42, 0.065, 0.02]} />
+            <mesh position={[0, 1.18, 0.415]}>
+              <boxGeometry args={[0.40, 0.06, 0.016]} />
               <meshStandardMaterial
                 color={stCol.main}
                 emissive={stCol.glow}
@@ -300,9 +264,9 @@ export function VideoStationContent({
               />
             </mesh>
             {/* 负载条格 */}
-            {[0.58, 0.78, 0.98].map((ly, li) => (
-              <mesh key={li} position={[0, ly, 0.43]}>
-                <boxGeometry args={[0.4, 0.075, 0.02]} />
+            {[0.62, 0.80, 0.98].map((ly, li) => (
+              <mesh key={li} position={[0, ly, 0.415]}>
+                <boxGeometry args={[0.38, 0.068, 0.016]} />
                 <meshStandardMaterial
                   color={isOn && rack.loadPct >= (li + 1) * 28 ? stCol.glow : '#28313e'}
                   emissive={isOn && rack.loadPct >= (li + 1) * 28 ? stCol.main : '#000000'}
@@ -310,31 +274,10 @@ export function VideoStationContent({
                 />
               </mesh>
             ))}
-            {/* 顶置十字四叶金属散热风扇 */}
-            <group
-              ref={(el) => {
-                fanRefs.current[idx] = el;
-              }}
-              position={[0, 1.43, 0]}
-            >
-              <mesh>
-                <boxGeometry args={[0.38, 0.032, 0.082]} />
-                <meshStandardMaterial color="#cbd5e1" roughness={0.26} metalness={0.8} />
-              </mesh>
-              <mesh rotation={[0, Math.PI / 2, 0]}>
-                <boxGeometry args={[0.38, 0.032, 0.082]} />
-                <meshStandardMaterial color="#cbd5e1" roughness={0.26} metalness={0.8} />
-              </mesh>
-            </group>
-            <mesh position={[0, 1.41, 0]}>
-              <cylinderGeometry args={[0.2, 0.2, 0.02, 16]} />
-              <meshStandardMaterial color="#1f2730" roughness={0.58} />
-            </mesh>
           </group>
         );
       })}
 
-      {/* 渲染工程师在 3 台塔机之间迈步来回巡检 */}
       <MiniatureWorker
         position={[0.45, 0, 0.84]}
         rotationY={Math.PI}
@@ -368,12 +311,11 @@ export function CoverStationContent({
     const t = clock.getElapsedTime();
     if (scannerRef.current) {
       if (isLit && !paused && !reducedMotion) {
-        scannerRef.current.position.y = 0.5 + Math.sin(t * 2.8) * 0.32;
+        scannerRef.current.position.y = 0.54 + Math.sin(t * 2.8) * 0.34;
       } else {
-        scannerRef.current.position.y = 0.52;
+        scannerRef.current.position.y = 0.56;
       }
     }
-    // Realistic NAS disk IOPS activity blink pattern
     ledRefs.current.forEach((mat, idx) => {
       if (!mat) return;
       if (!paused && !reducedMotion && isLit) {
@@ -387,23 +329,13 @@ export function CoverStationContent({
 
   return (
     <group name="station-cover">
-      {/* 光学质检扫描拱门 */}
+      {/* CC0 KayKit 精密光学质检扫描龙门架 + 4 盘位热插拔阵列机柜 (.glb) */}
+      <GlbVaultNasScanner />
+
+      {/* 龙门架内腔动态翡翠扫描幕帘 */}
       <group position={[-0.58, 0, 0.05]}>
-        <mesh position={[-0.4, 0.56, 0]} castShadow>
-          <boxGeometry args={[0.14, 1.12, 0.56]} />
-          <meshStandardMaterial color="#49596b" roughness={0.42} metalness={0.28} />
-        </mesh>
-        <mesh position={[0.4, 0.56, 0]} castShadow>
-          <boxGeometry args={[0.14, 1.12, 0.56]} />
-          <meshStandardMaterial color="#49596b" roughness={0.42} metalness={0.28} />
-        </mesh>
-        <mesh position={[0, 1.1, 0]} castShadow>
-          <boxGeometry args={[0.96, 0.16, 0.6]} />
-          <meshStandardMaterial color={theme.woodFrame} roughness={0.48} />
-        </mesh>
-        {/* 半透明激光扫描幕帘 */}
-        <mesh position={[0, 0.54, 0]}>
-          <planeGeometry args={[0.66, 0.88]} />
+        <mesh position={[0, 0.56, 0]}>
+          <planeGeometry args={[0.64, 0.94]} />
           <meshBasicMaterial
             color="#34d399"
             transparent
@@ -412,9 +344,8 @@ export function CoverStationContent({
             depthWrite={false}
           />
         </mesh>
-        {/* 扫光激光片 */}
-        <mesh ref={scannerRef} position={[0, 0.52, 0]}>
-          <boxGeometry args={[0.66, 0.032, 0.44]} />
+        <mesh ref={scannerRef} position={[0, 0.56, 0]}>
+          <boxGeometry args={[0.64, 0.03, 0.44]} />
           <meshStandardMaterial
             color="#34d399"
             emissive="#10b981"
@@ -425,32 +356,20 @@ export function CoverStationContent({
         </mesh>
       </group>
 
-      {/* 4 盘位微缩 NAS 档案阵列（支持真实磁盘读写高频闪灯） */}
-      <group position={[0.62, 0, -0.05]}>
-        <mesh position={[0, 0.68, 0]} castShadow receiveShadow>
-          <boxGeometry args={[0.92, 1.36, 0.82]} />
-          <meshStandardMaterial color="#324050" roughness={0.42} metalness={0.35} />
+      {/* 4 层 KayKit 热插拔存储仓前面板真实 IOPS 读写高频闪灯 */}
+      {[0.285, 0.545, 0.805, 1.065].map((by, i) => (
+        <mesh key={i} position={[0.86, by, 0.366]}>
+          <sphereGeometry args={[0.03, 12, 12]} />
+          <meshStandardMaterial
+            ref={(el) => {
+              ledRefs.current[i] = el;
+            }}
+            color={i === 0 ? '#10b981' : '#38bdf8'}
+            emissive={i === 0 ? '#10b981' : '#60a5fa'}
+            emissiveIntensity={isNight ? 1.6 : 0.85}
+          />
         </mesh>
-        {[0.28, 0.54, 0.8, 1.06].map((by, i) => (
-          <group key={i} position={[0, by, 0.42]}>
-            <mesh>
-              <boxGeometry args={[0.7, 0.16, 0.03]} />
-              <meshStandardMaterial color="#4b5e73" roughness={0.48} metalness={0.25} />
-            </mesh>
-            <mesh position={[0.24, 0, 0.02]}>
-              <sphereGeometry args={[0.034, 10, 10]} />
-              <meshStandardMaterial
-                ref={(el) => {
-                  ledRefs.current[i] = el;
-                }}
-                color={i === 0 ? '#10b981' : '#38bdf8'}
-                emissive={i === 0 ? '#10b981' : '#60a5fa'}
-                emissiveIntensity={isNight ? 1.6 : 0.85}
-              />
-            </mesh>
-          </group>
-        ))}
-      </group>
+      ))}
 
       <MiniatureWorker
         position={[-0.55, 0, 0.82]}
@@ -475,11 +394,11 @@ function createCounterBoardTexture(rate: number, pending: number, isDark: boolea
   canvas.height = 112;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.fillStyle = isDark ? '#141a22' : '#242e3b';
+    ctx.fillStyle = isDark ? '#141a22' : '#1e2633';
     ctx.beginPath();
     ctx.roundRect(4, 4, 248, 104, 10);
     ctx.fill();
-    ctx.strokeStyle = '#caa256';
+    ctx.strokeStyle = '#94a3b8';
     ctx.lineWidth = 3;
     ctx.stroke();
 
@@ -489,7 +408,7 @@ function createCounterBoardTexture(rate: number, pending: number, isDark: boolea
     ctx.textBaseline = 'middle';
     ctx.fillText(rate > 0 ? `${rate.toFixed(1)} /时` : '待命中', 128, 42);
 
-    ctx.fillStyle = '#d6cfc2';
+    ctx.fillStyle = '#dce3ee';
     ctx.font = '500 22px "PingFang SC", system-ui, sans-serif';
     ctx.fillText(`待发 ${pending} 集`, 128, 80);
   }
@@ -537,7 +456,7 @@ export function PublishStationContent({
 
   return (
     <group name="station-publish">
-      {/* 双通道并列精雕发报控制台 (.glb) — 旋转胶片盘、扫空抛物面天线与翡翠电波环 */}
+      {/* 双通道并列精雕发报控制台 (.glb) */}
       {[-0.72, 0.72].map((px, i) => {
         const chCol = i === 0 ? leftCol : rightCol;
         const chActive = isLit && (stage.workstations[i]?.status !== 'idle' || i === 0);
@@ -556,7 +475,6 @@ export function PublishStationContent({
         );
       })}
 
-      {/* 实时飘出刚完成集数的 3D 弹性气泡流 */}
       <PublishBubbleStream
         active={isLit}
         flowSpeed={stage.flowSpeed}
@@ -567,11 +485,11 @@ export function PublishStationContent({
         latestAckId={latestAckId}
       />
 
-      {/* 迷你翻牌吞吐屏 */}
+      {/* 拉丝钛银边框迷你翻牌吞吐屏 */}
       <group position={[0, 1.18, 0.44]}>
         <mesh castShadow>
           <boxGeometry args={[1.3, 0.62, 0.08]} />
-          <meshStandardMaterial color={theme.brassTrim} roughness={0.32} metalness={0.82} />
+          <meshStandardMaterial color={theme.brassTrim} roughness={0.24} metalness={0.84} />
         </mesh>
         <mesh position={[0, 0, 0.046]}>
           <planeGeometry args={[1.22, 0.54]} />

@@ -66,8 +66,19 @@ describe("AutoCast 3D Workshop adapter, spline conveyor & static asset routing",
     }
   });
 
-  it("ships all 9 articulated diorama & mascot GLB models with valid glTF binary headers", () => {
+  it("ships all 17 CC0-harmonized & articulated diorama GLBs with baked COLOR_0 vertex AO and CC0 notices", () => {
     const modelsDir = path.resolve(import.meta.dirname, "../factory-3d/public/models");
+    const cc0Dir = path.resolve(import.meta.dirname, "../factory-3d/assets-src/cc0");
+    const noticesPath = path.resolve(import.meta.dirname, "../factory-3d/THIRD_PARTY_NOTICES.md");
+
+    expect(fs.existsSync(noticesPath)).toBe(true);
+    const noticesText = fs.readFileSync(noticesPath, "utf8");
+    expect(noticesText).toContain("CC0-1.0");
+    expect(noticesText).toContain("KayKit");
+    expect(noticesText).toContain("Kenney");
+    expect(fs.readdirSync(path.join(cc0Dir, "kaykit")).filter((f) => f.endsWith(".glb")).length).toBe(16);
+    expect(fs.readdirSync(path.join(cc0Dir, "kenney")).filter((f) => f.endsWith(".glb")).length).toBe(9);
+
     const expectedModels = [
       "worker.glb",
       "papercut_theatre.glb",
@@ -78,6 +89,14 @@ describe("AutoCast 3D Workshop adapter, spline conveyor & static asset routing",
       "publish_terminal.glb",
       "ledger_owl.glb",
       "xunxun_rabbit.glb",
+      "research_desk.glb",
+      "script_desk.glb",
+      "craft_bench.glb",
+      "audio_booth.glb",
+      "srt_console.glb",
+      "vault_nas_scanner.glb",
+      "workshop_planter.glb",
+      "compliance_gate.glb",
     ];
     for (const file of expectedModels) {
       const fullPath = path.join(modelsDir, file);
@@ -85,6 +104,16 @@ describe("AutoCast 3D Workshop adapter, spline conveyor & static asset routing",
       const buf = fs.readFileSync(fullPath);
       expect(buf.byteLength).toBeGreaterThan(15_000);
       expect(buf.subarray(0, 4).toString("utf8")).toBe("glTF");
+      const jsonLen = buf.readUInt32LE(12);
+      const gltf = JSON.parse(buf.subarray(20, 20 + jsonLen).toString("utf8")) as {
+        images?: unknown[];
+        meshes?: Array<{ primitives?: Array<{ attributes?: Record<string, number> }> }>;
+      };
+      expect(gltf.images ?? []).toHaveLength(0);
+      const hasVertexAo = (gltf.meshes ?? []).some((me) =>
+        (me.primitives ?? []).some((pr) => Boolean(pr.attributes && "COLOR_0" in pr.attributes)),
+      );
+      expect(hasVertexAo).toBe(true);
     }
   });
 

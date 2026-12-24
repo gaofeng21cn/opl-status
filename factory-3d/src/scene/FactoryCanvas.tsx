@@ -381,8 +381,8 @@ export function FactoryCanvas({
       style={{ touchAction: 'none' }}
       gl={{
         antialias: true,
-        toneMapping: THREE.ACESFilmicToneMapping,
-        toneMappingExposure: isNight ? 1.08 : 1.02,
+        toneMapping: THREE.NeutralToneMapping,
+        toneMappingExposure: isNight ? 1.06 : 1.02,
       }}
       camera={{
         position: DEFAULT_CAMERA_POS,
