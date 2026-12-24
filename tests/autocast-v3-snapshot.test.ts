@@ -3699,4 +3699,130 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(htmlEn).not.toMatch(/[\u4e00-\u9fff]/);
     setUiLocale("zh-CN");
   });
+
+  it("suppresses quarantined_episodes outage while Auto-Repair has 0 exhausted items and formats long error chains cleanly", () => {
+    const rawHealing: any = buildSampleV3Snapshot();
+    rawHealing.conservation_check.quarantined_count = 2;
+    rawHealing.conservation_check.aligned_count -= 2;
+    rawHealing.health = {
+      state: "outage",
+      headline: "隔离区存在 2 集异常剧集待复核",
+      headline_en: "2 episode(s) quarantined for review",
+      subheadline: "单集连续失败已触发死信隔离",
+      subheadline_en: "Per-episode failures triggered isolation",
+      reasons: ["quarantined_episodes"],
+    };
+    rawHealing.alerts = [
+      {
+        code: "quarantined_episodes",
+        level: "critical",
+        title: "隔离区存在 2 集异常剧集待复核",
+        title_en: "2 episode(s) quarantined for review",
+        detail: "单集连续失败已触发死信隔离",
+        detail_en: "Per-episode failures triggered isolation",
+      },
+    ];
+    rawHealing.quarantine_repair = {
+      enabled: true,
+      status: "queued",
+      in_flight: false,
+      last_poll_at: "2026-12-24T01:00:00Z",
+      last_repair_at: null,
+      quarantined_active: 2,
+      queued_count: 2,
+      cooldown_retry_count: 0,
+      exhausted_count: 0,
+      repaired_total: 12,
+      repaired_l1_total: 10,
+      repaired_l2_total: 2,
+      failed_total: 0,
+      max_attempts_per_digest: 2,
+      cooldown_sec: 300,
+      recent_events: [],
+    };
+
+    const normHealing = normalizeV3SnapshotToLiveFloor(rawHealing, "2026-12-24T01:00:05Z")!;
+    expect((normHealing.alerts ?? []).some((a) => a.id === "quarantined_episodes")).toBe(false);
+
+    // Once exhausted_count > 0, human alert & structured diagnostic card surface cleanly in zh-CN & zero-CJK en
+    const rawExhausted: any = buildSampleV3Snapshot();
+    rawExhausted.conservation_check.quarantined_count = 1;
+    rawExhausted.conservation_check.aligned_count -= 1;
+    rawExhausted.quarantine_repair = {
+      ...rawHealing.quarantine_repair,
+      quarantined_active: 1,
+      queued_count: 0,
+      exhausted_count: 1,
+      status: "alert",
+    };
+    rawExhausted.bottlenecks = [
+      {
+        code: "retry_cover",
+        kind: "error",
+        stage: "cover",
+        stage_label: "封面封装与质检",
+        stage_label_en: "Cover & QA Seal",
+        level: "critical",
+        title: "待复核重试：《石见银山与明朝一条鞭法》（封面封装与质检失败 3 次）",
+        title_en: "Retry risk: Iwami Ginzan Silver Tunnels (Cover & QA Seal x3)",
+        detail:
+          "publish_gate_failed:demo-acct:silver_routes_s01:04_iwami_ginzan_600_hand_chiselled_mine_tunnels_ming_silver:audio_subtitle_desync_blocked:srt_duration_drift(last_srt=304.18s,expected=360.46s)",
+        detail_en:
+          "publish_gate_failed:demo-acct:silver_routes_s01:04_iwami_ginzan_600_hand_chiselled_mine_tunnels_ming_silver:audio_subtitle_desync_blocked:srt_duration_drift(last_srt=304.18s,expected=360.46s)",
+        metric_value: 3,
+      },
+      {
+        code: "retry_audio",
+        kind: "error",
+        stage: "audio",
+        stage_label: "AI 配音合成",
+        stage_label_en: "AI Voiceover",
+        level: "warn",
+        title: "待复核重试：《剂型、规格和浓度》（AI 配音合成失败 1 次）",
+        title_en: "Retry risk: Dosage & Concentration (AI Voiceover x1)",
+        detail:
+          "RuntimeError: render_narration failed:\nTraceback (most recent call last):\nValueError: 旁白配音前置断句/文本门禁未通过: B01: [unannotated_ascii_or_digit_no_norm] 未注音 ['X']",
+        detail_en:
+          "RuntimeError: render_narration failed:\nTraceback (most recent call last):\nValueError: 旁白配音前置断句/文本门禁未通过: B01: [unannotated_ascii_or_digit_no_norm] 未注音 ['X']",
+        metric_value: 1,
+      },
+    ];
+
+    const normExh = normalizeV3SnapshotToLiveFloor(rawExhausted, "2026-12-24T01:00:05Z")!;
+    const viewExh = { liveFloor: normExh, reconciledSeries: [] } as unknown as AutoCastView;
+
+    setUiLocale("zh-CN");
+    const htmlZh = buildAutoCastLiveFloorHtml(viewExh, {
+      filter: "delivered",
+      search: "",
+      selectedEpisodeKey: null,
+      showPendingQueues: false,
+      notice: "",
+      viewMode: "factory",
+    });
+    expect(htmlZh).toContain("ac-lf-alert-toolbar");
+    expect(htmlZh).toContain("封包前音画字幕时长一致性校验未通过");
+    expect(htmlZh).toContain("字幕末尾 304.18s");
+    expect(htmlZh).toContain("预期时长 360.46s");
+    expect(htmlZh).toContain("涉及段落 B01");
+    expect(htmlZh).toContain("查看原始诊断码");
+    expect(htmlZh).toContain("<details class=\"ac-lf-alert-raw\">");
+
+    setUiLocale("en");
+    const htmlEn = buildAutoCastLiveFloorHtml(viewExh, {
+      filter: "delivered",
+      search: "",
+      selectedEpisodeKey: null,
+      showPendingQueues: false,
+      notice: "",
+      viewMode: "factory",
+    });
+    expect(htmlEn).toContain("Pre-seal audio/subtitle duration gate blocked");
+    expect(htmlEn).toContain("SRT end 304.18s");
+    expect(htmlEn).toContain("Expected 360.46s");
+    expect(htmlEn).toContain("Beats B01");
+    expect(htmlEn).toContain("Raw diagnostic detail");
+    expect(htmlEn).not.toMatch(/[\u4e00-\u9fff]/);
+    setUiLocale("zh-CN");
+  });
 });

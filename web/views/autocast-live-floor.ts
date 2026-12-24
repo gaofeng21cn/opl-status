@@ -90,6 +90,166 @@ function resolveCollapsedCardSet(state: AutoCastPageState): Set<string> {
   return defaults;
 }
 
+export interface StructuredAlertDetail {
+  summary: string;
+  chips: string[];
+  rawCode: string | null;
+}
+
+function sanitizeRawCodeForLocale(raw: string): string {
+  const trimmed = raw.trim();
+  if (getUiLocale() !== "en") return trimmed;
+  return trimmed.replace(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g, "...").replace(/(?:\.\.\.\s*){2,}/g, "... ").trim();
+}
+
+export function formatStructuredAlertDetail(
+  rawZhOrPrimary: string | null | undefined,
+  rawEnOrSecondary?: string | null | undefined,
+  humanizeFn?: (s: string) => string,
+): StructuredAlertDetail {
+  const isEn = getUiLocale() === "en";
+  const candidate = String((isEn ? rawEnOrSecondary || rawZhOrPrimary : rawZhOrPrimary || rawEnOrSecondary) || "").trim();
+  if (!candidate) {
+    return { summary: "", chips: [], rawCode: null };
+  }
+
+  const driftMatch = candidate.match(/srt_duration_drift\(\s*last_srt\s*=\s*([0-9.]+)s?\s*,\s*expected\s*=\s*([0-9.]+)s?\s*\)/i);
+  if (driftMatch || /audio_subtitle_desync_blocked/i.test(candidate)) {
+    const chips: string[] = [];
+    if (driftMatch) {
+      const lastSrt = Number(driftMatch[1]);
+      const expected = Number(driftMatch[2]);
+      chips.push(tr(`字幕末尾 ${driftMatch[1]}s`, `SRT end ${driftMatch[1]}s`));
+      chips.push(tr(`预期时长 ${driftMatch[2]}s`, `Expected ${driftMatch[2]}s`));
+      if (Number.isFinite(lastSrt) && Number.isFinite(expected)) {
+        const delta = (lastSrt - expected).toFixed(2);
+        const signed = Number(delta) > 0 ? `+${delta}` : delta;
+        chips.push(tr(`偏差 ${signed}s`, `Drift ${signed}s`));
+      }
+    }
+    if (/publish_gate_failed/i.test(candidate)) {
+      chips.push(tr("封包发布门禁", "Publish seal gate"));
+    }
+    return {
+      summary: tr(
+        "封包前音画字幕时长一致性校验未通过，需刷新分镜时长缓存后重新封包。",
+        "Pre-seal audio/subtitle duration gate blocked; requires refreshing timing cache and resealing.",
+      ),
+      chips,
+      rawCode: sanitizeRawCodeForLocale(candidate),
+    };
+  }
+
+  const srtAudioMatch = candidate.match(/srt_audio_drift_exceeded:srt_end=(\d+):audio=(\d+)/i);
+  if (srtAudioMatch) {
+    const srtMs = Number(srtAudioMatch[1]);
+    const audMs = Number(srtAudioMatch[2]);
+    const srtSec = Number.isFinite(srtMs) ? `${(srtMs / 1000).toFixed(1)}s` : srtAudioMatch[1];
+    const audChip =
+      Number.isFinite(audMs) && audMs <= 10
+        ? tr("音频检查点待刷新", "Audio checkpoint stale")
+        : tr(`音频 ${(audMs / 1000).toFixed(1)}s`, `Audio ${(audMs / 1000).toFixed(1)}s`);
+    return {
+      summary: tr(
+        "字幕结束时间与音频母带时长不一致，需重新校验音频检查点并对齐字幕。",
+        "Subtitle end timestamp drifted from audio master; requires audio checkpoint verification and SRT alignment.",
+      ),
+      chips: [tr(`字幕末尾 ${srtSec}`, `SRT end ${srtSec}`), audChip],
+      rawCode: sanitizeRawCodeForLocale(candidate),
+    };
+  }
+
+  const errnoFileMatch = candidate.match(/No such file or directory:\s*['"]?([^'"\n]+)['"]?/i);
+  if (errnoFileMatch) {
+    const fullPath = (errnoFileMatch[1] || "").trim();
+    const segs = fullPath.split("/").filter(Boolean);
+    const baseName = segs[segs.length - 1] || fullPath;
+    const parentSeg = segs.length >= 2 ? `${segs[segs.length - 2]}/${baseName}` : baseName;
+    return {
+      summary: tr(
+        `缺少前置工序产物文件（${baseName}），需补跑对应校验或构建步骤。`,
+        `Missing upstream stage artifact (${baseName}); requires rebuilding the prerequisite check or asset.`,
+      ),
+      chips: [parentSeg],
+      rawCode: sanitizeRawCodeForLocale(candidate),
+    };
+  }
+
+  if (/unleased_vault_bundle_seal_blocked/i.test(candidate)) {
+    return {
+      summary: tr(
+        "状态中枢租约门禁拦截：未持有有效工序租约，已阻断未登记直写封包。",
+        "StateHub lease guard blocked an unleased Vault bundle write; active campaign lease required.",
+      ),
+      chips: [tr("需持租约写入", "Work lease required")],
+      rawCode: sanitizeRawCodeForLocale(candidate),
+    };
+  }
+
+  const unknownSeriesMatch = candidate.match(/Unknown series\s+['"]([^'"]+)['"]/i);
+  if (unknownSeriesMatch) {
+    const slug = unknownSeriesMatch[1] || "";
+    return {
+      summary: tr(
+        `配音工作台尚未加载该剧季定义（${slug}），同步剧季配置后即可重试。`,
+        `Series configuration (${slug}) is not yet registered in workbench; retry after syncing config.`,
+      ),
+      chips: slug ? [slug] : [],
+      rawCode: candidate.length > 96 ? sanitizeRawCodeForLocale(candidate) : null,
+    };
+  }
+
+  if (/narration_text_guard|unannotated_ascii_or_digit|Traceback \(most recent call last\)|render_narration failed/i.test(candidate)) {
+    const beatMatches = Array.from(new Set(candidate.match(/\bB\d{2}\b/g) || [])).slice(0, 5);
+    const ruleMatches = Array.from(
+      new Set(Array.from(candidate.matchAll(/\[([a-z0-9_]{4,48})\]/gi), (m) => m[1] || "").filter(Boolean)),
+    ).slice(0, 3);
+    const chips: string[] = [];
+    if (beatMatches.length > 0) {
+      chips.push(tr(`涉及段落 ${beatMatches.join(", ")}`, `Beats ${beatMatches.join(", ")}`));
+    }
+    for (const r of ruleMatches) {
+      chips.push(r);
+    }
+    const isTextGuard = /narration_text_guard|unannotated_ascii_or_digit|前置断句/i.test(candidate);
+    return {
+      summary: isTextGuard
+        ? tr(
+            "配音前置文本与断句门禁拦截：存在未转写数字、英文缩写或注音标签问题。",
+            "Pre-TTS narration text/prosody guard blocked unannotated digits, symbols, or phoneme tags.",
+          )
+        : tr(
+            "工序子进程执行异常退出，展开下方原始诊断码可查看完整调用栈。",
+            "Stage worker subprocess exited with an exception; expand raw diagnostic detail for stack trace.",
+          ),
+      chips,
+      rawCode: sanitizeRawCodeForLocale(candidate),
+    };
+  }
+
+  const looksMachineChain =
+    candidate.length > 110 ||
+    candidate.includes("\n") ||
+    /[a-z0-9_]+:[a-z0-9_-]+:[a-z0-9_-]+:[a-z0-9_-]+/i.test(candidate);
+  if (looksMachineChain) {
+    const plainSafe = enSafe(rawZhOrPrimary, rawEnOrSecondary, "");
+    const firstLine = ((plainSafe || sanitizeRawCodeForLocale(candidate)).split(/\r?\n/)[0] || "").slice(0, 120);
+    const summaryText = humanizeFn ? humanizeFn(firstLine) : firstLine;
+    return {
+      summary: summaryText || tr("异常详情已折叠至下方原始诊断码。", "Diagnostic trace available in raw detail below."),
+      chips: [],
+      rawCode: sanitizeRawCodeForLocale(candidate),
+    };
+  }
+
+  const prose = enSafe(rawZhOrPrimary, rawEnOrSecondary, "");
+  return {
+    summary: humanizeFn ? humanizeFn(prose) : prose,
+    chips: [],
+    rawCode: null,
+  };
+}
+
 function persistFactoryLayout(state: AutoCastPageState): void {
   try {
     if (typeof localStorage === "undefined") return;
@@ -1653,14 +1813,24 @@ export function buildAutoCastLiveFloorHtml(
   // Proactive Milestone & Anomaly Alert Center (Zone 1)
   const v3FallbackAlerts: AutoCastLiveFloorAlert[] =
     Array.isArray(lf.v3Snapshot?.alerts) && lf.v3Snapshot!.alerts!.length > 0
-      ? lf.v3Snapshot!.alerts!.map((a) => ({
-          id: a.code,
-          level: a.level === "critical" ? "critical" : a.level === "warn" ? "warn" : "ok",
-          title: a.title,
-          ...(a.title_en ? { titleEn: a.title_en } : {}),
-          detail: a.detail,
-          ...(a.detail_en ? { detailEn: a.detail_en } : {}),
-        }))
+      ? lf.v3Snapshot!.alerts!
+          .filter(
+            (a) =>
+              !(
+                a.code === "quarantined_episodes" &&
+                Boolean(lf.v3Snapshot?.quarantine_repair?.enabled) &&
+                Number(lf.v3Snapshot?.quarantine_repair?.quarantined_active ?? 0) > 0 &&
+                Number(lf.v3Snapshot?.quarantine_repair?.exhausted_count ?? 0) === 0
+              ),
+          )
+          .map((a) => ({
+            id: a.code,
+            level: a.level === "critical" ? "critical" : a.level === "warn" ? "warn" : "ok",
+            title: a.title,
+            ...(a.title_en ? { titleEn: a.title_en } : {}),
+            detail: a.detail,
+            ...(a.detail_en ? { detailEn: a.detail_en } : {}),
+          }))
       : [];
   const baseAlertsList: AutoCastLiveFloorAlert[] =
     lf.alerts && lf.alerts.length > 0 ? [...lf.alerts] : [...v3FallbackAlerts];
@@ -1708,8 +1878,28 @@ export function buildAutoCastLiveFloorHtml(
   }
   const alertsList: AutoCastLiveFloorAlert[] = baseAlertsList;
   const alertsOn = Boolean(state.liveAlertsEnabled);
+  const critAlertCnt = alertsList.filter((a) => a.level === "critical").length;
+  const warnAlertCnt = alertsList.filter((a) => a.level === "warn").length;
+  const toolbarStatusHtml =
+    critAlertCnt > 0 || warnAlertCnt > 0
+      ? `
+        ${critAlertCnt > 0 ? `<span class="ac-lf-alert-count-pill is-critical tabular">${esc(tr(`异常 ${critAlertCnt}`, `${critAlertCnt} error`))}</span>` : ""}
+        ${warnAlertCnt > 0 ? `<span class="ac-lf-alert-count-pill is-warn tabular">${esc(tr(`留意 ${warnAlertCnt}`, `${warnAlertCnt} attention`))}</span>` : ""}
+      `
+      : `<span class="ac-lf-alert-count-pill is-ok">${esc(tr("自动修复优先 · 零人工待办", "Auto-Repair first · 0 human action needed"))}</span>`;
   const alertSectionHtml = `
     <section class="ac-lf-alert-bar" aria-label="${esc(tr("完工播报与发布异常主动提醒", "Completion Milestones & Publish Health Alerts"))}">
+      <div class="ac-lf-alert-toolbar">
+        <div class="ac-lf-alert-toolbar-meta">${toolbarStatusHtml}</div>
+        <div class="ac-lf-alert-actions">
+          <button type="button" id="ac-lf-toggle-alerts-btn" class="btn btn-sm ${alertsOn ? "is-active-alert-btn" : ""}" aria-pressed="${alertsOn ? "true" : "false"}">
+            ${esc(alertsOn ? tr("桌面提醒：已开启", "Alerts: ON") : tr("开启桌面提醒", "Enable Alerts"))}
+          </button>
+          <button type="button" id="ac-lf-test-alert-btn" class="btn btn-sm">
+            ${esc(tr("测试提醒", "Test Alert"))}
+          </button>
+        </div>
+      </div>
       <div class="ac-lf-alert-items">
         ${
           alertsList.length > 0
@@ -1717,7 +1907,7 @@ export function buildAutoCastLiveFloorHtml(
                 .map((a) => {
                   const lvl = a.level || "ok";
                   const aTitle = humanizeInternalTerms(stripRedundantAlertPrefix(enSafe(a.title, a.titleEn, "Status Update")));
-                  const aDetail = humanizeInternalTerms(enSafe(a.detail, a.detailEn, ""));
+                  const parsedDetail = formatStructuredAlertDetail(a.detail, a.detailEn, humanizeInternalTerms);
                   const tagText =
                     lvl === "critical"
                       ? tr("异常报错", "ERROR")
@@ -1732,23 +1922,27 @@ export function buildAutoCastLiveFloorHtml(
                     <div class="ac-lf-alert-item is-${esc(lvl)}">
                       <span class="ac-lf-alert-badge is-${esc(lvl)}">${esc(tagText)}</span>
                       <div class="ac-lf-alert-copy">
-                        <strong>${esc(aTitle)}</strong>
-                        ${aDetail ? `<span>${esc(aDetail)}</span>` : ""}
+                        <strong class="ac-lf-alert-title">${esc(aTitle)}</strong>
+                        ${parsedDetail.summary ? `<p class="ac-lf-alert-summary">${esc(parsedDetail.summary)}</p>` : ""}
+                        ${
+                          parsedDetail.chips.length > 0
+                            ? `<div class="ac-lf-alert-chips">${parsedDetail.chips
+                                .map((chip) => `<span class="ac-lf-alert-chip mono tabular">${esc(chip)}</span>`)
+                                .join("")}</div>`
+                            : ""
+                        }
+                        ${
+                          parsedDetail.rawCode
+                            ? `<details class="ac-lf-alert-raw"><summary>${esc(tr("查看原始诊断码", "Raw diagnostic detail"))}</summary><pre class="mono">${esc(parsedDetail.rawCode)}</pre></details>`
+                            : ""
+                        }
                       </div>
                     </div>
                   `;
                 })
                 .join("")
-            : `<div class="ac-lf-alert-item is-ok"><span class="ac-lf-alert-badge is-ok">${esc(tr("巡检正常", "HEALTHY"))}</span><div class="ac-lf-alert-copy"><strong>${esc(tr("全工作站流水线与独立发布工作站运行平稳", "All workstations and publish queues operating normally"))}</strong></div></div>`
+            : `<div class="ac-lf-alert-item is-ok"><span class="ac-lf-alert-badge is-ok">${esc(tr("巡检正常", "HEALTHY"))}</span><div class="ac-lf-alert-copy"><strong class="ac-lf-alert-title">${esc(tr("全工作站流水线与独立发布工作站运行平稳", "All workstations and publish queues operating normally"))}</strong></div></div>`
         }
-      </div>
-      <div class="ac-lf-alert-actions">
-        <button type="button" id="ac-lf-toggle-alerts-btn" class="btn btn-sm ${alertsOn ? "is-active-alert-btn" : ""}" aria-pressed="${alertsOn ? "true" : "false"}">
-          ${esc(alertsOn ? tr("桌面提醒：已开启", "Alerts: ON") : tr("开启桌面提醒", "Enable Alerts"))}
-        </button>
-        <button type="button" id="ac-lf-test-alert-btn" class="btn btn-sm">
-          ${esc(tr("测试提醒", "Test Alert"))}
-        </button>
       </div>
     </section>
   `;
