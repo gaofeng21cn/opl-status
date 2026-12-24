@@ -382,6 +382,8 @@ function friendlyMachineName(nodeId: string, zh?: string | null, en?: string | n
       return tr("iMac Core i9 · 协同渲染工作站", "iMac Core i9 · Render Workstation");
     case "PUB-03":
       return tr("MacBook Pro Core i9 · 独立发布工作站", "MacBook Pro Core i9 · Publish Workstation");
+    case "":
+      return tr("暂无工位认领", "No active slot");
     default:
       return nodeId;
   }
@@ -622,6 +624,10 @@ function poolStateBadge(state: string): { label: string; cls: string } {
     case "standby":
     case "standby_sleep":
       return { label: tr("在线待命", "Standby"), cls: "badge-ok" };
+    case "queued":
+      return { label: tr("队列待认领", "Queued"), cls: "badge-warn" };
+    case "cooldown":
+      return { label: tr("冷却重试中", "Cooldown"), cls: "badge-warn" };
     case "paused_gaming":
       return { label: tr("游戏避让", "Gaming Yield"), cls: "badge-neutral" };
     case "waiting_vault":
@@ -2799,9 +2805,13 @@ export function buildAutoCastLiveFloorHtml(
             bdParts ||
             (isBusy
               ? stDetail
-              : st.avgDurationSec
-                ? tr(`均耗 ${st.avgDurationSec}s/集`, `Avg ${st.avgDurationSec}s/item`)
-                : tr(`容量 ${cap} 工位`, `${cap} slot capacity`)));
+              : hasQueue
+                ? st.avgDurationSec
+                  ? tr(`待处理 ${queuedCnt} 集 · 均耗 ${st.avgDurationSec}s/集`, `${queuedCnt} queued · Avg ${st.avgDurationSec}s/item`)
+                  : tr(`待处理 ${queuedCnt} 集 · 容量 ${cap} 工位`, `${queuedCnt} queued · ${cap} slot capacity`)
+                : st.avgDurationSec
+                  ? tr(`均耗 ${st.avgDurationSec}s/集`, `Avg ${st.avgDurationSec}s/item`)
+                  : tr(`容量 ${cap} 工位`, `${cap} slot capacity`)));
     const midIsMuted = !isPreprod && !livePaceMid && !sampleLine && !bdParts && !isBusy;
     const footLeftRaw =
       !isPreprod && (st.syncProgressLabel || st.syncProgressLabelEn)
@@ -3681,6 +3691,7 @@ export function buildAutoCastLiveFloorHtml(
     return true;
   });
   const runningPoolsCount = filteredPools.filter((p) => p.state === "running").length;
+  const queuedOrCooldownPoolsCount = filteredPools.filter((p) => p.state === "queued" || p.state === "cooldown").length;
   const completedPoolsCount = filteredPools.filter((p) => p.state === "completed").length;
   const isPoolsOpen = Boolean(state.livePoolsExpanded) || hasFilter;
 
@@ -3702,7 +3713,7 @@ export function buildAutoCastLiveFloorHtml(
                   <div class="ac-kpi-sub ac-lf-clamp-1" style="max-width:420px" data-tip-body="${esc(pDetail)}">${esc(pDetail)}</div>
                 </td>
                 <td><span class="ac-lf-cat-tag ${cat.cls}">${esc(cat.label)}</span></td>
-                <td style="white-space:nowrap">${esc(mName)} · ${esc(tr(`${p.workers} 工位`, `${p.workers} slots`))}</td>
+                <td style="white-space:nowrap">${esc(p.workers > 0 ? `${mName} · ${tr(`${p.workers} 工位`, `${p.workers} slots`)}` : mName)}</td>
                 <td style="white-space:nowrap">${esc(stLabel)}</td>
                 <td style="min-width:140px">
                   <div class="tabular" style="font-size:12px;font-weight:600">${p.completedCount} / ${p.totalCount} (${pct}%)</div>
@@ -3729,6 +3740,7 @@ export function buildAutoCastLiveFloorHtml(
         </h2>
         <div class="ac-lf-sec-badges tabular">
           <span class="badge ${runningPoolsCount > 0 ? "badge-ok" : "badge-neutral"}">${esc(tr(`${runningPoolsCount} 运行中`, `${runningPoolsCount} Running`))}</span>
+          ${queuedOrCooldownPoolsCount > 0 ? `<span class="badge badge-warn">${esc(tr(`${queuedOrCooldownPoolsCount} 待认领/冷却`, `${queuedOrCooldownPoolsCount} Queued/Cooldown`))}</span>` : ""}
           <span class="badge badge-neutral">${esc(tr(`${completedPoolsCount} 已完工 ✓`, `${completedPoolsCount} Finished ✓`))}</span>
         </div>
       </div>

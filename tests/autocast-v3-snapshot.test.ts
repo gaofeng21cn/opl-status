@@ -4204,4 +4204,171 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(htmlEn).not.toMatch(/[\u4e00-\u9fff]/);
     setUiLocale("zh-CN");
   });
+
+  it("reports honest queued, cooldown, and running worker pool states without faking WS-M5 slots", () => {
+    const nowIso = "2026-12-24T14:40:00Z";
+    const baseRaw: Record<string, unknown> = {
+      ...buildSampleV3Snapshot(),
+      generated_at: nowIso,
+      active_leases: [],
+      nodes: [
+        {
+          node_id: "ws-m5",
+          role: "reconciler+tts-worker+render-worker",
+          status: "online",
+          last_seen_at: nowIso,
+          capabilities: ["tts", "srt", "render"],
+          slots: { render_ok: true, render_busy: 0, render_total: 2, tts_ok: true, tts_busy: 0, tts_total: 2 },
+        },
+        {
+          node_id: "pub-03",
+          role: "publisher",
+          status: "online",
+          last_seen_at: nowIso,
+          capabilities: ["publisher"],
+          slots: { publish_profiles: 3 },
+        },
+      ],
+      accounts: {
+        "acct-alpha": {
+          account_id: "acct-alpha",
+          display_name: "Alpha Studio",
+          display_name_en: "Alpha Studio",
+          total_active: 100,
+          vault_ready_count: 91,
+          unpublished_build_pending_count: 7,
+          aligned_count: 80,
+          vault_pending_count: 9,
+          live_pending_count: 11,
+          quarantined_count: 0,
+          blocked_compliance_count: 0,
+          action_breakdown: {
+            build_audio: 8,
+            build_srt: 0,
+            build_video: 1,
+            build_cover: 0,
+            publish_new: 11,
+            swap_video: 0,
+            swap_cover: 0,
+            swap_carousel: 0,
+            republish_deleted: 0,
+          },
+        },
+      },
+      conservation_check: {
+        total_active: 100,
+        aligned_count: 80,
+        vault_pending_count: 9,
+        live_pending_count: 11,
+        quarantined_count: 0,
+        blocked_compliance_count: 0,
+        sum_partitions: 100,
+        zero_duplicate_active_leases: true,
+        ok: true,
+      },
+      throughput: {
+        window_min: 60,
+        committed_stages: 4,
+        published_acks: 0,
+        ep_per_hour: 0,
+        by_action: {
+          build_audio: { committed: 4, failed: 0, published_ack: 0, avg_duration_ms: 210000, sampled_count: 4 },
+        },
+      },
+    };
+
+    // 1. Backlog present + 0 active leases + no cooldown -> queued (NOT running / WS-M5)
+    const queuedNorm = normalizeV3SnapshotToLiveFloor(baseRaw, nowIso)!;
+    const qPool = queuedNorm.workerPools.find((p) => p.poolId === "acct-alpha-vault")!;
+    expect(qPool.state).toBe("queued");
+    expect(qPool.workers).toBe(0);
+    expect(qPool.nodeId).toBe("");
+    expect(queuedNorm.guardian.poolsRunning).toBe(0);
+    const qView = { liveFloor: queuedNorm, reconciledSeries: [] } as unknown as AutoCastView;
+    const pageState = {
+      filter: "delivered" as const,
+      search: "",
+      selectedEpisodeKey: null,
+      showPendingQueues: false,
+      notice: "",
+      viewMode: "factory" as const,
+    };
+    setUiLocale("zh-CN");
+    const qHtmlZh = buildAutoCastLiveFloorHtml(qView, pageState);
+    const qPoolsHtmlZh = qHtmlZh.slice(qHtmlZh.indexOf('id="ac-lf-pools-details"'));
+    expect(qPoolsHtmlZh).toContain("队列待认领");
+    expect(qPoolsHtmlZh).toContain("暂无工位认领");
+    expect(qPoolsHtmlZh).toContain("1 待认领/冷却");
+    expect(qPoolsHtmlZh).not.toContain("正在制作");
+    expect(qHtmlZh).toContain("待处理 8 集 · 均耗 210s/集");
+    setUiLocale("en");
+    const qHtmlEn = buildAutoCastLiveFloorHtml(qView, pageState);
+    expect(qHtmlEn).toContain("Queued");
+    expect(qHtmlEn).toContain("No active slot");
+    expect(qHtmlEn).toContain("8 queued · Avg 210s/item");
+    expect(qHtmlEn).not.toMatch(/[\u4e00-\u9fff]/);
+
+    // 2. Backlog present + active worker_health cooldown -> cooldown pool & video COOLDOWN ERR
+    const cooledRaw = {
+      ...baseRaw,
+      worker_health: [
+        {
+          worker_node: "ws-m5",
+          action_kind: "build_video",
+          consecutive_failures: 6,
+          total_failures: 6,
+          total_commits: 96,
+          cooldown_until: "2026-12-24T14:50:26Z",
+          last_error_code: "FileNotFoundError",
+        },
+      ],
+    };
+    const cooledNorm = normalizeV3SnapshotToLiveFloor(cooledRaw, nowIso)!;
+    const cPool = cooledNorm.workerPools.find((p) => p.poolId === "acct-alpha-vault")!;
+    expect(cPool.state).toBe("cooldown");
+    expect(cPool.workers).toBe(0);
+    expect(cPool.detail).toContain("连续失败 6 次，冷却中");
+    const cVideoStage = cooledNorm.stages.find((s) => s.id === "video")!;
+    expect(cVideoStage.bottleneckKind).toBe("error");
+    expect(cVideoStage.bottleneckLabel).toBe("冷却报错");
+    const cView = { liveFloor: cooledNorm, reconciledSeries: [] } as unknown as AutoCastView;
+    setUiLocale("zh-CN");
+    const cHtmlZh = buildAutoCastLiveFloorHtml(cView, pageState);
+    expect(cHtmlZh).toContain("冷却重试中");
+    expect(cHtmlZh).toContain("冷却报错");
+    setUiLocale("en");
+    const cHtmlEn = buildAutoCastLiveFloorHtml(cView, pageState);
+    expect(cHtmlEn).toContain("Cooldown");
+    expect(cHtmlEn).toContain("COOLDOWN ERR");
+    expect(cHtmlEn).not.toMatch(/[\u4e00-\u9fff]/);
+
+    // 3. Active build_audio lease on WS-3090 -> running with exact node and 1 slot
+    const runningRaw = {
+      ...baseRaw,
+      active_leases: [
+        {
+          lease_id: "lease_audio_1",
+          episode_key: "acct-alpha:demo_ser:ep01",
+          account_id: "acct-alpha",
+          series_display_name: "Demo Series",
+          title: "Sample Voice Ep",
+          action_kind: "build_audio",
+          worker_node: "ws-3090",
+          claimed_at: "2026-12-24T14:39:30Z",
+        },
+      ],
+    };
+    const runNorm = normalizeV3SnapshotToLiveFloor(runningRaw, nowIso)!;
+    const rPool = runNorm.workerPools.find((p) => p.poolId === "acct-alpha-vault")!;
+    expect(rPool.state).toBe("running");
+    expect(rPool.workers).toBe(1);
+    expect(rPool.nodeId).toBe("WS-3090");
+    expect(rPool.currentItem).toBe("Sample Voice Ep");
+    expect(rPool.heartbeatAgeSec).toBe(30);
+    expect(runNorm.guardian.poolsRunning).toBe(1);
+    setUiLocale("zh-CN");
+    const rHtmlZh = buildAutoCastLiveFloorHtml({ liveFloor: runNorm, reconciledSeries: [] } as unknown as AutoCastView, pageState);
+    expect(rHtmlZh).toContain("正在制作");
+    expect(rHtmlZh).toContain("WS-3090");
+  });
 });

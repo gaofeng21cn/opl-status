@@ -3520,6 +3520,54 @@ export function normalizeV3SnapshotToLiveFloor(
     };
   });
 
+  const collectedAtMs = Date.parse(collectedAtIso);
+  const nowRefMs = Number.isFinite(collectedAtMs) ? collectedAtMs : Date.parse(nowIso);
+  const actionToStageId = (actionKind: string): string => {
+    switch (actionKind) {
+      case "build_audio":
+        return "audio";
+      case "build_srt":
+        return "srt";
+      case "build_video":
+        return "video";
+      case "build_cover":
+        return "cover";
+      default:
+        return "publish";
+    }
+  };
+  const activeCooldowns = (Array.isArray(snap.worker_health) ? snap.worker_health : []).filter((w) => {
+    if (!w || Number(w.consecutive_failures || 0) <= 0) return false;
+    if (typeof w.cooldown_until !== "string" || !w.cooldown_until.trim()) return false;
+    const untilMs = Date.parse(w.cooldown_until);
+    return Number.isFinite(untilMs) && untilMs > nowRefMs;
+  });
+  const activeCooldownsByAction = new Map<string, (typeof activeCooldowns)[number]>();
+  for (const w of activeCooldowns) {
+    const ak = String(w.action_kind || "").trim();
+    if (!ak) continue;
+    const prev = activeCooldownsByAction.get(ak);
+    if (!prev || Number(w.consecutive_failures || 0) > Number(prev.consecutive_failures || 0)) {
+      activeCooldownsByAction.set(ak, w);
+    }
+  }
+  const activeCooldownsByStage = new Map<string, (typeof activeCooldowns)[number]>();
+  for (const [ak, w] of activeCooldownsByAction.entries()) {
+    const sid = actionToStageId(ak);
+    const prev = activeCooldownsByStage.get(sid);
+    if (!prev || Number(w.consecutive_failures || 0) > Number(prev.consecutive_failures || 0)) {
+      activeCooldownsByStage.set(sid, w);
+    }
+  }
+  const calcAgeSec = (isoStr?: string | null): number | null => {
+    if (typeof isoStr !== "string" || !isoStr.trim()) return null;
+    const t = Date.parse(isoStr);
+    if (!Number.isFinite(t) || !Number.isFinite(nowRefMs)) return null;
+    return Math.max(0, Math.round((nowRefMs - t) / 1000));
+  };
+  const pubNodeLive = liveNodes.find((n) => n.nodeId === "PUB-03");
+  const publisherOnline = Boolean(snap.activity?.publisher_online ?? pubNodeLive?.online);
+
   const workerPools: AutoCastLiveFloorWorkerPool[] = accts.flatMap((a) => {
     const acctLbl = resolveV3AccountLabels(a.account_id, snap);
     const ab = a.action_breakdown || {};
@@ -3543,20 +3591,107 @@ export function normalizeV3SnapshotToLiveFloor(
       ].filter(Boolean);
       const unpubBuild = Number(a.unpublished_build_pending_count || 0);
       const isNewProdPool = buildRem > 0 && unpubBuild >= Math.ceil(buildRem / 2);
+      const acctComputeLeases = runningEpisodes.filter(
+        (e) =>
+          e.accountId === a.account_id &&
+          (e.stageId === "audio" || e.stageId === "srt" || e.stageId === "video" || e.stageId === "cover"),
+      );
+      const pendingActions = (["build_audio", "build_srt", "build_video", "build_cover"] as const).filter(
+        (ak) => Number(ab[ak] || 0) > 0,
+      );
+      let blockingCooldown: (typeof activeCooldowns)[number] | undefined;
+      for (const ak of pendingActions) {
+        const hit = activeCooldownsByAction.get(ak);
+        if (hit && (!blockingCooldown || Number(hit.consecutive_failures || 0) > Number(blockingCooldown.consecutive_failures || 0))) {
+          blockingCooldown = hit;
+        }
+      }
+      const fallbackStageId =
+        Number(ab.build_audio || 0) > 0
+          ? "audio"
+          : Number(ab.build_srt || 0) > 0
+            ? "srt"
+            : Number(ab.build_cover || 0) > 0 || acctQuarantined > 0
+              ? "cover"
+              : "video";
+
+      let poolState: AutoCastLiveFloorWorkerPool["state"];
+      let poolNodeId = "";
+      let poolMachineZh: string | undefined;
+      let poolMachineEn: string | undefined;
+      let poolWorkers = 0;
+      let poolStageId = fallbackStageId;
+      let poolCurrentItem: string | null = null;
+      let poolHeartbeatAgeSec: number | null = null;
+      let poolDetailZh = remPartsZh.length > 0 ? `待处理：${remPartsZh.join(" · ")}` : "全部母版已就绪入库";
+      let poolDetailEn = remPartsEn.length > 0 ? `Pending: ${remPartsEn.join(" · ")}` : "All masters ready in vault";
+
+      if (acctComputeLeases.length > 0) {
+        const lead = acctComputeLeases[0]!;
+        const distinctNodes = Array.from(new Set(acctComputeLeases.map((e) => e.nodeId).filter(Boolean)));
+        poolState = "running";
+        poolWorkers = acctComputeLeases.length;
+        poolNodeId = distinctNodes[0] || "";
+        if (distinctNodes.length > 1) {
+          poolMachineZh = `${distinctNodes.length} 台协同工作站`;
+          poolMachineEn = `${distinctNodes.length} active workstations`;
+        }
+        poolStageId = lead.stageId;
+        poolCurrentItem = lead.episodeTitle;
+        const ages = acctComputeLeases
+          .map((e) => calcAgeSec(e.startedAt))
+          .filter((v): v is number => v !== null);
+        poolHeartbeatAgeSec = ages.length > 0 ? Math.min(...ages) : 0;
+      } else if (buildRem > 0) {
+        if (blockingCooldown) {
+          poolState = "cooldown";
+          poolWorkers = 0;
+          poolNodeId = normalizeV3LogicalNodeId(String(blockingCooldown.worker_node || ""));
+          poolMachineZh = "冷却重试中（待恢复）";
+          poolMachineEn = "Cooldown retry";
+          const fails = Number(blockingCooldown.consecutive_failures || 0);
+          poolDetailZh = `${poolDetailZh} · 连续失败 ${fails} 次，冷却中`;
+          poolDetailEn = `${poolDetailEn} · ${fails} consecutive failures, cooling down`;
+          poolStageId = actionToStageId(String(blockingCooldown.action_kind || ""));
+        } else {
+          poolState = "queued";
+          poolWorkers = 0;
+          poolNodeId = "";
+          poolMachineZh = "暂无工位认领";
+          poolMachineEn = "No active slot";
+        }
+      } else if (acctQuarantined > 0) {
+        poolState = "backoff";
+        poolWorkers = 0;
+        poolNodeId = "";
+        poolMachineZh = "自动修复站接管";
+        poolMachineEn = "Auto-Repair Station";
+      } else {
+        poolState = "completed";
+        poolWorkers = 0;
+        poolNodeId = "";
+        poolMachineZh = "片库已就绪";
+        poolMachineEn = "Vault ready";
+      }
+
       out.push({
         poolId: `${a.account_id}-vault`,
         label: `${acctLbl.displayName} · ${isNewProdPool ? "新片排产" : "片库生产"}`,
         labelEn: `${acctLbl.displayNameEn} · ${isNewProdPool ? "New Production" : "Vault Production"}`,
-        nodeId: "WS-M5",
+        nodeId: poolNodeId,
+        ...(poolMachineZh ? { machineLabel: poolMachineZh } : {}),
+        ...(poolMachineEn ? { machineLabelEn: poolMachineEn } : {}),
         category: isNewProdPool ? "new_prod" : "remake",
-        state: buildRem > 0 ? "running" : acctQuarantined > 0 ? "backoff" : "completed",
-        workers: liveNodes.filter((n) => n.online && n.nodeId !== "PUB-03").length || 1,
+        state: poolState,
+        workers: poolWorkers,
         completedCount: Math.max(0, a.total_active - a.vault_pending_count - acctQuarantined),
         totalCount: a.total_active,
         restartCount: 0,
-        currentStageId: Number(ab.build_audio || 0) > 0 ? "audio" : Number(ab.build_srt || 0) > 0 ? "srt" : Number(ab.build_cover || 0) > 0 || acctQuarantined > 0 ? "cover" : "video",
-        detail: remPartsZh.length > 0 ? `待处理：${remPartsZh.join(" · ")}` : "全部母版已就绪入库",
-        detailEn: remPartsEn.length > 0 ? `Pending: ${remPartsEn.join(" · ")}` : "All masters ready in vault",
+        ...(poolCurrentItem ? { currentItem: poolCurrentItem } : {}),
+        currentStageId: poolStageId,
+        heartbeatAgeSec: poolHeartbeatAgeSec,
+        detail: poolDetailZh,
+        detailEn: poolDetailEn,
       });
     }
     const swapRem = Number(ab.swap_video || 0) + Number(ab.swap_cover || 0) + Number(ab.swap_carousel || 0) + Number(ab.republish_deleted || 0);
@@ -3573,18 +3708,27 @@ export function normalizeV3SnapshotToLiveFloor(
         Number(ab.swap_carousel || 0) > 0 ? `Carousel ${ab.swap_carousel}` : "",
         Number(ab.republish_deleted || 0) > 0 ? `Republish ${ab.republish_deleted}` : "",
       ].filter(Boolean);
+      const acctPubLeases = runningEpisodes.filter((e) => e.accountId === a.account_id && e.stageId === "publish");
+      const acctPubRuntimeRunning = Boolean(
+        pubNodeLive?.accountsRuntime?.some((ar) => ar.accountId === a.account_id && ar.stateKind === "running"),
+      );
+      const isPubActive = acctPubLeases.length > 0 || acctPubRuntimeRunning;
+      const pubAges = acctPubLeases
+        .map((e) => calcAgeSec(e.startedAt))
+        .filter((v): v is number => v !== null);
       out.push({
         poolId: `${a.account_id}-swap`,
         label: `${acctLbl.displayName} · 线上换新`,
         labelEn: `${acctLbl.displayNameEn} · Live Swaps`,
         nodeId: "PUB-03",
         category: "in_place_update",
-        state: (snap.activity?.publisher_online ?? liveNodes.some((n) => n.nodeId === "PUB-03" && n.online)) ? "running" : "offline",
-        workers: 1,
+        state: isPubActive ? "running" : publisherOnline ? "standby" : "offline",
+        workers: acctPubLeases.length > 0 ? acctPubLeases.length : acctPubRuntimeRunning ? 1 : 0,
         completedCount: a.aligned_count,
         totalCount: a.aligned_count + swapRem,
         restartCount: 0,
         currentStageId: "publish",
+        heartbeatAgeSec: pubAges.length > 0 ? Math.min(...pubAges) : null,
         detail: swapPartsZh.join(" · "),
         detailEn: swapPartsEn.join(" · "),
       });
@@ -3660,6 +3804,10 @@ export function normalizeV3SnapshotToLiveFloor(
     const items = bnByStage.get(stageId) || [];
     if (items.some((x) => x.kind === "error" && !x.recoveredFail)) {
       return { bottleneck: true, bottleneckKind: "error", bottleneckLabel: "有报错", bottleneckLabelEn: "ERRORS" };
+    }
+    const cd = activeCooldownsByStage.get(stageId);
+    if (queuedCnt > 0 && cd && Number(cd.consecutive_failures || 0) >= 3) {
+      return { bottleneck: true, bottleneckKind: "error", bottleneckLabel: "冷却报错", bottleneckLabelEn: "COOLDOWN ERR" };
     }
     if (activeCnt > 0 && activeCnt >= capSlots) {
       return { bottleneck: true, bottleneckKind: "capacity", bottleneckLabel: "满载", bottleneckLabelEn: "FULL" };
@@ -3974,7 +4122,7 @@ export function normalizeV3SnapshotToLiveFloor(
       vaultMounted: Boolean(snap.vault?.vault_mounted ?? true),
       uptimeSeconds: 0,
       managedPoolsTotal: Math.max(1, workerPools.length || mergedNodes.length),
-      poolsRunning: workerPools.filter((p) => p.state === "running").length || onlineNodes.length,
+      poolsRunning: workerPools.filter((p) => p.state === "running").length,
       poolsCompleted: cc.aligned_count,
       totalAutoHeals: Number(snap.quarantine_repair?.repaired_total || 0),
       lastHealSummary: snap.invariants_ok

@@ -1815,7 +1815,7 @@ export interface AutoCastLiveFloorWorkerPool {
   machineLabel?: string;
   machineLabelEn?: string;
   category: AutoCastLiveFloorCategory;
-  state: "running" | "completed" | "standby" | "backoff" | "waiting_vault" | "offline" | (string & {});
+  state: "running" | "completed" | "standby" | "queued" | "cooldown" | "backoff" | "waiting_vault" | "offline" | (string & {});
   workers: number;
   completedCount: number;
   totalCount: number;
@@ -2407,6 +2407,18 @@ export interface AutoCastV3DashboardSnapshot {
     active_leases: number;
     quarantined: number;
   };
+  worker_health?: Array<{
+    worker_node: string;
+    action_kind: string;
+    consecutive_failures?: number;
+    total_failures?: number;
+    total_commits?: number;
+    cooldown_until?: string | null;
+    last_error_code?: string | null;
+    last_error_detail?: string | null;
+    last_episode_key?: string | null;
+    updated_at?: string | null;
+  }>;
   accounts: Record<string, AutoCastV3AccountBreakdown>;
   active_leases?: Array<Record<string, unknown>>;
   throughput: {
