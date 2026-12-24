@@ -1759,6 +1759,7 @@ function normalizeNodeSubEnginesMap(raw: unknown): Record<string, string> | null
 function evaluateNodeSubEngineFence(
   subEngines: Record<string, string>,
   snap: AutoCastV3DashboardSnapshot,
+  stagePlugins?: Record<string, string> | null,
 ): { state: "aligned" | "lagging"; lagging: string[] } {
   const etSub = snap.edition_telemetry?.subEngines || {};
   const etAccts = snap.edition_telemetry?.accounts || {};
@@ -1784,6 +1785,15 @@ function evaluateNodeSubEngineFence(
       }
     }
   }
+  if (stagePlugins && typeof stagePlugins === "object") {
+    const pluginSummaries = etSub.stage_engine?.stagePlugins || {};
+    for (const [pluginId, curVer] of Object.entries(stagePlugins)) {
+      const pFloor = pluginSummaries[pluginId]?.requiredFloorSemver?.trim() || "";
+      if (pFloor && compareV3Semver(curVer, pFloor) < 0) {
+        lagging.push(`stage_plugin:${pluginId}:${curVer}<${pFloor}`);
+      }
+    }
+  }
   return {
     state: lagging.length === 0 ? "aligned" : "lagging",
     lagging,
@@ -1799,14 +1809,30 @@ const V3_SUB_ENGINE_ALERT_NAMES: Record<string, { zh: string; en: string }> = {
   asset_engine: { zh: "素材引擎", en: "Asset" },
 };
 
+const V3_STAGE_PLUGIN_ALERT_NAMES: Record<string, { zh: string; en: string }> = {
+  papercut_theatre: { zh: "立体剪纸", en: "Papercut" },
+  motion_editorial: { zh: "信息杂志", en: "Editorial" },
+  manim_mechanism: { zh: "Manim 动力学", en: "Manim" },
+  three_npr_3d: { zh: "3D 剖面", en: "3D NPR" },
+  stage_chrome: { zh: "舞台外框", en: "Chrome" },
+  paper_theatre: { zh: "早期纸剧场", en: "Paper Legacy" },
+};
+
 function formatFenceLagToken(rawTok: string, locale: "zh" | "en"): string {
   const m = String(rawTok || "").trim().match(/^([a-z0-9_:.-]+):([^<]+)<(.+)$/i);
   if (!m) return String(rawTok || "").trim();
   const rawEngId = m[1] || "";
   const [baseEngId = "", scopedAcct = ""] = rawEngId.split(":", 2);
-  const acctSuffix = scopedAcct ? ` [${scopedAcct}]` : "";
   const curV = m[2] || "";
   const reqV = m[3] || "";
+  if (baseEngId === "stage_plugin") {
+    const pNames = V3_STAGE_PLUGIN_ALERT_NAMES[scopedAcct];
+    if (locale === "zh") {
+      return `舞台插件 [${pNames?.zh || scopedAcct}] v${curV}（需 v${reqV}+）`;
+    }
+    return `Stage Plugin [${pNames?.en || scopedAcct}] v${curV} (requires v${reqV}+)`;
+  }
+  const acctSuffix = scopedAcct ? ` [${scopedAcct}]` : "";
   const names = V3_SUB_ENGINE_ALERT_NAMES[baseEngId];
   if (locale === "zh") {
     const lbl = `${names?.zh || baseEngId}${acctSuffix}`;
@@ -1887,7 +1913,7 @@ function mergeCanonicalV3Nodes(nodes: AutoCastV3DashboardSnapshot["nodes"]): Aut
       const pv = mergedSlots[k];
       if (pv === null || pv === undefined) {
         mergedSlots[k] = v;
-      } else if (k === "sub_engines" && typeof v === "object" && typeof pv === "object" && !Array.isArray(v) && !Array.isArray(pv)) {
+      } else if ((k === "sub_engines" || k === "stage_plugins") && typeof v === "object" && typeof pv === "object" && !Array.isArray(v) && !Array.isArray(pv)) {
         mergedSlots[k] = mergeConservativeSubEngineMaps(pv as Record<string, unknown>, v as Record<string, unknown>);
       } else if (k === "subprocess_mode") {
         mergedSlots[k] = Boolean(pv && v);
@@ -3285,6 +3311,7 @@ export function normalizeV3SnapshotToLiveFloor(
     const statusChipEn = isOnline ? "ONLINE" : n.status === "sleeping" ? "SLEEPING" : "OFFLINE";
 
     const subEngines = normalizeNodeSubEnginesMap(sl.sub_engines);
+    const stagePlugins = normalizeNodeSubEnginesMap(sl.stage_plugins);
     const subprocessMode = typeof sl.subprocess_mode === "boolean" ? sl.subprocess_mode : null;
     const hotReloadProtocol =
       typeof sl.hot_reload_protocol === "string" && sl.hot_reload_protocol.trim()
@@ -3302,7 +3329,7 @@ export function normalizeV3SnapshotToLiveFloor(
       typeof sl.paper_theatre_sha256 === "string" && sl.paper_theatre_sha256.trim()
         ? sl.paper_theatre_sha256.trim()
         : null;
-    const fenceEval = !isPub && subEngines ? evaluateNodeSubEngineFence(subEngines, snap) : null;
+    const fenceEval = !isPub && (subEngines || stagePlugins) ? evaluateNodeSubEngineFence(subEngines || {}, snap, stagePlugins) : null;
 
     return {
       nodeId: n.node_id,
@@ -3330,6 +3357,7 @@ export function normalizeV3SnapshotToLiveFloor(
       slotItems,
       ...(accountsRuntime.length > 0 ? { accountsRuntime } : {}),
       ...(subEngines ? { subEngines } : {}),
+      ...(stagePlugins ? { stagePlugins } : {}),
       ...(subprocessMode !== null ? { subprocessMode } : {}),
       ...(hotReloadProtocol ? { hotReloadProtocol } : {}),
       ...(runtimeManifestSha ? { runtimeManifestSha } : {}),
