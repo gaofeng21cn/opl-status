@@ -207,9 +207,43 @@ export function adaptSnapshotToFactory(
     }
   }
 
+  const quarantinedByStage = new Map<FactoryStageId, number>();
+  const rawQuarantinedTop = Array.isArray(snap.quarantined_top) ? snap.quarantined_top : [];
+  if (rawQuarantinedTop.length > 0) {
+    for (const q of rawQuarantinedTop) {
+      const qSt = normalizeFactoryStageId(q?.stage);
+      if (qSt) {
+        quarantinedByStage.set(qSt, (quarantinedByStage.get(qSt) ?? 0) + 1);
+      }
+    }
+  } else if (quarantinedCount > 0) {
+    for (const [actionKey, item] of Object.entries(byAction)) {
+      const st = normalizeFactoryStageId(actionKey);
+      if (!st || !item) continue;
+      const qCnt =
+        typeof item.unresolved_fail_episodes === 'number'
+          ? item.unresolved_fail_episodes > 0
+            ? Math.max(0, Number(item.quarantined ?? 0))
+            : 0
+          : Math.max(0, Number(item.quarantined ?? 0));
+      if (qCnt > 0) {
+        quarantinedByStage.set(st, (quarantinedByStage.get(st) ?? 0) + qCnt);
+      }
+    }
+    if (quarantinedByStage.size === 0 && retryStages.size > 0) {
+      for (const st of retryStages) {
+        quarantinedByStage.set(st, 1);
+      }
+    }
+    if (quarantinedByStage.size === 0) {
+      quarantinedByStage.set('cover', quarantinedCount);
+    }
+  }
+
   const isRecoveredFailBottleneck = (b: RawBottleneck, stageId: FactoryStageId | null): boolean => {
     const codeLower = String(b.code ?? '').trim().toLowerCase();
-    if (!codeLower.startsWith('fail_') || quarantinedCount > 0) return false;
+    const stageQuarantined = stageId ? (quarantinedByStage.get(stageId) ?? 0) : quarantinedCount;
+    if (!codeLower.startsWith('fail_') || stageQuarantined > 0) return false;
     if (stageId && retryStages.has(stageId)) return false;
     const rawKey = String(b.stage ?? '').trim();
     const actionTp = byAction[rawKey];
@@ -239,7 +273,10 @@ export function adaptSnapshotToFactory(
   const errorBottleneckStages = new Set<FactoryStageId>();
   for (const b of bottlenecks) {
     const kind = classifyBottleneckKind(b);
-    const stageId = normalizeFactoryStageId(b.stage) ?? (kind === 'error' ? 'video' : null);
+    const codeLower = String(b.code ?? '').trim().toLowerCase();
+    const stageId =
+      normalizeFactoryStageId(b.stage) ??
+      (codeLower === 'quarantined_episodes' ? 'cover' : null);
     if (!stageId) continue;
     if (kind === 'error' || b.level === 'critical') {
       if (!isRecoveredFailBottleneck(b, stageId)) {
@@ -408,8 +445,11 @@ export function adaptSnapshotToFactory(
   const hasAudioWork = ttsEffBusy > 0 || activeAudioLeases > 0;
   const audioRatio = ttsTotal > 0 ? clamp(ttsEffBusy / ttsTotal, 0, 1) : 0;
   const hasAudioPerfBottleneck = perfBottleneckStages.has('audio');
+  const audQuarantined = quarantinedByStage.get('audio') ?? 0;
   const audBaseStatus: StageStatus =
-    errorBottleneckStages.has('audio') || (unresolvedByStage.get('audio') ?? 0) > 0
+    errorBottleneckStages.has('audio') ||
+    (unresolvedByStage.get('audio') ?? 0) > 0 ||
+    audQuarantined > 0
       ? 'error'
       : !hasAudioWork
         ? 'idle'
@@ -457,8 +497,11 @@ export function adaptSnapshotToFactory(
       slotsTotal: 1,
     };
   });
+  const srtQuarantined = quarantinedByStage.get('srt') ?? 0;
   const srtBaseStatus: StageStatus =
-    errorBottleneckStages.has('srt') || (unresolvedByStage.get('srt') ?? 0) > 0
+    errorBottleneckStages.has('srt') ||
+    (unresolvedByStage.get('srt') ?? 0) > 0 ||
+    srtQuarantined > 0
       ? 'error'
       : srtActiveHint
         ? 'active'
@@ -524,10 +567,11 @@ export function adaptSnapshotToFactory(
   const hasVideoWork =
     renderBusy > 0 || (activeLeaseCountByStage.get('video') ?? 0) > 0 || vaultPendingCount > 0;
   const hasVideoPerfBottleneck = perfBottleneckStages.has('video');
+  const vidQuarantined = quarantinedByStage.get('video') ?? 0;
   const vidBaseStatus: StageStatus =
     errorBottleneckStages.has('video') ||
     (unresolvedByStage.get('video') ?? 0) > 0 ||
-    quarantinedCount > 0
+    vidQuarantined > 0
       ? 'error'
       : !hasVideoWork
         ? 'idle'
@@ -546,10 +590,18 @@ export function adaptSnapshotToFactory(
   const vaultMounted = vaultInfo?.mounted ?? true;
   const freeTib = vaultInfo?.free_tib;
   const totalTib = vaultInfo?.total_tib;
+  const covQuarantined = quarantinedByStage.get('cover') ?? 0;
+  const qr = snap.quarantine_repair;
+  const qrAutoActive = Boolean(
+    qr?.enabled &&
+      (qr.in_flight || qr.status === 'running' || qr.status === 'queued') &&
+      Number(qr.exhausted_count ?? 0) === 0,
+  );
   const covBaseStatus: StageStatus =
     !vaultMounted ||
     errorBottleneckStages.has('cover') ||
-    (unresolvedByStage.get('cover') ?? 0) > 0
+    (unresolvedByStage.get('cover') ?? 0) > 0 ||
+    covQuarantined > 0
       ? 'error'
       : vaultPendingCount > 0
         ? vaultPendingCount > 20
@@ -579,8 +631,12 @@ export function adaptSnapshotToFactory(
     override !== null
       ? override > 0.02
       : Boolean(lp?.is_actively_syncing) || (activeLeaseCountByStage.get('publish') ?? 0) > 0;
+  const pubQuarantined = quarantinedByStage.get('publish') ?? 0;
   const pubBaseStatus: StageStatus =
-    pubUnresolvedFailures > 0 || errorBottleneckStages.has('publish') || hasPublisherOutage
+    pubUnresolvedFailures > 0 ||
+    errorBottleneckStages.has('publish') ||
+    pubQuarantined > 0 ||
+    hasPublisherOutage
       ? 'error'
       : !isActivelySyncing
         ? 'idle'
@@ -800,14 +856,18 @@ export function adaptSnapshotToFactory(
       doneCount: totalActive - (pendingActionTotals.get('audio') ?? 0),
       totalCount: totalActive,
       headlineMetric:
-        audL.status === 'idle'
-          ? '当前待命'
-          : `${override !== null ? Math.max(1, Math.round(override * ttsTotal)) : Math.max(1, ttsEffBusy)}/${ttsTotal} 槽运行`,
+        audL.status === 'error'
+          ? audQuarantined > 0
+            ? `配音隔离 ${audQuarantined} 集`
+            : `待排查 ${Math.max(1, unresolvedByStage.get('audio') ?? 1)} 项`
+          : audL.status === 'idle'
+            ? '当前待命'
+            : `${override !== null ? Math.max(1, Math.round(override * ttsTotal)) : Math.max(1, ttsEffBusy)}/${ttsTotal} 槽运行`,
       subMetric:
         audL.status === 'idle' && hasAudioPerfBottleneck
           ? `当前空闲 · 近 60 分钟窗口曾有耗时偏高`
           : `${ttsNodes.filter((n) => n.status === 'online').length}/${ttsNodes.length} 台语音节点在线`,
-      activeTitle: audL.status === 'idle' ? null : '正在合成连续旁白音轨',
+      activeTitle: audL.status === 'idle' ? null : audL.status === 'error' ? '配音工序存在隔离或待排查剧集' : '正在合成连续旁白音轨',
       workstations: ttsWorkstations,
     },
     {
@@ -824,9 +884,16 @@ export function adaptSnapshotToFactory(
       queuedCount: pendingBuildSrt,
       doneCount: totalActive - pendingBuildSrt,
       totalCount: totalActive,
-      headlineMetric: srtL.status === 'idle' ? '全部对齐' : '实时对齐中',
+      headlineMetric:
+        srtL.status === 'error'
+          ? srtQuarantined > 0
+            ? `字幕隔离 ${srtQuarantined} 集`
+            : `待排查 ${Math.max(1, unresolvedByStage.get('srt') ?? 1)} 项`
+          : srtL.status === 'idle'
+            ? '全部对齐'
+            : '实时对齐中',
       subMetric: `${totalActive - pendingBuildSrt}/${totalActive} 集通过字幕校验`,
-      activeTitle: srtL.status === 'idle' ? null : '正在校准双语字幕与节奏切点',
+      activeTitle: srtL.status === 'idle' ? null : srtL.status === 'error' ? '字幕时间轴存在未恢复异常' : '正在校准双语字幕与节奏切点',
       workstations: srtWorkstations,
     },
     {
@@ -844,11 +911,15 @@ export function adaptSnapshotToFactory(
       doneCount: totalActive - vaultPendingCount,
       totalCount: totalActive,
       headlineMetric:
-        vidL.status === 'idle'
-          ? '待命空闲'
-          : override !== null
-            ? `${Math.max(1, Math.round(override * renderTotal))}/${renderTotal} 槽运行`
-            : `${renderBusy}/${renderOnlineSlots || renderTotal} 活跃槽位`,
+        vidL.status === 'error'
+          ? vidQuarantined > 0
+            ? `渲染隔离 ${vidQuarantined} 集`
+            : `待排查 ${Math.max(1, unresolvedByStage.get('video') ?? 1)} 项`
+          : vidL.status === 'idle'
+            ? '待命空闲'
+            : override !== null
+              ? `${Math.max(1, Math.round(override * renderTotal))}/${renderTotal} 槽运行`
+              : `${renderBusy}/${renderOnlineSlots || renderTotal} 活跃槽位`,
       subMetric: !hasVideoWork && hasVideoPerfBottleneck
         ? '当前已空闲 · 近 60 分钟窗口渲染均耗偏高'
         : hasVideoPerfBottleneck
@@ -857,9 +928,11 @@ export function adaptSnapshotToFactory(
       activeTitle:
         vidL.status === 'idle'
           ? null
-          : hasVideoPerfBottleneck
-            ? '高负载渲染中 · 队列温和消化'
-            : '正在合成 24fps 立体纸艺画面',
+          : vidL.status === 'error'
+            ? '渲染工序存在未恢复异常'
+            : hasVideoPerfBottleneck
+              ? '高负载渲染中 · 队列温和消化'
+              : '正在合成 24fps 立体纸艺画面',
       workstations: renderWorkstations,
     },
     {
@@ -874,23 +947,44 @@ export function adaptSnapshotToFactory(
       flowSpeed: computeFlowSpeed(covL.status, covL.busy),
       tokenCount: computeTokenCount(covL.status, covL.busy),
       queuedCount: vaultPendingCount,
-      doneCount: totalActive - vaultPendingCount,
+      doneCount: Math.max(0, totalActive - vaultPendingCount - covQuarantined),
       totalCount: totalActive,
-      headlineMetric: vaultMounted ? '仓库已挂载' : '仓库未连接',
+      headlineMetric: !vaultMounted
+        ? '仓库未连接'
+        : covQuarantined > 0
+          ? qrAutoActive
+            ? `隔离自愈中 ${covQuarantined} 集`
+            : `质检隔离 ${covQuarantined} 集`
+          : covL.status === 'error'
+            ? `待排查 ${Math.max(1, unresolvedByStage.get('cover') ?? 1)} 项`
+            : '仓库已挂载',
       subMetric:
         freeTib !== undefined && freeTib !== null && totalTib
           ? `剩余 ${freeTib.toFixed(1)} / ${totalTib.toFixed(1)} TiB`
-          : `已封存 ${totalActive} 集`,
+          : `已封存 ${Math.max(0, totalActive - vaultPendingCount - covQuarantined)} 集`,
       activeTitle:
-        covL.status === 'idle' ? null : '正在执行光学质检与档案封装',
+        covL.status === 'idle'
+          ? null
+          : covQuarantined > 0
+            ? qrAutoActive
+              ? `质检门禁拦截 ${covQuarantined} 集 · 自动修复工位处理中`
+              : `质检门禁拦截 ${covQuarantined} 集待复核`
+            : '正在执行光学质检与档案封装',
       workstations: [
         {
           id: 'cov-qa',
           name: '光学质检扫描门',
           role: '画面动态分与空白帧检测',
-          status: quarantinedCount > 0 ? 'error' : covL.status,
-          loadPct: Math.round(covL.busy * 100),
-          detail: quarantinedCount > 0 ? `${quarantinedCount} 集待人工复核` : '质检零异常',
+          status: covQuarantined > 0 ? 'error' : covL.status,
+          loadPct: covQuarantined > 0 ? 100 : Math.round(covL.busy * 100),
+          detail:
+            covQuarantined > 0
+              ? qrAutoActive
+                ? `${covQuarantined} 集隔离 · 自动修复中`
+                : `${covQuarantined} 集待人工复核`
+              : covL.status === 'error' && vaultMounted
+                ? '质检异常待排查'
+                : '质检零异常',
           slotsUsed: covL.status === 'idle' ? 0 : 1,
           slotsTotal: 1,
         },

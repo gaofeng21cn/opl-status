@@ -174,9 +174,34 @@ export interface RawActiveLease {
   expires_at?: string;
 }
 
+export interface RawQuarantinedItem {
+  episode_key?: string;
+  owner_account_id?: string;
+  series_id?: string;
+  item_id?: string;
+  title?: string;
+  stage?: string;
+  fail_count?: number;
+  last_error_code?: string;
+  last_error_detail?: string;
+}
+
+export interface RawQuarantineRepairSummary {
+  enabled?: boolean;
+  status?: string;
+  in_flight?: boolean;
+  quarantined_active?: number;
+  queued_count?: number;
+  cooldown_retry_count?: number;
+  exhausted_count?: number;
+  repaired_total?: number;
+}
+
 export interface RawDashboardSnapshot {
   generated_at?: string;
   invariants_ok?: boolean;
+  quarantined_top?: RawQuarantinedItem[];
+  quarantine_repair?: RawQuarantineRepairSummary;
   health?: {
     state?: string;
     headline?: string;

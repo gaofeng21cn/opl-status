@@ -2030,7 +2030,7 @@ function projectV3AutoCastView(
       ),
     0,
   );
-  const sealedEpisodes = Math.max(0, cc.total_active - cc.vault_pending_count);
+  const sealedEpisodes = Math.max(0, cc.total_active - cc.vault_pending_count - Number(cc.quarantined_count || 0));
   const runnerState = deriveV3RunnerState(v3);
 
   const reconciledSeries: AutoCastReconciledSeries[] = (ov?.series || []).map((s) => {
@@ -2101,7 +2101,7 @@ function projectV3AutoCastView(
   const accounts: AutoCastAccountSummary[] = acctEntries.map((a) => {
     const am = acctsMeta[a.account_id];
     const met = am?.metrics;
-    const acctSealed = Math.max(0, a.vault_ready_count ?? a.total_active - a.vault_pending_count);
+    const acctSealed = Math.max(0, a.vault_ready_count ?? a.total_active - a.vault_pending_count - Number(a.quarantined_count || 0));
     const swapCnt = Number(a.action_breakdown?.swap_video || 0) + Number(a.action_breakdown?.swap_cover || 0) + Number(a.action_breakdown?.swap_carousel || 0);
     const pubNewCnt = Number(a.action_breakdown?.publish_new || 0);
     const livePub = Number(met?.account_inventory_total ?? a.live_published_count ?? a.aligned_count + swapCnt);
@@ -3481,18 +3481,21 @@ export function normalizeV3SnapshotToLiveFloor(
     const ab = a.action_breakdown || {};
     const out: AutoCastLiveFloorWorkerPool[] = [];
     const buildRem = Number(ab.build_audio || 0) + Number(ab.build_srt || 0) + Number(ab.build_video || 0) + Number(ab.build_cover || 0);
-    if (buildRem > 0 || (a.vault_ready_count ?? 0) > 0) {
+    const acctQuarantined = Math.max(0, Number(a.quarantined_count || 0));
+    if (buildRem > 0 || acctQuarantined > 0 || (a.vault_ready_count ?? 0) > 0) {
       const remPartsZh = [
         Number(ab.build_audio || 0) > 0 ? `配音 ${ab.build_audio}` : "",
         Number(ab.build_srt || 0) > 0 ? `字幕 ${ab.build_srt}` : "",
         Number(ab.build_video || 0) > 0 ? `渲染 ${ab.build_video}` : "",
         Number(ab.build_cover || 0) > 0 ? `封面 ${ab.build_cover}` : "",
+        acctQuarantined > 0 ? `隔离 ${acctQuarantined}` : "",
       ].filter(Boolean);
       const remPartsEn = [
         Number(ab.build_audio || 0) > 0 ? `Voice ${ab.build_audio}` : "",
         Number(ab.build_srt || 0) > 0 ? `Subtitles ${ab.build_srt}` : "",
         Number(ab.build_video || 0) > 0 ? `Render ${ab.build_video}` : "",
         Number(ab.build_cover || 0) > 0 ? `Cover ${ab.build_cover}` : "",
+        acctQuarantined > 0 ? `Quarantined ${acctQuarantined}` : "",
       ].filter(Boolean);
       const unpubBuild = Number(a.unpublished_build_pending_count || 0);
       const isNewProdPool = buildRem > 0 && unpubBuild >= Math.ceil(buildRem / 2);
@@ -3502,12 +3505,12 @@ export function normalizeV3SnapshotToLiveFloor(
         labelEn: `${acctLbl.displayNameEn} · ${isNewProdPool ? "New Production" : "Vault Production"}`,
         nodeId: "WS-M5",
         category: isNewProdPool ? "new_prod" : "remake",
-        state: buildRem > 0 ? "running" : "completed",
+        state: buildRem > 0 ? "running" : acctQuarantined > 0 ? "backoff" : "completed",
         workers: liveNodes.filter((n) => n.online && n.nodeId !== "PUB-03").length || 1,
-        completedCount: Math.max(0, a.total_active - a.vault_pending_count),
+        completedCount: Math.max(0, a.total_active - a.vault_pending_count - acctQuarantined),
         totalCount: a.total_active,
         restartCount: 0,
-        currentStageId: Number(ab.build_audio || 0) > 0 ? "audio" : Number(ab.build_srt || 0) > 0 ? "srt" : Number(ab.build_cover || 0) > 0 ? "cover" : "video",
+        currentStageId: Number(ab.build_audio || 0) > 0 ? "audio" : Number(ab.build_srt || 0) > 0 ? "srt" : Number(ab.build_cover || 0) > 0 || acctQuarantined > 0 ? "cover" : "video",
         detail: remPartsZh.length > 0 ? `待处理：${remPartsZh.join(" · ")}` : "全部母版已就绪入库",
         detailEn: remPartsEn.length > 0 ? `Pending: ${remPartsEn.join(" · ")}` : "All masters ready in vault",
       });
@@ -3690,14 +3693,31 @@ export function normalizeV3SnapshotToLiveFloor(
 
   const vaultSubZh = accts.map((a) => {
     const lbl = resolveV3AccountLabels(a.account_id, snap);
-    const ready = a.total_active - a.vault_pending_count;
+    const acctQuar = Math.max(0, Number(a.quarantined_count || 0));
+    const ready = Math.max(0, a.total_active - a.vault_pending_count - acctQuar);
+    if (acctQuar > 0) {
+      return `${lbl.displayName}：${ready} / ${a.total_active}（隔离 ${acctQuar}）`;
+    }
     return `${lbl.displayName}：${ready} / ${a.total_active}${a.vault_pending_count === 0 ? " ✓" : ""}`;
   });
   const vaultSubEn = accts.map((a) => {
     const lbl = resolveV3AccountLabels(a.account_id, snap);
-    const ready = a.total_active - a.vault_pending_count;
+    const acctQuar = Math.max(0, Number(a.quarantined_count || 0));
+    const ready = Math.max(0, a.total_active - a.vault_pending_count - acctQuar);
+    if (acctQuar > 0) {
+      return `${lbl.displayNameEn}: ${ready} / ${a.total_active} (${acctQuar} quarantined)`;
+    }
     return `${lbl.displayNameEn}: ${ready} / ${a.total_active}${a.vault_pending_count === 0 ? " ✓" : ""}`;
   });
+  const quarantinedTotal = Math.max(0, Number(cc.quarantined_count || 0));
+  const quarantineAutoHealing =
+    quarantinedTotal > 0 &&
+    Boolean(
+      snap.quarantine_repair?.enabled &&
+        (snap.quarantine_repair?.in_flight ||
+          Number(snap.quarantine_repair?.queued_count || 0) > 0 ||
+          Number(snap.quarantine_repair?.cooldown_retry_count || 0) > 0),
+    );
 
   const totalSyncing = totalSwapVideo + totalSwapCover + totalSwapCarousel + totalRepublish;
   const totalPremiere = totalPublishNew;
@@ -3927,12 +3947,17 @@ export function normalizeV3SnapshotToLiveFloor(
     workloads: {
       remake: {
         total: cc.total_active,
-        completed: cc.total_active - cc.vault_pending_count,
+        completed: Math.max(0, cc.total_active - cc.vault_pending_count - quarantinedTotal),
         inFlight: computeInFlight,
         remaining: cc.vault_pending_count,
+        ...(quarantinedTotal > 0 ? { quarantined: quarantinedTotal, quarantineAutoHealing } : {}),
         etaLabel:
           cc.vault_pending_count === 0
-            ? "片库母版全部就绪 ✓"
+            ? quarantinedTotal > 0
+              ? quarantineAutoHealing
+                ? `常规队列已清空 · 隔离自愈中 ${quarantinedTotal} 集`
+                : `常规队列已清空 · 隔离待修 ${quarantinedTotal} 集`
+              : "片库母版全部就绪 ✓"
             : tp.stages_per_hour !== undefined || tp.sealed_ep_per_hour !== undefined
               ? typeof tp.stages_per_hour === "number" && tp.stages_per_hour > 0
                 ? typeof tp.sealed_ep_per_hour === "number" && tp.sealed_ep_per_hour > 0
@@ -3944,7 +3969,11 @@ export function normalizeV3SnapshotToLiveFloor(
               : `速率 ${tp.ep_per_hour} 集/小时`,
         etaLabelEn:
           cc.vault_pending_count === 0
-            ? "All vault masters ready ✓"
+            ? quarantinedTotal > 0
+              ? quarantineAutoHealing
+                ? `Build queue clear · Auto-healing ${quarantinedTotal} quarantined`
+                : `Build queue clear · ${quarantinedTotal} quarantined`
+              : "All vault masters ready ✓"
             : tp.stages_per_hour !== undefined || tp.sealed_ep_per_hour !== undefined
               ? typeof tp.stages_per_hour === "number" && tp.stages_per_hour > 0
                 ? typeof tp.sealed_ep_per_hour === "number" && tp.sealed_ep_per_hour > 0
@@ -3954,8 +3983,8 @@ export function normalizeV3SnapshotToLiveFloor(
                   ? "Sampling active batch…"
                   : "0 ep/h · 0 stages/h"
               : `${tp.ep_per_hour} ep/h`,
-        reason: `待配音 ${totalBuildAudio} · 待字幕 ${totalBuildSrt} · 待渲染 ${totalBuildVideo} · 待封面 ${totalBuildCover}`,
-        reasonEn: `Voice ${totalBuildAudio} · Subtitles ${totalBuildSrt} · Render ${totalBuildVideo} · Cover ${totalBuildCover}`,
+        reason: `待配音 ${totalBuildAudio} · 待字幕 ${totalBuildSrt} · 待渲染 ${totalBuildVideo} · 待封面 ${totalBuildCover}${quarantinedTotal > 0 ? ` · 隔离 ${quarantinedTotal}` : ""}`,
+        reasonEn: `Voice ${totalBuildAudio} · Subtitles ${totalBuildSrt} · Render ${totalBuildVideo} · Cover ${totalBuildCover}${quarantinedTotal > 0 ? ` · Quarantined ${quarantinedTotal}` : ""}`,
         subItems: vaultSubZh,
         subItemsEn: vaultSubEn,
       },

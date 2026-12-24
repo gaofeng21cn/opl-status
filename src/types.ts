@@ -1649,6 +1649,8 @@ export interface AutoCastLiveFloorWorkloads {
     completed: number;
     inFlight: number;
     remaining: number;
+    quarantined?: number;
+    quarantineAutoHealing?: boolean;
     etaIso?: string | null;
     etaLabel: string;
     etaLabelEn?: string;

@@ -3593,4 +3593,110 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(htmlEn).not.toMatch(/[\u4e00-\u9fff]/);
     setUiLocale("zh-CN");
   });
+
+  it("surfaces quarantined episodes honestly on Card 1 when vault_pending_count is 0 instead of false All Ready", () => {
+    const raw = buildSampleV3Snapshot();
+    raw.conservation_check = {
+      total_active: 100,
+      aligned_count: 70,
+      vault_pending_count: 0,
+      live_pending_count: 27,
+      quarantined_count: 3,
+      blocked_compliance_count: 0,
+      sum_partitions: 100,
+      zero_duplicate_active_leases: true,
+      ok: true,
+    };
+    raw.queue_depth = {
+      vault_pending: 0,
+      live_pending: 27,
+      active_leases: 0,
+      quarantined: 3,
+    };
+    raw.accounts = {
+      "acct-alpha": {
+        account_id: "acct-alpha",
+        display_name: "频道甲",
+        display_name_en: "Channel Alpha",
+        total_active: 68,
+        aligned_count: 50,
+        vault_pending_count: 0,
+        live_pending_count: 18,
+        quarantined_count: 0,
+        blocked_compliance_count: 0,
+        conservation_ok: true,
+        action_breakdown: { none: 50, swap_video: 18 },
+      },
+      "acct-beta": {
+        account_id: "acct-beta",
+        display_name: "频道乙",
+        display_name_en: "Channel Beta",
+        total_active: 32,
+        aligned_count: 20,
+        vault_pending_count: 0,
+        live_pending_count: 9,
+        quarantined_count: 3,
+        blocked_compliance_count: 0,
+        conservation_ok: true,
+        action_breakdown: { none: 20, swap_video: 9 },
+      },
+    };
+    raw.active_leases = [];
+    raw.quarantine_repair = {
+      enabled: true,
+      status: "running",
+      in_flight: true,
+      quarantined_active: 3,
+      queued_count: 2,
+      cooldown_retry_count: 1,
+      exhausted_count: 0,
+      repaired_total: 12,
+    };
+
+    const norm = normalizeV3SnapshotToLiveFloor(raw, "2026-12-24T08:40:00Z")!;
+    expect(norm.workloads.remake.completed).toBe(97);
+    expect(norm.workloads.remake.remaining).toBe(0);
+    expect(norm.workloads.remake.quarantined).toBe(3);
+    expect(norm.workloads.remake.quarantineAutoHealing).toBe(true);
+    expect(norm.workloads.remake.etaLabel).toContain("隔离自愈中 3 集");
+    expect(norm.workloads.remake.subItems).toContain("频道甲：68 / 68 ✓");
+    expect(norm.workloads.remake.subItems).toContain("频道乙：29 / 32（隔离 3）");
+
+    const view = { liveFloor: norm, reconciledSeries: [] } as unknown as AutoCastView;
+    setUiLocale("zh-CN");
+    const htmlZh = buildAutoCastLiveFloorHtml(view, {
+      filter: "delivered",
+      search: "",
+      selectedEpisodeKey: null,
+      showPendingQueues: false,
+      notice: "",
+      viewMode: "factory",
+    });
+    expect(htmlZh).toContain("隔离自愈中 3 集");
+    expect(htmlZh).toContain("隔离待修 3 集");
+    expect(htmlZh).toContain("已完成 97 / 100");
+    expect(htmlZh).toContain("频道乙：29 / 32（隔离 3）");
+    expect(htmlZh).not.toContain("全部就绪 ✓");
+    expect(htmlZh).not.toContain("待制作 0 集 ✓");
+    expect(htmlZh).not.toContain("片库母版全部就绪 ✓");
+
+    setUiLocale("en");
+    const htmlEn = buildAutoCastLiveFloorHtml(view, {
+      filter: "delivered",
+      search: "",
+      selectedEpisodeKey: null,
+      showPendingQueues: false,
+      notice: "",
+      viewMode: "factory",
+    });
+    expect(htmlEn).toContain("Auto-healing 3");
+    expect(htmlEn).toContain("3 quarantined");
+    expect(htmlEn).toContain("97 / 100 done");
+    expect(htmlEn).toContain("Channel Beta: 29 / 32 (3 quarantined)");
+    expect(htmlEn).not.toContain("All ready ✓");
+    expect(htmlEn).not.toContain("0 pending ✓");
+    expect(htmlEn).not.toContain("All vault masters ready ✓");
+    expect(htmlEn).not.toMatch(/[\u4e00-\u9fff]/);
+    setUiLocale("zh-CN");
+  });
 });

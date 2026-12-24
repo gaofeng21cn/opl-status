@@ -351,4 +351,76 @@ describe("AutoCast 3D Workshop adapter, spline conveyor & static asset routing",
     );
     expect(encodedTraversal?.status).toBe(403);
   });
+
+  it("attributes cover-stage quarantined episodes exclusively to step 7 cover without polluting step 6 video", () => {
+    const snap = JSON.parse(JSON.stringify(DEMO_BASE_SNAPSHOT));
+    snap.health = { state: "outage", reasons: ["quarantined_episodes"] };
+    snap.conservation_check = {
+      total_active: 3089,
+      aligned_count: 2240,
+      vault_pending_count: 0,
+      live_pending_count: 846,
+      quarantined_count: 3,
+      blocked_compliance_count: 0,
+      ok: true,
+    };
+    snap.queue_depth = {
+      vault_pending: 0,
+      live_pending: 846,
+      active_leases: 1,
+      quarantined: 3,
+    };
+    snap.active_leases = [];
+    for (const node of snap.nodes) {
+      if (node.slots) {
+        node.slots.render_busy = 0;
+        node.slots.tts_busy = 0;
+      }
+    }
+    snap.throughput.by_action = {
+      build_video: { committed: 30, failed: 0, quarantined: 0, unresolved_fail_episodes: 0 },
+      build_cover: { committed: 4, failed: 8, quarantined: 4, unresolved_fail_episodes: 3 },
+      swap_video: { committed: 0, failed: 0, published_ack: 49, unresolved_fail_episodes: 0 },
+    };
+    snap.quarantined_top = [
+      { episode_key: "channel-b:s01:04_star_plates", stage: "cover", fail_count: 3 },
+      { episode_key: "channel-b:s01:04_mine_tunnels", stage: "cover", fail_count: 3 },
+      { episode_key: "channel-b:s02:01_window_tape", stage: "cover", fail_count: 3 },
+    ];
+    snap.quarantine_repair = {
+      enabled: true,
+      status: "running",
+      in_flight: true,
+      quarantined_active: 3,
+      queued_count: 2,
+      cooldown_retry_count: 1,
+      exhausted_count: 0,
+      repaired_total: 12,
+    };
+    snap.bottlenecks = [
+      {
+        code: "quarantined_episodes",
+        kind: "error",
+        level: "critical",
+        title: "隔离区待复核 3 集",
+        detail: "连续失败已隔离",
+      },
+    ];
+
+    const vm = adaptSnapshotToFactory(snap, { sourceLabel: "封面隔离实况" });
+    const videoStage = vm.stages[5]!;
+    const coverStage = vm.stages[6]!;
+    const publishStage = vm.stages[7]!;
+
+    expect(videoStage.id).toBe("video");
+    expect(videoStage.status).toBe("idle");
+    expect(coverStage.id).toBe("cover");
+    expect(coverStage.status).toBe("error");
+    expect(coverStage.headlineMetric).toBe("隔离自愈中 3 集");
+    expect(coverStage.doneCount).toBe(3086);
+    const covQa = coverStage.workstations.find((w) => w.id === "cov-qa")!;
+    expect(covQa.status).toBe("error");
+    expect(covQa.detail).toBe("3 集隔离 · 自动修复中");
+    expect(publishStage.status).not.toBe("error");
+  });
 });

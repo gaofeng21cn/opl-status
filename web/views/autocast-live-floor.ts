@@ -1756,6 +1756,22 @@ export function buildAutoCastLiveFloorHtml(
   // Zone 1: 4 Master Workload Cards — 5-Row Subgrid Pixel-Aligned
   const activeCat = state.liveCategoryFilter || null;
   const remakePct = wl.remake.total > 0 ? Math.min(100, (wl.remake.completed / wl.remake.total) * 100) : 0;
+  const remakeQuarantined = isV3Floor
+    ? Math.max(0, Number(wl.remake.quarantined ?? lf.v3Snapshot?.conservation_check?.quarantined_count ?? 0))
+    : 0;
+  const remakeAutoHealing =
+    remakeQuarantined > 0 &&
+    Boolean(
+      wl.remake.quarantineAutoHealing ??
+        (lf.v3Snapshot?.quarantine_repair?.enabled &&
+          (lf.v3Snapshot?.quarantine_repair?.in_flight ||
+            Number(lf.v3Snapshot?.quarantine_repair?.queued_count || 0) > 0 ||
+            Number(lf.v3Snapshot?.quarantine_repair?.cooldown_retry_count || 0) > 0)),
+    );
+  const remakeQuarantinedPct =
+    remakeQuarantined > 0 && wl.remake.total > 0
+      ? Math.min(Math.max(0, 100 - remakePct), (remakeQuarantined / wl.remake.total) * 100)
+      : 0;
   const newProdPct = wl.newProd.total > 0 ? Math.min(100, (wl.newProd.completed / wl.newProd.total) * 100) : 0;
   const npBreakdown = (() => {
     if (!isV3Floor) return null;
@@ -1905,18 +1921,25 @@ export function buildAutoCastLiveFloorHtml(
             <span class="ac-lf-title-text">${esc(isV3Floor ? tr("1 · 片库生产与重算", "1 · Vault Production") : tr("1 · 旧片升级重做", "1 · Legacy Video Remakes"))}</span>
             ${infoTipHtml(isV3Floor ? tr("片库生产与重算说明", "Vault Production Scope") : tr("旧片升级重做说明", "Video & Voice Remake Scope"), [remakeReason, remakeEtaFull])}
           </span>
-          <span class="badge ${wl.remake.inFlight > 0 ? "badge-ok" : wl.remake.remaining === 0 ? "badge-ok" : "badge-neutral"}">${esc(wl.remake.inFlight > 0 ? tr(`运行中 ${wl.remake.inFlight} 集`, `${wl.remake.inFlight} active`) : wl.remake.remaining === 0 ? tr("全部就绪 ✓", "All ready ✓") : tr("排队待制", "Queued"))}</span>
+          <span class="badge ${wl.remake.inFlight > 0 ? "badge-ok" : wl.remake.remaining === 0 ? (remakeQuarantined > 0 ? "badge-warn" : "badge-ok") : "badge-neutral"}">${esc(wl.remake.inFlight > 0 ? tr(`运行中 ${wl.remake.inFlight} 集`, `${wl.remake.inFlight} active`) : wl.remake.remaining === 0 ? (remakeQuarantined > 0 ? (remakeAutoHealing ? tr(`隔离自愈中 ${remakeQuarantined} 集`, `Auto-healing ${remakeQuarantined}`) : tr(`隔离 ${remakeQuarantined} 集`, `${remakeQuarantined} quarantined`)) : tr("全部就绪 ✓", "All ready ✓")) : tr("排队待制", "Queued"))}</span>
         </div>
         <div class="ac-lf-kpi-row tabular">
-          <span class="ac-lf-kpi-main">${esc(isV3Floor && wl.remake.remaining === 0 ? tr("待制作 0 集 ✓", "0 pending ✓") : tr(`还剩 ${wl.remake.remaining} 集`, `${wl.remake.remaining} left`))}</span>
+          <span class="ac-lf-kpi-main">${esc(isV3Floor && wl.remake.remaining === 0 ? (remakeQuarantined > 0 ? tr(`隔离待修 ${remakeQuarantined} 集`, `${remakeQuarantined} quarantined`) : tr("待制作 0 集 ✓", "0 pending ✓")) : remakeQuarantined > 0 ? tr(`还剩 ${wl.remake.remaining} 集 · 隔离 ${remakeQuarantined}`, `${wl.remake.remaining} left · ${remakeQuarantined} quar.`) : tr(`还剩 ${wl.remake.remaining} 集`, `${wl.remake.remaining} left`))}</span>
           <span class="ac-lf-kpi-sub">${esc(tr(`已完成 ${wl.remake.completed} / ${wl.remake.total}`, `${wl.remake.completed} / ${wl.remake.total} done`))}</span>
         </div>
         <div class="ac-lf-eta-row">
-          <span class="ac-lf-eta-pill is-highlight" data-tip-body="${esc(remakeEtaFull)}">${esc(compactEtaText(remakeEtaFull))}</span>
+          <span class="ac-lf-eta-pill ${remakeQuarantined > 0 && wl.remake.remaining === 0 ? "" : "is-highlight"}" data-tip-body="${esc(remakeEtaFull)}">${esc(compactEtaText(remakeEtaFull))}</span>
         </div>
-        <div class="ac-progress-track">
+        ${
+          remakeQuarantined > 0
+            ? `<div class="ac-progress-track is-segmented">
           <div class="ac-progress-seg ac-seg-verified" style="width:${remakePct.toFixed(1)}%"></div>
-        </div>
+          <div class="ac-progress-seg ac-seg-danger ${remakeQuarantinedPct < 1.8 ? "is-min-visible" : ""}" style="width:${remakeQuarantinedPct.toFixed(1)}%" title="${esc(tr(`隔离异常 ${remakeQuarantined} 集`, `Quarantined: ${remakeQuarantined}`))}"></div>
+        </div>`
+            : `<div class="ac-progress-track">
+          <div class="ac-progress-seg ac-seg-verified" style="width:${remakePct.toFixed(1)}%"></div>
+        </div>`
+        }
         ${renderSubItemsList(
           wl.remake.subItems,
           wl.remake.subItemsEn,
