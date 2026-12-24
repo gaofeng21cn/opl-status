@@ -4602,7 +4602,7 @@ html.ac-lf-dragging-active * {
 .ac-lf-qrepair-panel {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
 }
 
@@ -4662,84 +4662,155 @@ html.ac-lf-dragging-active * {
   overflow-wrap: anywhere;
 }
 
-.ac-lf-qrepair-events {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-}
-
-.ac-lf-qrepair-row {
+.ac-lf-qrepair-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 14px;
-  padding: 9px 12px;
-  border-radius: 10px;
-  background: var(--bg-card);
-  border: 1px solid var(--border);
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 2px 2px 0;
   min-width: 0;
 }
 
-.ac-lf-qrepair-row.is-ok {
-  border-color: color-mix(in srgb, var(--ok) 32%, var(--border));
+.ac-lf-qrepair-toolbar-note {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-weight: 500;
 }
 
-.ac-lf-qrepair-row.is-warn {
+.ac-lf-qrepair-filter-pills {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ac-lf-qrepair-filter-pill {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.ac-lf-qrepair-filter-pill:hover {
+  color: var(--text-primary);
+  border-color: color-mix(in srgb, var(--bp-accent-strong) 40%, var(--border));
+}
+
+.ac-lf-qrepair-filter-pill.has-alert {
+  color: var(--warn-ink);
   border-color: color-mix(in srgb, var(--warn) 42%, var(--border));
 }
 
-.ac-lf-qrepair-row.is-bad {
-  border-color: color-mix(in srgb, var(--bad) 45%, var(--border));
+.ac-lf-qrepair-filter-pill.is-active {
+  color: var(--bp-accent-strong);
+  background: var(--bp-accent-soft);
+  border-color: var(--bp-accent-border);
 }
 
-.ac-lf-qrepair-main {
+.ac-lf-qrepair-events {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ac-lf-qrepair-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 14px;
+  border-radius: 11px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-left-width: 3.5px;
+  min-width: 0;
+}
+
+.ac-lf-qrepair-card.is-ok {
+  border-color: color-mix(in srgb, var(--ok) 24%, var(--border));
+  border-left-color: var(--ok);
+}
+
+.ac-lf-qrepair-card.is-warn {
+  border-color: color-mix(in srgb, var(--warn) 40%, var(--border));
+  border-left-color: var(--warn);
+  background: color-mix(in srgb, var(--warn-soft) 24%, var(--bg-card));
+}
+
+.ac-lf-qrepair-card.is-bad {
+  border-color: color-mix(in srgb, var(--bad) 45%, var(--border));
+  border-left-color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 5%, var(--bg-card));
+}
+
+.ac-lf-qrepair-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px 14px;
+  min-width: 0;
+}
+
+.ac-lf-qrepair-ep-heading {
   min-width: 0;
   flex: 1 1 auto;
 }
 
-.ac-lf-qrepair-title-line {
+.ac-lf-qrepair-ep-primary {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.ac-lf-qrepair-head-right {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px 8px;
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ac-lf-qrepair-meta-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
   min-width: 0;
-  font-size: 12.5px;
-  color: var(--text-primary);
-}
-
-.ac-lf-qrepair-ep-title {
-  color: var(--text-muted);
-  overflow-wrap: anywhere;
-}
-
-.ac-lf-qrepair-summary {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
   font-size: 11.5px;
   color: var(--text-muted);
-  line-height: 1.4;
+}
+
+.ac-lf-qrepair-series {
+  font-weight: 600;
+  color: var(--text-secondary, var(--text-primary));
   overflow-wrap: anywhere;
 }
 
-.ac-lf-qrepair-summary code {
-  padding: 1px 6px;
-  border-radius: 5px;
-  font-size: 10.5px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
+.ac-lf-qrepair-narrative {
+  margin: 1px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
   color: var(--text-primary);
+  overflow-wrap: anywhere;
 }
 
 .ac-lf-qrepair-tier {
   display: inline-flex;
   align-items: center;
-  padding: 1.5px 7px;
+  padding: 1.5px 7.5px;
   border-radius: 999px;
   font-size: 10.5px;
   font-weight: 700;
@@ -4758,30 +4829,27 @@ html.ac-lf-dragging-active * {
   border: 1px solid var(--bp-accent-border);
 }
 
-.ac-lf-qrepair-right {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px 8px;
-  flex: 0 0 auto;
-  font-size: 11px;
-  color: var(--text-muted);
+.ac-lf-qrepair-tier.is-pending {
+  color: var(--warn-ink);
+  background: var(--warn-soft);
+  border: 1px solid color-mix(in srgb, var(--warn) 38%, var(--border));
 }
 
-.ac-lf-qrepair-stage,
-.ac-lf-qrepair-att {
+.ac-lf-qrepair-stage {
   padding: 1.5px 7px;
   border-radius: 6px;
+  font-size: 11px;
   background: var(--bg-subtle);
   border: 1px solid var(--border);
+  color: var(--text-muted);
   white-space: nowrap;
 }
 
 .ac-lf-qrepair-status {
-  padding: 2px 8px;
+  padding: 2px 8.5px;
   border-radius: 999px;
-  font-weight: 650;
+  font-size: 11px;
+  font-weight: 700;
   white-space: nowrap;
 }
 
@@ -4800,6 +4868,158 @@ html.ac-lf-dragging-active * {
   background: color-mix(in srgb, var(--bad) 12%, var(--bg-subtle));
 }
 
+.ac-lf-qrepair-drawer {
+  margin-top: 2px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid color-mix(in srgb, var(--border) 82%, transparent);
+  min-width: 0;
+}
+
+.ac-lf-qrepair-drawer-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 6px 10px;
+  font-size: 11px;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.ac-lf-qrepair-drawer-summary::-webkit-details-marker {
+  display: none;
+}
+
+.ac-lf-qrepair-drawer-lead {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.ac-lf-qrepair-engine {
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.ac-lf-qrepair-drawer-toggle {
+  font-weight: 600;
+  color: var(--bp-accent-strong);
+  white-space: nowrap;
+}
+
+.ac-lf-qrepair-drawer-toggle::after {
+  content: " ▾";
+}
+
+.ac-lf-qrepair-drawer[open] .ac-lf-qrepair-drawer-toggle::after {
+  content: " ▴";
+}
+
+.ac-lf-qrepair-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--border);
+  min-width: 0;
+}
+
+.ac-lf-qrepair-files {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.ac-lf-qrepair-files-label {
+  color: var(--text-muted);
+  font-weight: 600;
+  margin-right: 2px;
+}
+
+.ac-lf-qrepair-files code {
+  padding: 1.5px 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.ac-lf-qrepair-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ac-lf-qrepair-step {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+
+.ac-lf-qrepair-step-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.ac-lf-qrepair-step-idx {
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ac-lf-qrepair-step-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 650;
+}
+
+.ac-lf-qrepair-step-badge.is-ok {
+  color: var(--ok-ink);
+  background: color-mix(in srgb, var(--ok) 14%, var(--bg-subtle));
+}
+
+.ac-lf-qrepair-step-badge.is-warn {
+  color: var(--warn-ink);
+  background: var(--warn-soft);
+}
+
+.ac-lf-qrepair-step-badge.is-bad {
+  color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 12%, var(--bg-subtle));
+}
+
+.ac-lf-qrepair-step-msg,
+.ac-lf-qrepair-step-empty {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
 .ac-lf-qrepair-empty {
   padding: 10px 12px;
   border-radius: 10px;
@@ -4814,12 +5034,15 @@ html.ac-lf-dragging-active * {
   .ac-lf-qrepair-kpis {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .ac-lf-qrepair-row {
+  .ac-lf-qrepair-card-head {
     flex-direction: column;
     align-items: flex-start;
   }
-  .ac-lf-qrepair-right {
+  .ac-lf-qrepair-head-right {
     justify-content: flex-start;
+  }
+  .ac-lf-qrepair-stage {
+    white-space: normal;
   }
 }
 
@@ -4828,5 +5051,4 @@ html.ac-lf-dragging-active * {
     grid-template-columns: minmax(0, 1fr);
   }
 }
-
 

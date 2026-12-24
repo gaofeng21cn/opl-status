@@ -55,6 +55,8 @@ export interface AutoCastPageState {
   liveAlertsEnabled?: boolean;
   showAllFinishedLiveEpisodes?: boolean;
   livePoolsExpanded?: boolean;
+  liveRepairFilter?: "all" | "active" | "healed" | null;
+  expandedRepairEpisodeKeys?: string[];
   factoryCardOrder?: string[];
   factoryCollapsedCards?: string[];
 }
