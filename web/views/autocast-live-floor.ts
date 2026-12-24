@@ -16,6 +16,7 @@ import type {
   AutoCastV3DashboardSnapshot,
   AutoCastV3EditionTelemetry,
   AutoCastV3PreprodTask,
+  AutoCastV3QuarantineRepairEvent,
   AutoCastV3SubEngineSummary,
   AutoCastView,
 } from "../../src/types.ts";
@@ -35,6 +36,7 @@ export const DEFAULT_FACTORY_CARD_ORDER = [
   "nodes",
   "finished",
   "v3_plane",
+  "quarantine_repair",
   "pending_queue",
   "premiere_schedule",
   "inplace_schedule",
@@ -1105,12 +1107,221 @@ function buildV3StatePlanePanelHtml(
           <span class="ac-arch-chip ${qCount === 0 ? "is-healthy" : "is-error"} tabular">
             ${esc(qCount === 0 ? tr("隔离区 0 集", "Quarantine 0") : tr(`隔离区 ${qCount} 集`, `Quarantined ${qCount}`))}
           </span>
+          ${buildQuarantineRepairChipHtml(v3)}
           ${vaultChip}
           ${warmupChips}
         </div>
       </div>
       ${acctCardsHtml ? `<div class="ac-lf-v3-acct-grid">${acctCardsHtml}</div>` : ""}
       ${diagChips ? `<div class="ac-lf-v3-diag-row">${diagChips}</div>` : ""}
+    </section>
+  `;
+}
+
+function buildQuarantineRepairChipHtml(v3: AutoCastV3DashboardSnapshot): string {
+  const qr = v3.quarantine_repair;
+  if (!qr) return "";
+  const chipCls =
+    qr.status === "alert" || qr.exhausted_count > 0
+      ? "is-error"
+      : qr.in_flight || qr.status === "running" || qr.status === "queued"
+        ? "is-perf"
+        : qr.enabled
+          ? "is-healthy"
+          : "is-warn";
+  const label = !qr.enabled
+    ? tr("自动修复 · 已停用", "Auto-Repair · Disabled")
+    : qr.in_flight || qr.status === "running"
+      ? tr(
+          `自动修复中…（已自愈 ${qr.repaired_total} 集）`,
+          `Auto-Repairing… (${qr.repaired_total} healed)`,
+        )
+      : qr.exhausted_count > 0
+        ? tr(
+            `自动修复 · 待人工复核 ${qr.exhausted_count} 集（已自愈 ${qr.repaired_total} 集）`,
+            `Auto-Repair · ${qr.exhausted_count} need review (${qr.repaired_total} healed)`,
+          )
+        : qr.queued_count + qr.cooldown_retry_count > 0
+          ? tr(
+              `自动修复 · 排队待修 ${qr.queued_count + qr.cooldown_retry_count} 集（已自愈 ${qr.repaired_total} 集）`,
+              `Auto-Repair · ${qr.queued_count + qr.cooldown_retry_count} queued (${qr.repaired_total} healed)`,
+            )
+          : tr(
+              `自动修复 · 已自愈 ${qr.repaired_total} 集 (L1 ${qr.repaired_l1_total} / L2 ${qr.repaired_l2_total})`,
+              `Auto-Repair · ${qr.repaired_total} healed (L1 ${qr.repaired_l1_total} / L2 ${qr.repaired_l2_total})`,
+            );
+  return `<span class="ac-arch-chip ${chipCls} tabular" data-lf-qrepair-chip="${esc(qr.status)}">${esc(label)}</span>`;
+}
+
+function formatAsciiEpisodeSlug(itemId?: string, episodeKey?: string): string {
+  const rawCand = (itemId || "").trim() || String(episodeKey || "").split(":").pop()?.trim() || "";
+  const asciiCand = rawCand.replace(/[\u4e00-\u9fff]+/g, "").replace(/[_-]+/g, "_").replace(/^_+|_+$/g, "");
+  const m = /^(\d{1,3})(?:_(.+))?$/.exec(asciiCand);
+  if (m && m[1]) {
+    const num = String(Number(m[1])).padStart(2, "0");
+    const slug = (m[2] || "").replace(/_/g, " ").trim();
+    return slug ? `Ep ${num} · ${slug}` : `Ep ${num}`;
+  }
+  if (asciiCand) return asciiCand.replace(/_/g, " ");
+  return "Episode";
+}
+
+function resolveRepairCategoryLabel(cat?: string): string {
+  switch ((cat || "").trim().toLowerCase()) {
+    case "narration_guard":
+      return tr("旁白与断句门禁", "Narration Guard");
+    case "visual_qa_or_composition":
+      return tr("视觉审片与排版", "Visual QA");
+    case "subtitle_typography":
+      return tr("字幕时间轴与排版", "Subtitle Sync");
+    case "schema_or_syntax":
+      return tr("结构与语法校验", "Schema & Syntax");
+    default:
+      return tr("确定性异常", "Deterministic");
+  }
+}
+
+function resolveRepairStatusMeta(ev: AutoCastV3QuarantineRepairEvent): { label: string; cls: string } {
+  if (ev.status === "repaired" || ev.ok) {
+    return { label: tr("已自愈重排 ✓", "Healed & Requeued ✓"), cls: "is-ok" };
+  }
+  if (ev.status === "exhausted") {
+    return { label: tr("耗尽待人工", "Manual Review"), cls: "is-bad" };
+  }
+  return { label: tr("冷却待重试", "Cooldown Retry"), cls: "is-warn" };
+}
+
+function buildQuarantineRepairPanelHtml(
+  ac: AutoCastView,
+  lf: AutoCastStoredLiveFloorSnapshot,
+  state: AutoCastPageState,
+): string {
+  const v3 = lf.v3Snapshot;
+  const qr = v3?.quarantine_repair;
+  if (!v3 || !qr) return "";
+
+  const activeAcct = state.liveAccountFilter || null;
+  const maxAtt = Math.max(1, Number(qr.max_attempts_per_digest ?? 2));
+  const cooldownMin = Math.max(1, Math.round(Number(qr.cooldown_sec ?? 300) / 60));
+  const pendingTotal = Math.max(0, Number(qr.queued_count || 0) + Number(qr.cooldown_retry_count || 0));
+
+  const statusMeta = !qr.enabled
+    ? { label: tr("已停用", "Disabled"), sub: tr("自动修复开关已关闭", "Auto-repair disabled"), cls: "is-muted" }
+    : qr.in_flight || qr.status === "running"
+      ? { label: tr("自动修复中", "Repairing"), sub: tr("正在执行门禁修复与复验", "Running repair & verification"), cls: "is-running" }
+      : qr.exhausted_count > 0
+        ? { label: tr("需人工复核", "Manual Review"), sub: tr(`${qr.exhausted_count} 集达重试上限或非自动修复类`, `${qr.exhausted_count} reached cap or non-auto`), cls: "is-alert" }
+        : pendingTotal > 0
+          ? { label: tr("排队待修", "Queued"), sub: tr(`待修 ${qr.queued_count} · 冷却 ${qr.cooldown_retry_count}`, `${qr.queued_count} ready · ${qr.cooldown_retry_count} cooling`), cls: "is-queued" }
+          : { label: tr("值守就绪", "Standby"), sub: qr.last_poll_at ? `${tr("最近巡检 ", "Last poll ")}${fmtLocalTime(qr.last_poll_at)}` : tr("隔离区零积压 · 实时监听中", "Zero quarantine backlog · Watching live"), cls: "is-ok" };
+
+  const allEvents = Array.isArray(qr.recent_events) ? qr.recent_events : [];
+  const filteredEvents = activeAcct
+    ? allEvents.filter((ev) => (ev.account_id || String(ev.episode_key || "").split(":")[0]) === activeAcct)
+    : allEvents;
+
+  const eventsHtml =
+    filteredEvents.length > 0
+      ? `<div class="ac-lf-qrepair-events">${filteredEvents
+          .map((ev) => {
+            const aid = (ev.account_id || String(ev.episode_key || "").split(":")[0] || "default").trim();
+            const acctDisp = resolveAccountDisplay(ac, v3, aid);
+            const acctLabel = enSafe(
+              ev.account_display_name || acctDisp.zh,
+              ev.account_display_name_en || acctDisp.en,
+              enSafe(aid, null, "account"),
+            );
+            const rawSeriesId = (ev.series_id || String(ev.episode_key || "").split(":")[1] || "series").trim();
+            const seriesLabel = enSafe(ev.series_display_name, null, enSafe(rawSeriesId, null, "series"));
+            const epFallback = formatAsciiEpisodeSlug(ev.item_id, ev.episode_key);
+            const epLabel = enSafe(ev.title, null, epFallback);
+            const isL1 = ev.tier === "L1_deterministic";
+            const tierLabel = isL1
+              ? tr("L1 零Token规则", "L1 Zero-Token")
+              : tr("L2 Gemini 智能体", "L2 Gemini Agent");
+            const tierCls = isL1 ? "is-l1" : "is-l2";
+            const catLabel = resolveRepairCategoryLabel(ev.category);
+            const stFrom = friendlyStageName(ev.stage, null, null, lf.stages);
+            const stTo = ev.retry_stage ? friendlyStageName(ev.retry_stage, null, null, lf.stages) : stFrom;
+            const stageRoute = ev.retry_stage && ev.retry_stage !== ev.stage ? `${stFrom} → ${stTo}` : stFrom;
+            const stMeta = resolveRepairStatusMeta(ev);
+            const summaryText = humanizeInternalTerms(
+              enSafe(
+                ev.summary,
+                ev.summary_en,
+                ev.ok ? "Repaired source and requeued after passing guardrails" : "Repair attempt rolled back",
+              ),
+            );
+            const filesList = (ev.changed_files || [])
+              .slice(0, 3)
+              .map((f) => enSafe(f, null, "source-file"))
+              .filter(Boolean);
+            const filesText = filesList.join(", ");
+            const attNum = Math.max(1, Number(ev.attempts || 1));
+            return `
+              <div class="ac-lf-qrepair-row ${stMeta.cls}" data-qrepair-ep="${esc(ev.episode_key)}">
+                <div class="ac-lf-qrepair-main">
+                  <div class="ac-lf-qrepair-title-line">
+                    <span class="ac-lf-qrepair-tier ${tierCls}">${esc(tierLabel)}</span>
+                    <span class="ac-mini-tag">${esc(acctLabel)}</span>
+                    <span class="ac-mini-tag is-workshop">${esc(catLabel)}</span>
+                    <strong>${esc(seriesLabel)}</strong>
+                    <span class="ac-lf-qrepair-ep-title">${esc(epLabel)}</span>
+                  </div>
+                  <div class="ac-lf-qrepair-summary">
+                    <span>${esc(summaryText)}</span>
+                    ${filesText ? `<code class="mono">${esc(filesText)}</code>` : ""}
+                  </div>
+                </div>
+                <div class="ac-lf-qrepair-right tabular">
+                  <span class="ac-lf-qrepair-stage">${esc(stageRoute)}</span>
+                  <span class="ac-lf-qrepair-att">${esc(tr(`第 ${attNum} 次`, `#${attNum}`))}</span>
+                  <span class="ac-lf-qrepair-status ${stMeta.cls}">${esc(stMeta.label)}</span>
+                  ${ev.at ? `<span class="ac-lf-qrepair-time">${esc(fmtLocalTime(ev.at))}</span>` : ""}
+                </div>
+              </div>
+            `;
+          })
+          .join("")}</div>`
+      : `<div class="ac-lf-qrepair-empty">${esc(
+          activeAcct && allEvents.length > 0
+            ? tr("当前筛选账号暂无近期自动修复记录", "No recent auto-repair events for the selected account")
+            : tr(
+                "自动修复工位在线值守中：遇到断句/错别字/多音字门禁、50 分审片排版、字幕对齐或 JSON 结构等确定性异常时，将自动按「L1 零Token规则修复 → L2 无头 Gemini 智能体修复 → 门禁复验通过 → 自动回写重排（失败原子回滚）」闭环处理。",
+                "Auto-Repair Station on standby: diagnosed deterministic failures (narration/cue guards, 50pt Visual QA, subtitle sync, JSON schema) automatically flow through L1 Zero-Token Rules -> L2 Headless Gemini Agent -> Guardrail Verification -> State Hub Requeue (with atomic rollback on failure).",
+              ),
+        )}</div>`;
+
+  return `
+    <section class="ac-lf-qrepair-panel" data-lf-qrepair-status="${esc(qr.status)}" aria-label="${esc(tr("自动修复工位（L1 规则 + L2 Gemini 智能体）", "Auto-Repair Station (L1 Rules + L2 Gemini Agent)"))}">
+      <div class="ac-lf-qrepair-head">
+        <div class="ac-lf-qrepair-title-group">
+          <h3 class="ac-lf-qrepair-title">${esc(tr("自动修复工位（L1 规则 + L2 Gemini 智能体）", "Auto-Repair Station (L1 Rules + L2 Gemini Agent)"))}</h3>
+        </div>
+      </div>
+      <div class="ac-lf-qrepair-kpis tabular">
+        <div class="ac-lf-qrepair-kpi ${statusMeta.cls}">
+          <span class="ac-lf-qrepair-kpi-label">${esc(tr("工位状态", "Station Status"))}</span>
+          <strong class="ac-lf-qrepair-kpi-val">${qr.in_flight ? `<i class="ac-lf-pulse-dot"></i>` : ""}${esc(statusMeta.label)}</strong>
+          <span class="ac-lf-qrepair-kpi-sub">${esc(statusMeta.sub)}</span>
+        </div>
+        <div class="ac-lf-qrepair-kpi">
+          <span class="ac-lf-qrepair-kpi-label">${esc(tr("累计自动自愈", "Total Auto-Healed"))}</span>
+          <strong class="ac-lf-qrepair-kpi-val">${esc(tr(`${qr.repaired_total} 集`, `${qr.repaired_total}`))}</strong>
+          <span class="ac-lf-qrepair-kpi-sub">${esc(tr(`L1 零Token ${qr.repaired_l1_total} · L2 Gemini ${qr.repaired_l2_total}`, `L1 Zero-Token ${qr.repaired_l1_total} · L2 Gemini ${qr.repaired_l2_total}`))}</span>
+        </div>
+        <div class="ac-lf-qrepair-kpi ${qr.exhausted_count > 0 ? "is-alert" : pendingTotal > 0 ? "is-queued" : ""}">
+          <span class="ac-lf-qrepair-kpi-label">${esc(tr("隔离队列守恒", "Quarantine Queue"))}</span>
+          <strong class="ac-lf-qrepair-kpi-val">${esc(tr(`活跃 ${qr.quarantined_active} 集`, `${qr.quarantined_active} active`))}</strong>
+          <span class="ac-lf-qrepair-kpi-sub">${esc(tr(`待修 ${qr.queued_count} · 冷却 ${qr.cooldown_retry_count} · 待人工 ${qr.exhausted_count}`, `Queued ${qr.queued_count} · Cooling ${qr.cooldown_retry_count} · Review ${qr.exhausted_count}`))}</span>
+        </div>
+        <div class="ac-lf-qrepair-kpi">
+          <span class="ac-lf-qrepair-kpi-label">${esc(tr("防死循环与回滚门禁", "Loop & Rollback Guard"))}</span>
+          <strong class="ac-lf-qrepair-kpi-val">${esc(tr(`上限 ${maxAtt} 次 / ${cooldownMin}m`, `Max ${maxAtt}x / ${cooldownMin}m`))}</strong>
+          <span class="ac-lf-qrepair-kpi-sub">${esc(tr(`失败原子回滚 ${qr.failed_total} 次`, `${qr.failed_total} atomic rollback(s)`))}</span>
+        </div>
+      </div>
+      ${eventsHtml}
     </section>
   `;
 }
@@ -1417,6 +1628,7 @@ export function buildAutoCastLiveFloorHtml(
   `;
 
   const v3PanelHtml = buildV3StatePlanePanelHtml(ac, lf, state);
+  const qRepairPanelHtml = buildQuarantineRepairPanelHtml(ac, lf, state);
   const v3EditionPanelHtml = buildV3SubEngineEditionPanelHtml(ac, lf, state);
   const isV3Floor = Boolean(lf.v3Snapshot);
 
@@ -2923,6 +3135,41 @@ export function buildAutoCastLiveFloorHtml(
       title: tr("状态守恒总控与分账号账本", "State Conservation & Account Ledgers"),
       summary: v3Summary,
       bodyHtml: v3PanelHtml,
+    });
+  }
+  if (qRepairPanelHtml && lf.v3Snapshot?.quarantine_repair) {
+    const qr = lf.v3Snapshot.quarantine_repair;
+    const qrPend = Math.max(0, Number(qr.queued_count || 0) + Number(qr.cooldown_retry_count || 0));
+    const qrSummary = !qr.enabled
+      ? tr("已停用", "Disabled")
+      : qr.in_flight || qr.status === "running"
+        ? tr("自动修复中…", "Repairing…")
+        : qr.exhausted_count > 0
+          ? tr(`待人工复核 ${qr.exhausted_count} 集`, `${qr.exhausted_count} need review`)
+          : qrPend > 0
+            ? tr(`待修 ${qrPend} 集`, `${qrPend} queued`)
+            : qr.repaired_total > 0
+              ? tr(`累计自愈 ${qr.repaired_total} 集`, `${qr.repaired_total} healed`)
+              : tr("值守就绪", "Standby");
+    cardRegistry.set("quarantine_repair", {
+      id: "quarantine_repair",
+      title: tr("自动修复工位（L1 规则 + L2 Gemini 智能体）", "Auto-Repair Station (L1 Rules + L2 Gemini Agent)"),
+      summary: qrSummary,
+      infoHtml: infoTipHtml(
+        tr("两级自动修复与门禁闭环", "Two-Tier Auto-Repair & Fail-Closed Guardrails"),
+        [
+          tr(
+            "L1 零Token确定性修复：毫秒级自愈跨行断词、非逐字字幕、错别字与多音字注音；L2 无头 Gemini 智能体（agy --print）：处理语义断句、50分审片排版与结构异常。",
+            "Tier L1 Zero-Token Rules heal cue splits, verbatim drift, typos, and prosody annotations in milliseconds; Tier L2 Headless Gemini Agent (agy --print) resolves semantic phrasing, 50pt Visual QA, and schema defects.",
+          ),
+          tr(
+            "所有修改必须通过原始门禁复验才原子落盘并自动触发重排（口播文本变更自动升级回 AI 配音合成）；复验失败立即全目录回滚并清理临时文件。",
+            "Edits must pass authoritative guardrails before atomic commit and State Hub requeue (escalating to AI Voiceover whenever spoken text changes); failed attempts roll back atomically.",
+          ),
+        ],
+      ),
+      bodyHtml: qRepairPanelHtml,
+      forceExpanded: Boolean(qr.in_flight || qr.exhausted_count > 0 || qrPend > 0),
     });
   }
   if (pendingQueueSectionHtml) {
