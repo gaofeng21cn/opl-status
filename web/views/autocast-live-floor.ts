@@ -709,20 +709,36 @@ const NODE_CORE_SUB_ENGINE_ORDER: ReadonlyArray<string> = [
   "asset_engine",
 ];
 
+function parseEditionSemverTuple(raw: string | null | undefined): [number, number, number] {
+  const nums = [...String(raw ?? "0.0.0").matchAll(/\d+/g)].slice(0, 3).map((m) => Number(m[0] || 0));
+  return [nums[0] ?? 0, nums[1] ?? 0, nums[2] ?? 0];
+}
+
+function compareEditionSemverTuple(a: string | null | undefined, b: string | null | undefined): number {
+  const ta = parseEditionSemverTuple(a);
+  const tb = parseEditionSemverTuple(b);
+  for (let i = 0; i < 3; i += 1) {
+    if (ta[i] !== tb[i]) return (ta[i] ?? 0) - (tb[i] ?? 0);
+  }
+  return 0;
+}
+
 function nodeSubEngineShortLabel(engId: string): string {
-  switch (engId) {
+  const [baseId = "", scopedAcct = ""] = String(engId || "").split(":", 2);
+  const suffix = scopedAcct ? ` [${scopedAcct}]` : "";
+  switch (baseId) {
     case "subtitle_engine":
-      return tr("字幕", "Sub");
+      return `${tr("字幕", "Sub")}${suffix}`;
     case "voice_engine":
-      return tr("配音", "TTS");
+      return `${tr("配音", "TTS")}${suffix}`;
     case "stage_engine":
-      return tr("舞台", "Stage");
+      return `${tr("舞台", "Stage")}${suffix}`;
     case "qa_engine":
-      return tr("审片", "QA");
+      return `${tr("审片", "QA")}${suffix}`;
     case "package_engine":
-      return tr("封包", "Pkg");
+      return `${tr("封包", "Pkg")}${suffix}`;
     case "asset_engine":
-      return tr("素材", "Asset");
+      return `${tr("素材", "Asset")}${suffix}`;
     default:
       return engId;
   }
@@ -778,7 +794,7 @@ function buildNodeRuntimeSubEngineStripHtml(
 
   const headCode =
     v3?.edition_telemetry?.headTargetEditionCode ||
-    (v3?.edition_telemetry?.headTargetEdition ? `Std ${v3.edition_telemetry.headTargetEdition}` : "Std 2.6");
+    (v3?.edition_telemetry?.headTargetEdition ? `Std ${v3.edition_telemetry.headTargetEdition}` : "Std 2.7");
   const lagSet = new Set(
     (n.laggingSubEngines || []).map((item) => String(item.split(":")[0] || "").trim()).filter(Boolean),
   );
@@ -817,7 +833,9 @@ function buildNodeRuntimeSubEngineStripHtml(
         const ver = se?.[engId];
         if (!ver) return "";
         const isLag = lagSet.has(engId);
-        const cls = isLag ? "is-lag" : engId === "subtitle_engine" ? "is-head" : "";
+        const targetLatest = v3?.edition_telemetry?.subEngines?.[engId]?.latestSemver?.trim() || "";
+        const isHeadVer = Boolean(targetLatest && compareEditionSemverTuple(ver, targetLatest) >= 0);
+        const cls = isLag ? "is-lag" : isHeadVer ? "is-head" : "";
         return `<span class="ac-lf-node-se-chip ${cls} mono tabular" data-node-se="${esc(engId)}">${esc(`${nodeSubEngineShortLabel(engId)} v${ver}`)}</span>`;
       })
         .filter(Boolean)
@@ -963,8 +981,8 @@ function buildV3StatePlanePanelHtml(
         ),
         acctEd && acctEd.totalAnimations > 0
           ? tr(
-              `总版本水位：${headCode || "Std 2.6"} ${acctEd.vaultAtHeadCount}/${acctEd.totalAnimations} 集（基线 Std ${acctEd.targetEdition} ${acctEd.vaultAtTargetCount}/${acctEd.totalAnimations}）`,
-              `Edition Watermark: ${headCode || "Std 2.6"} ${acctEd.vaultAtHeadCount}/${acctEd.totalAnimations} (Floor Std ${acctEd.targetEdition} ${acctEd.vaultAtTargetCount}/${acctEd.totalAnimations})`,
+              `总版本水位：${headCode || "Std 2.7"} ${acctEd.vaultAtHeadCount}/${acctEd.totalAnimations} 集（基线 Std ${acctEd.targetEdition} ${acctEd.vaultAtTargetCount}/${acctEd.totalAnimations}）`,
+              `Edition Watermark: ${headCode || "Std 2.7"} ${acctEd.vaultAtHeadCount}/${acctEd.totalAnimations} (Floor Std ${acctEd.targetEdition} ${acctEd.vaultAtTargetCount}/${acctEd.totalAnimations})`,
             )
           : "",
         rt?.currentItem ? tr(`当前处理：${rt.currentItem}`, `Current: ${rt.currentItem}`) : "",
@@ -3070,7 +3088,7 @@ export function buildAutoCastLiveFloorHtml(
 
   const etHead = lf.v3Snapshot?.edition_telemetry;
   const subEngineSummary = etHead
-    ? `${etHead.headTargetEditionCode || `Std ${etHead.headTargetEdition || "2.6"}`} ${etHead.vaultAtHeadCount}/${etHead.totalAnimations}`
+    ? `${etHead.headTargetEditionCode || `Std ${etHead.headTargetEdition || "2.7"}`} ${etHead.vaultAtHeadCount}/${etHead.totalAnimations}`
     : "";
   const v3Summary = lf.v3Snapshot?.conservation_check
     ? `${lf.v3Snapshot.conservation_check.aligned_count}/${lf.v3Snapshot.conservation_check.total_active}`
@@ -3420,9 +3438,10 @@ function buildV3SubEngineEditionPanelHtml(
         ? Number((scopedAcct ? scopedAcct.vaultAtHeadPct : et.vaultAtHeadPct)!.toFixed(1))
         : Number(((atHead / tot) * 100).toFixed(1))
       : 100;
+  const activeHeadEd = String((scopedAcct ? scopedAcct.headTargetEdition : et.headTargetEdition) || "2.7").trim();
   const headCode =
     (scopedAcct ? scopedAcct.headTargetEditionCode : et.headTargetEditionCode) ||
-    `Std ${(scopedAcct ? scopedAcct.headTargetEdition : et.headTargetEdition) || "2.6"}`;
+    `Std ${activeHeadEd}`;
   const targetCode =
     (scopedAcct ? scopedAcct.targetEditionCode : et.targetEditionCode) ||
     `Std ${(scopedAcct ? scopedAcct.targetEdition : et.targetEdition) || "2.4"}`;
@@ -3458,7 +3477,7 @@ function buildV3SubEngineEditionPanelHtml(
     .sort(([a], [b]) => b.localeCompare(a, undefined, { numeric: true }))
     .map(([edKey, cnt]) => {
       const label = edKey.startsWith("0.0") ? tr("待封存", "Unsealed") : `Std ${edKey}`;
-      const isHeadPill = !edKey.startsWith("0.0") && Number.parseFloat(edKey) >= 2.6;
+      const isHeadPill = !edKey.startsWith("0.0") && compareEditionSemverTuple(edKey, activeHeadEd) >= 0;
       return `<span class="ac-lf-mini-pill ${isHeadPill ? "is-edition-head" : "is-edition"} tabular">${esc(`${label}: ${cnt}`)}</span>`;
     })
     .join("");

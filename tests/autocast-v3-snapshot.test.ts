@@ -3416,4 +3416,181 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(htmlEn).not.toMatch(/[\u4e00-\u9fff]/);
     setUiLocale("zh-CN");
   });
+
+  it("evaluates dynamic SemVer head pills (including 2.10 > 2.7), dynamic node is-head chips, and multi-account differentiated fence floors", () => {
+    const raw = buildSampleV3Snapshot();
+    raw.edition_telemetry = {
+      schema: "opl.production_edition_telemetry.v1",
+      generatedAt: "2026-12-24T01:00:00Z",
+      targetEdition: "2.4",
+      targetEditionCode: "Std 2.4",
+      headTargetEdition: "2.10",
+      headTargetEditionCode: "Std 2.10",
+      totalAnimations: 100,
+      vaultAtTargetCount: 100,
+      vaultBelowTargetCount: 0,
+      vaultAtHeadCount: 40,
+      vaultBelowHeadCount: 60,
+      vaultAtHeadPct: 40,
+      vaultByEdition: { "2.10": 40, "2.7": 45, "2.6": 15 },
+      subEngineUpgradePlanCounts: { no_op: 40, revoice_and_render: 60 },
+      subEngines: {
+        subtitle_engine: {
+          engineId: "subtitle_engine",
+          latestSemver: "2.7.0",
+          requiredFloorSemver: "2.6.0",
+          totalCount: 100,
+          readyCount: 85,
+          laggingCount: 15,
+          readyPct: 85,
+          bySemver: { "2.7.0": 85, "2.6.0": 15 },
+        },
+        stage_engine: {
+          engineId: "stage_engine",
+          latestSemver: "2.7.0",
+          requiredFloorSemver: "2.5.0",
+          totalCount: 100,
+          readyCount: 40,
+          laggingCount: 60,
+          readyPct: 40,
+          bySemver: { "2.7.0": 40, "2.5.0": 60 },
+        },
+        asset_engine: {
+          engineId: "asset_engine",
+          latestSemver: "2.1.0",
+          requiredFloorSemver: "1.4.0",
+          totalCount: 100,
+          readyCount: 100,
+          laggingCount: 0,
+          readyPct: 100,
+          bySemver: { "2.1.0": 70, "1.4.0": 30 },
+        },
+      },
+      accounts: {
+        "acct-alpha": {
+          targetEdition: "2.4",
+          headTargetEdition: "2.7",
+          headTargetEditionCode: "Std 2.7",
+          totalAnimations: 70,
+          vaultAtTargetCount: 70,
+          vaultBelowTargetCount: 0,
+          vaultAtTargetPct: 100,
+          vaultAtHeadCount: 55,
+          vaultBelowHeadCount: 15,
+          vaultByEdition: { "2.7": 55, "2.6": 15 },
+          subEngines: {
+            asset_engine: {
+              engineId: "asset_engine",
+              latestSemver: "1.4.0",
+              totalCount: 70,
+              readyCount: 70,
+              laggingCount: 0,
+              readyPct: 100,
+              bySemver: { "1.4.0": 70 },
+            },
+          },
+        },
+        "acct-pro": {
+          targetEdition: "2.4",
+          headTargetEdition: "2.10",
+          headTargetEditionCode: "Std 2.10",
+          totalAnimations: 30,
+          vaultAtTargetCount: 30,
+          vaultBelowTargetCount: 0,
+          vaultAtTargetPct: 100,
+          vaultAtHeadCount: 30,
+          vaultBelowHeadCount: 0,
+          vaultByEdition: { "2.10": 30 },
+          subEngines: {
+            asset_engine: {
+              engineId: "asset_engine",
+              latestSemver: "2.1.0",
+              totalCount: 30,
+              readyCount: 30,
+              laggingCount: 0,
+              readyPct: 100,
+              bySemver: { "2.1.0": 30 },
+            },
+          },
+        },
+      },
+    };
+    raw.nodes = [
+      {
+        node_id: "WS-3090",
+        role: "tts-worker+render-worker",
+        status: "online",
+        slots: {
+          render_ok: true,
+          render_total: 2,
+          hot_reload_protocol: "manifest_pgid_respawn_v1",
+          sub_engines: {
+            subtitle_engine: "2.6.0",
+            stage_engine: "2.7.0",
+            voice_engine: "2.5.0",
+            qa_engine: "2.5.0",
+            package_engine: "2.5.0",
+            asset_engine: "1.4.0",
+            "asset_engine:acct-pro": "2.1.0",
+          },
+        },
+      },
+      {
+        node_id: "WS-4090",
+        role: "tts-worker+render-worker",
+        status: "online",
+        slots: {
+          render_ok: true,
+          render_total: 2,
+          sub_engines: {
+            subtitle_engine: "2.7.0",
+            stage_engine: "2.7.0",
+            voice_engine: "2.5.0",
+            qa_engine: "2.5.0",
+            package_engine: "2.5.0",
+            asset_engine: "1.4.0",
+            "asset_engine:acct-pro": "2.0.0",
+          },
+        },
+      },
+    ];
+
+    const norm = normalizeV3SnapshotToLiveFloor(raw, "2026-12-24T01:00:05Z")!;
+    const n3090 = norm.nodes.find((n) => n.nodeId === "WS-3090")!;
+    const n4090 = norm.nodes.find((n) => n.nodeId === "WS-4090")!;
+    expect(n3090.versionFenceState).toBe("aligned");
+    expect(n3090.laggingSubEngines).toEqual([]);
+    expect(n4090.versionFenceState).toBe("lagging");
+    expect(n4090.laggingSubEngines).toEqual(["asset_engine:acct-pro:2.0.0<2.1.0"]);
+
+    const view = { liveFloor: norm, reconciledSeries: [] } as unknown as AutoCastView;
+    setUiLocale("zh-CN");
+    const htmlZh = buildAutoCastLiveFloorHtml(view, {
+      filter: "delivered",
+      search: "",
+      selectedEpisodeKey: null,
+      showPendingQueues: false,
+      notice: "",
+      viewMode: "factory",
+    });
+    expect(htmlZh).toContain('is-edition-head tabular">Std 2.10: 40<');
+    expect(htmlZh).toContain('is-edition tabular">Std 2.7: 45<');
+    expect(htmlZh).toContain('is-edition tabular">Std 2.6: 15<');
+    expect(htmlZh).toContain('ac-lf-node-se-chip is-head mono tabular" data-node-se="stage_engine">舞台 v2.7.0<');
+    expect(htmlZh).toContain('ac-lf-node-se-chip  mono tabular" data-node-se="subtitle_engine">字幕 v2.6.0<');
+    expect(htmlZh).toContain("素材引擎 [acct-pro] v2.0.0（需 v2.1.0+）");
+
+    setUiLocale("en");
+    const htmlEn = buildAutoCastLiveFloorHtml(view, {
+      filter: "delivered",
+      search: "",
+      selectedEpisodeKey: null,
+      showPendingQueues: false,
+      notice: "",
+      viewMode: "factory",
+    });
+    expect(htmlEn).toContain("Asset [acct-pro] v2.0.0 (requires v2.1.0+)");
+    expect(htmlEn).not.toMatch(/[\u4e00-\u9fff]/);
+    setUiLocale("zh-CN");
+  });
 });

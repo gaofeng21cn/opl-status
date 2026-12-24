@@ -1751,12 +1751,27 @@ function evaluateNodeSubEngineFence(
   snap: AutoCastV3DashboardSnapshot,
 ): { state: "aligned" | "lagging"; lagging: string[] } {
   const etSub = snap.edition_telemetry?.subEngines || {};
+  const etAccts = snap.edition_telemetry?.accounts || {};
   const lagging: string[] = [];
   for (const [engId, fallbackFloor] of Object.entries(DEFAULT_V3_TARGET_SUB_ENGINES)) {
-    const targetVer = etSub[engId]?.latestSemver?.trim() || fallbackFloor;
+    const floorVer =
+      etSub[engId]?.requiredFloorSemver?.trim() ||
+      etSub[engId]?.latestSemver?.trim() ||
+      fallbackFloor;
     const curVer = subEngines[engId];
-    if (curVer && compareV3Semver(curVer, targetVer) < 0) {
-      lagging.push(`${engId}:${curVer}<${targetVer}`);
+    if (curVer && compareV3Semver(curVer, floorVer) < 0) {
+      lagging.push(`${engId}:${curVer}<${floorVer}`);
+    }
+    for (const [aid, acctEd] of Object.entries(etAccts)) {
+      const scopedCur = subEngines[`${engId}:${aid}`];
+      if (!scopedCur) continue;
+      const acctFloor =
+        acctEd?.subEngines?.[engId]?.requiredFloorSemver?.trim() ||
+        acctEd?.subEngines?.[engId]?.latestSemver?.trim() ||
+        "";
+      if (acctFloor && compareV3Semver(scopedCur, acctFloor) < 0) {
+        lagging.push(`${engId}:${aid}:${scopedCur}<${acctFloor}`);
+      }
     }
   }
   return {
@@ -1777,15 +1792,17 @@ const V3_SUB_ENGINE_ALERT_NAMES: Record<string, { zh: string; en: string }> = {
 function formatFenceLagToken(rawTok: string, locale: "zh" | "en"): string {
   const m = String(rawTok || "").trim().match(/^([a-z0-9_:.-]+):([^<]+)<(.+)$/i);
   if (!m) return String(rawTok || "").trim();
-  const engId = m[1] || "";
+  const rawEngId = m[1] || "";
+  const [baseEngId = "", scopedAcct = ""] = rawEngId.split(":", 2);
+  const acctSuffix = scopedAcct ? ` [${scopedAcct}]` : "";
   const curV = m[2] || "";
   const reqV = m[3] || "";
-  const names = V3_SUB_ENGINE_ALERT_NAMES[engId];
+  const names = V3_SUB_ENGINE_ALERT_NAMES[baseEngId];
   if (locale === "zh") {
-    const lbl = names?.zh || engId;
+    const lbl = `${names?.zh || baseEngId}${acctSuffix}`;
     return `${lbl} v${curV}（需 v${reqV}+）`;
   }
-  const lblEn = names?.en || engId;
+  const lblEn = `${names?.en || baseEngId}${acctSuffix}`;
   return `${lblEn} v${curV} (requires v${reqV}+)`;
 }
 
