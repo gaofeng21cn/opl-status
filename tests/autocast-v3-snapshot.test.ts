@@ -3397,10 +3397,10 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     setUiLocale("zh-CN");
     const htmlZh = buildAutoCastLiveFloorHtml(acView, { viewMode: "factory", liveFloorEnabled: true } as never);
     expect(htmlZh).toContain('id="ac-lf-card-quarantine_repair"');
-    expect(htmlZh).toContain("自动修复工位（L1 规则 + L2 Gemini 智能体）");
+    expect(htmlZh).toContain("自动修复工位（L1 规则引擎 + L2 多模型自愈）");
     expect(htmlZh).toContain("自动修复 · 已自愈 3 集 (L1 2 / L2 1)");
-    expect(htmlZh).toContain("L2 Gemini 智能体");
-    expect(htmlZh).toContain("L1 零Token规则");
+    expect(htmlZh).toContain("L2 智能体自愈");
+    expect(htmlZh).toContain("L1 规则直修");
     expect(htmlZh).toContain("字幕时间轴对齐 → AI 配音合成");
     expect(htmlZh).toContain("古人真的睡两觉吗");
     expect(htmlZh).toContain("已自愈重排 ✓");
@@ -3408,11 +3408,202 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     setUiLocale("en");
     const htmlEn = buildAutoCastLiveFloorHtml(acView, { viewMode: "factory", liveFloorEnabled: true } as never);
     expect(htmlEn).toContain('id="ac-lf-card-quarantine_repair"');
-    expect(htmlEn).toContain("Auto-Repair Station (L1 Rules + L2 Gemini Agent)");
+    expect(htmlEn).toContain("Auto-Repair Station (L1 Rules + L2 Multi-Agent)");
     expect(htmlEn).toContain("Auto-Repair · 3 healed (L1 2 / L2 1)");
     expect(htmlEn).toContain("Ep 03 · biphasic sleep");
     expect(htmlEn).toContain("Subtitle Alignment → AI Voiceover");
     expect(htmlEn).toContain("Healed &amp; Requeued ✓");
+    expect(htmlEn).not.toMatch(/[\u4e00-\u9fff]/);
+    setUiLocale("zh-CN");
+  });
+
+  it("aggregates multi-pass quarantine_repair events per episode, reconciles stale cooldown against live quarantine=0, and filters work orders", () => {
+    const base = buildSampleV3Snapshot();
+    const snap = {
+      ...base,
+      queue_depth: {
+        vault_pending: 5,
+        live_pending: 2,
+        active_leases: 1,
+        quarantined: 1,
+      },
+      quarantined_top: [
+        {
+          episode_key: "acct-alpha:rail_s01:02_private_rail_tod",
+          owner_account_id: "acct-alpha",
+          stage: "srt",
+          fail_count: 2,
+          last_error_code: "subtitle_cue_drift",
+          updated_at: "2026-12-24T08:40:00Z",
+        },
+      ],
+      quarantine_repair: {
+        enabled: true,
+        status: "queued",
+        in_flight: false,
+        last_poll_at: "2026-12-24T08:41:00Z",
+        last_repair_at: "2026-12-24T08:37:00Z",
+        quarantined_active: 1,
+        queued_count: 0,
+        cooldown_retry_count: 1,
+        exhausted_count: 0,
+        repaired_total: 4,
+        repaired_l1_total: 1,
+        repaired_l2_total: 3,
+        failed_total: 2,
+        max_attempts_per_digest: 2,
+        cooldown_sec: 300,
+        recent_events: [
+          {
+            at: "2026-12-24T08:37:00Z",
+            episode_key: "acct-alpha:urban_s02:01_typhoon_window",
+            account_id: "acct-alpha",
+            account_display_name: "旅行中的人类学家",
+            account_display_name_en: "Traveling Anthropologist",
+            series_id: "urban_s02",
+            series_display_name: "看不见的城市底盘 II",
+            item_id: "01_typhoon_window",
+            title: "台风天往玻璃窗贴米字胶带到底有没有用",
+            stage: "cover",
+            retry_stage: "cover",
+            category: "subtitle_typography",
+            tier: "L2_gemini_agent",
+            status: "failed_retry_later",
+            ok: false,
+            attempts: 1,
+            changed_files: [],
+            summary: "agent_made_no_file_changes",
+            summary_en: "agent_made_no_file_changes",
+          },
+          {
+            at: "2026-12-24T07:37:00Z",
+            episode_key: "acct-alpha:urban_s02:01_typhoon_window",
+            account_id: "acct-alpha",
+            series_id: "urban_s02",
+            series_display_name: "看不见的城市底盘 II",
+            item_id: "01_typhoon_window",
+            title: "台风天往玻璃窗贴米字胶带到底有没有用",
+            stage: "srt",
+            retry_stage: "srt",
+            category: "visual_qa_or_composition",
+            tier: "L2_gemini_agent",
+            status: "repaired",
+            ok: true,
+            attempts: 1,
+            changed_files: ["captions.json", "subtitles.srt"],
+            agent_cli: "dsh",
+            agent_model: "deepseek-flash",
+            agent_effort: "high",
+            summary_en: "L2 (dsh:deepseek-flash@high) repaired captions.json, subtitles.srt and passed verification",
+          },
+          {
+            at: "2026-12-24T06:57:00Z",
+            episode_key: "acct-alpha:urban_s02:01_typhoon_window",
+            account_id: "acct-alpha",
+            series_id: "urban_s02",
+            series_display_name: "看不见的城市底盘 II",
+            item_id: "01_typhoon_window",
+            title: "台风天往玻璃窗贴米字胶带到底有没有用",
+            stage: "cover",
+            retry_stage: "audio",
+            category: "deterministic",
+            tier: "L2_gemini_agent",
+            status: "repaired",
+            ok: true,
+            attempts: 1,
+            changed_files: ["urban_s02.season.json"],
+            summary_en: "L2 (deepseek-flash) repaired urban_s02.season.json and passed guardrails (escalated cover -> audio)",
+          },
+          {
+            at: "2026-12-24T08:39:00Z",
+            episode_key: "acct-alpha:rail_s01:02_private_rail_tod",
+            account_id: "acct-alpha",
+            account_display_name: "旅行中的人类学家",
+            account_display_name_en: "Traveling Anthropologist",
+            series_id: "rail_s01",
+            series_display_name: "铁轨与时间",
+            item_id: "02_private_rail_tod",
+            title: "东京涩谷与大阪梅田是怎么被火车公司养出来的",
+            stage: "srt",
+            retry_stage: "srt",
+            category: "subtitle_typography",
+            tier: "L2_gemini_agent",
+            status: "failed_retry_later",
+            ok: false,
+            attempts: 1,
+            changed_files: [],
+            agent_cli: "codex",
+            agent_model: "gpt-6.3-astra",
+            agent_effort: "high",
+            still_quarantined: true,
+            summary_en: "agent_made_no_file_changes",
+          },
+        ],
+      },
+    };
+
+    const lf = normalizeV3SnapshotToLiveFloor(snap as never, "2026-12-24T08:41:05Z")!;
+    const acView: AutoCastView = {
+      ownerEmail: "owner@example.com",
+      overallState: "operational",
+      headline: "ok",
+      subheadline: "ok",
+      staleRunningMinutes: 20,
+      prodSyncMinutes: null,
+      pubSyncMinutes: null,
+      liveFloorSyncSeconds: 5,
+      production: null,
+      publish: null,
+      liveFloor: { ...lf, receivedAt: "2026-12-24T08:41:05Z" },
+      funnel: {
+        totalSeries: 2,
+        plannedEpisodes: 100,
+        sealedEpisodes: 85,
+        liveTotalEpisodes: 78,
+        liveAlignedEpisodes: 60,
+        liveOutdatedEpisodes: 18,
+        stagedPendingPublishEpisodes: 7,
+        localOnlyEpisodes: 15,
+        papercutSealedEpisodes: 85,
+        papercutLiveEpisodes: 78,
+        graduatedSeriesCount: 1,
+      },
+      reconciledSeries: [],
+      upgradeCandidates: [],
+      history: [],
+      deadman: { status: "ok", reason: null, alertSince: null, lastAlertAt: null, lastRecoveryAt: null, recentEvents: [] },
+    };
+
+    setUiLocale("zh-CN");
+    const htmlAll = buildAutoCastLiveFloorHtml(acView, { viewMode: "factory", liveFloorEnabled: true } as never);
+    // 4 raw events across 2 episodes collapse into exactly 2 work-order cards
+    expect((htmlAll.match(/class="ac-lf-qrepair-card /g) || []).length).toBe(2);
+    // Raw developer token agent_made_no_file_changes never leaks onto the card surface
+    expect(htmlAll).not.toContain("agent_made_no_file_changes");
+    // Episode 1 (no longer in quarantined_top) reconciles to Verified & Cleared instead of stale Cooldown Retry
+    expect(htmlAll).toContain("已复验放行 ✓");
+    expect(htmlAll).toContain("DeepSeek · dsh:deepseek-flash@high");
+    expect(htmlAll).toContain("3 次处理流水");
+    // Episode 2 (actively quarantined) shows Cooldown Retry and sorts BEFORE Episode 1
+    expect(htmlAll).toContain("冷却待重试");
+    expect(htmlAll.indexOf("东京涩谷与大阪梅田是怎么被火车公司养出来的")).toBeLessThan(
+      htmlAll.indexOf("台风天往玻璃窗贴米字胶带到底有没有用"),
+    );
+
+    const htmlActiveOnly = buildAutoCastLiveFloorHtml(
+      acView,
+      { viewMode: "factory", liveFloorEnabled: true, liveRepairFilter: "active" } as never,
+    );
+    expect((htmlActiveOnly.match(/class="ac-lf-qrepair-card /g) || []).length).toBe(1);
+    expect(htmlActiveOnly).toContain("东京涩谷与大阪梅田是怎么被火车公司养出来的");
+    expect(htmlActiveOnly).not.toContain("台风天往玻璃窗贴米字胶带到底有没有用");
+
+    setUiLocale("en");
+    const htmlEn = buildAutoCastLiveFloorHtml(acView, { viewMode: "factory", liveFloorEnabled: true } as never);
+    expect(htmlEn).toContain("Verified &amp; Cleared ✓");
+    expect(htmlEn).toContain("Cooldown Retry");
+    expect(htmlEn).toContain("Codex · codex:gpt-6.3-astra@high");
+    expect(htmlEn).not.toContain("agent_made_no_file_changes");
     expect(htmlEn).not.toMatch(/[\u4e00-\u9fff]/);
     setUiLocale("zh-CN");
   });

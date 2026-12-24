@@ -2340,6 +2340,11 @@ export interface AutoCastV3QuarantineRepairEvent {
   changed_files?: string[];
   summary?: string;
   summary_en?: string;
+  repair_profile?: string;
+  agent_cli?: string;
+  agent_model?: string;
+  agent_effort?: string;
+  still_quarantined?: boolean;
 }
 
 export interface AutoCastV3QuarantineRepair {
