@@ -1282,6 +1282,10 @@ function resolveV3Health(v3: AutoCastV3DashboardSnapshot): {
   subheadlineEn: string;
   reasons: string[];
 } {
+  const autoRepairHandlingQuarantines =
+    Boolean(v3.quarantine_repair?.enabled) &&
+    Number(v3.quarantine_repair?.quarantined_active ?? v3.conservation_check?.quarantined_count ?? 0) > 0 &&
+    Number(v3.quarantine_repair?.exhausted_count ?? 0) === 0;
   if (v3.health) {
     const rawState: string = v3.health.state;
     const state: HealthState =
@@ -1292,14 +1296,20 @@ function resolveV3Health(v3: AutoCastV3DashboardSnapshot): {
           : rawState === "outage"
             ? "outage"
             : "unknown";
-    if (state !== "unknown") {
+    const reasons = Array.isArray(v3.health.reasons) ? v3.health.reasons : [];
+    const onlyAutoHealingQuarantine =
+      autoRepairHandlingQuarantines &&
+      state === "outage" &&
+      reasons.length === 1 &&
+      reasons[0] === "quarantined_episodes";
+    if (state !== "unknown" && !onlyAutoHealingQuarantine) {
       return {
         state,
         headline: v3.health.headline,
         headlineEn: v3.health.headline_en || v3.health.headline,
         subheadline: v3.health.subheadline,
         subheadlineEn: v3.health.subheadline_en || v3.health.subheadline,
-        reasons: Array.isArray(v3.health.reasons) ? v3.health.reasons : [],
+        reasons,
       };
     }
   }
@@ -1314,7 +1324,7 @@ function resolveV3Health(v3: AutoCastV3DashboardSnapshot): {
       reasons: ["invariant_drift"],
     };
   }
-  if (cc.quarantined_count > 0) {
+  if (cc.quarantined_count > 0 && !autoRepairHandlingQuarantines) {
     return {
       state: "outage",
       headline: `隔离区存在 ${cc.quarantined_count} 集异常剧集待复核`,
@@ -2897,8 +2907,14 @@ export function normalizeV3SnapshotToLiveFloor(
     bnByStage.set(b.stageNorm, arr);
   }
 
+  const suppressAutoHealingQuarantineAlert =
+    Boolean(snap.quarantine_repair?.enabled) &&
+    Number(snap.quarantine_repair?.quarantined_active ?? snap.conservation_check?.quarantined_count ?? 0) > 0 &&
+    Number(snap.quarantine_repair?.exhausted_count ?? 0) === 0;
   const mappedAlerts: AutoCastLiveFloorAlert[] = [
-    ...(Array.isArray(snap.alerts) ? snap.alerts : []).map((a) => ({
+    ...(Array.isArray(snap.alerts) ? snap.alerts : [])
+      .filter((a) => !(suppressAutoHealingQuarantineAlert && a.code === "quarantined_episodes"))
+      .map((a) => ({
       id: String(a.code || "v3_alert"),
       level: (a.level === "critical" ? "critical" : a.level === "warn" ? "warn" : "ok") as AutoCastLiveFloorAlert["level"],
       title: replaceInternalActionTerms(String(a.title || a.code || "Status"), "zh"),
