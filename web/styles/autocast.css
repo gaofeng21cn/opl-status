@@ -4026,6 +4026,30 @@ html[data-theme="dark"] .ac-lf-slot-pill.is-voice {
   white-space: nowrap;
 }
 
+.ac-lf-plugin-pill.is-ready {
+  border-color: color-mix(in srgb, #10b981 36%, var(--border));
+}
+
+.ac-lf-plugin-pill.is-lag {
+  border-color: color-mix(in srgb, #f59e0b 55%, var(--border));
+  background: color-mix(in srgb, #f59e0b 10%, var(--bg-card));
+}
+
+.ac-lf-plugin-pill.is-lag em {
+  font-style: normal;
+  font-weight: 700;
+  color: #b45309;
+}
+
+[data-theme="dark"] .ac-lf-plugin-pill.is-lag em {
+  color: #fcd34d;
+}
+
+.ac-lf-plugin-pill.is-standby {
+  color: var(--text-muted);
+  border-style: dashed;
+}
+
 .ac-lf-se-foot {
   font-size: 10.5px;
   color: var(--text-muted);

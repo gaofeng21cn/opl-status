@@ -936,6 +936,10 @@ function buildNodeProtocolTooltipLines(n: AutoCastLiveFloorNode): string[] {
       lines.push(tr(`分账号素材库版本：${scopedAssets.join(" · ")}`, `Account asset packs: ${scopedAssets.join(" · ")}`));
     }
   }
+  if (n.stagePlugins && Object.keys(n.stagePlugins).length > 0) {
+    const pluginPairs = Object.entries(n.stagePlugins).map(([k, v]) => `${k}=v${v}`);
+    lines.push(tr(`舞台插件：${pluginPairs.join(" · ")}`, `Stage plugins: ${pluginPairs.join(" · ")}`));
+  }
   if (n.versionFenceState === "lagging" && (n.laggingSubEngines?.length ?? 0) > 0) {
     lines.push(tr(`版本栅栏拦截项：${n.laggingSubEngines!.join(", ")}`, `Version fence lagging: ${n.laggingSubEngines!.join(", ")}`));
   }
@@ -4075,6 +4079,25 @@ function resolveSurgicalActionUiMeta(
   }
 }
 
+function resolveStagePluginLabel(pluginId: string, summary?: { labelZh?: string; labelEn?: string }): string {
+  switch (pluginId) {
+    case "papercut_theatre":
+      return enSafe(summary?.labelZh, summary?.labelEn, tr("立体剪纸", "Papercut"));
+    case "motion_editorial":
+      return enSafe(summary?.labelZh, summary?.labelEn, tr("信息杂志", "Editorial"));
+    case "manim_mechanism":
+      return enSafe(summary?.labelZh, summary?.labelEn, tr("Manim 动力学", "Manim"));
+    case "three_npr_3d":
+      return enSafe(summary?.labelZh, summary?.labelEn, tr("3D 剖面", "3D NPR"));
+    case "stage_chrome":
+      return enSafe(summary?.labelZh, summary?.labelEn, tr("舞台外框", "Chrome"));
+    case "paper_theatre":
+      return enSafe(summary?.labelZh, summary?.labelEn, tr("早期纸剧场", "Paper Legacy"));
+    default:
+      return enSafe(summary?.labelZh || pluginId, summary?.labelEn || pluginId, pluginId);
+  }
+}
+
 function buildV3SubEngineEditionPanelHtml(
   ac: AutoCastView,
   lf: AutoCastStoredLiveFloorSnapshot,
@@ -4159,6 +4182,54 @@ function buildV3SubEngineEditionPanelHtml(
         .map(([sv, c]) => `<span class="ac-lf-semver-pill mono tabular">${esc(`v${sv} · ${c}`)}</span>`)
         .join("");
 
+      let headerBadgeText = latestBadge;
+      let headerBadgeTitle = tr("最新引擎目标版本", "Latest Target SemVer");
+      let pillsContentHtml = semverPillsHtml || `<span class="ac-lf-semver-pill mono tabular">${esc(latestBadge)}</span>`;
+
+      if (engId === "stage_engine" && entry?.stagePlugins && Object.keys(entry.stagePlugins).length > 0) {
+        const spMap = entry.stagePlugins;
+        const orderedIds: string[] = [];
+        const seenIds = new Set<string>();
+        for (const pid of entry.stagePluginsOrder || []) {
+          if (pid in spMap && !seenIds.has(pid)) {
+            orderedIds.push(pid);
+            seenIds.add(pid);
+          }
+        }
+        for (const pid of Object.keys(spMap).sort()) {
+          if (!seenIds.has(pid)) {
+            orderedIds.push(pid);
+            seenIds.add(pid);
+          }
+        }
+        const activePlugins = orderedIds.map((pid) => spMap[pid]!).filter((p) => Number(p.episodeCount || 0) > 0);
+        const standbyPlugins = orderedIds.map((pid) => spMap[pid]!).filter((p) => Number(p.episodeCount || 0) === 0);
+        if (activePlugins.length > 0) {
+          if (activePlugins.length > 1) {
+            headerBadgeText = tr(`${activePlugins.length} 插件`, `${activePlugins.length} plugins`);
+            headerBadgeTitle = activePlugins
+              .map((p) => `${resolveStagePluginLabel(p.pluginId, p)} v${p.latestSemver}`)
+              .join(" · ");
+          }
+          const activePills = activePlugins
+            .map((p) => {
+              const pLabel = resolveStagePluginLabel(p.pluginId, p);
+              const domVer = p.dominantSemver || p.latestSemver;
+              const isLag = Number(p.laggingCount || 0) > 0;
+              const floorTxt = p.requiredFloorSemver ? ` (floor v${p.requiredFloorSemver})` : "";
+              const tip = `${pLabel} [${p.pluginId}] · v${domVer}${floorTxt} · ${tr(`${p.readyCount}/${p.episodeCount} 达标`, `${p.readyCount}/${p.episodeCount} ready`)}`;
+              const lagEm = isLag ? ` <em>${esc(tr(`待升 ${p.laggingCount}`, `${p.laggingCount} lag`))}</em>` : "";
+              return `<span class="ac-lf-semver-pill ac-lf-plugin-pill ${isLag ? "is-lag" : "is-ready"} mono tabular" data-stage-plugin="${esc(p.pluginId)}" title="${esc(tip)}">${esc(`${pLabel} v${domVer} · ${p.episodeCount}`)}${lagEm}</span>`;
+            })
+            .join("");
+          const standbyPill =
+            standbyPlugins.length > 0
+              ? `<span class="ac-lf-semver-pill ac-lf-plugin-pill is-standby tabular" data-stage-plugins-standby="${standbyPlugins.length}" title="${esc(standbyPlugins.map((p) => `${resolveStagePluginLabel(p.pluginId, p)} v${p.latestSemver}`).join(" · "))}">${esc(tr(`+${standbyPlugins.length} 插件就绪`, `+${standbyPlugins.length} ready`))}</span>`
+              : "";
+          pillsContentHtml = `${activePills}${standbyPill}`;
+        }
+      }
+
       return `
         <article class="ac-lf-subengine-card ${lagC === 0 ? "is-ready" : "is-lagging"}" data-sub-engine="${esc(engId)}">
           <div class="ac-lf-se-top">
@@ -4166,7 +4237,7 @@ function buildV3SubEngineEditionPanelHtml(
               <strong class="ac-lf-se-name">${esc(ui.label)}</strong>
               <span class="ac-lf-se-id mono">${esc(engId)}</span>
             </div>
-            <span class="ac-lf-se-latest mono tabular" title="${esc(tr("最新引擎目标版本", "Latest Target SemVer"))}">${esc(latestBadge)}</span>
+            <span class="ac-lf-se-latest mono tabular" title="${esc(headerBadgeTitle)}">${esc(headerBadgeText)}</span>
           </div>
           <div class="ac-lf-se-waterline">
             <div class="ac-lf-se-counts tabular">
@@ -4178,7 +4249,7 @@ function buildV3SubEngineEditionPanelHtml(
             </div>
           </div>
           <div class="ac-lf-semver-pills">
-            ${semverPillsHtml || `<span class="ac-lf-semver-pill mono tabular">${esc(latestBadge)}</span>`}
+            ${pillsContentHtml}
           </div>
           <div class="ac-lf-se-foot">
             <span>${esc(tr("升级路由", "Upgrade Route"))}</span>
@@ -4226,6 +4297,10 @@ function buildV3SubEngineEditionPanelHtml(
               tr(
                 "将每部动画拆分为资产、舞台、配音、字幕、质控、封装六大独立 SemVer 子引擎，精准定位待升级模块，杜绝整片盲目重配音。",
                 "Splits each animation into 6 independent SemVer sub-engines (Asset, Stage, Voice, Subtitle, QA, Packaging) to route upgrades at minimal compute cost without redundant TTS re-voicing.",
+              ),
+              tr(
+                "舞台引擎支持多风格插件并行共存并按各集实际依赖独立判定版本水位，未使用的插件升级不会误伤存量剧集。",
+                "Stage engine hosts parallel style plugins with independent SemVer; lagging checks apply strictly to plugins each episode depends on, avoiding false legacy alerts.",
               ),
               tr(
                 `当前视角：${scopeLabel} · 头排标准 ${headCode} 已达标 ${atHead}/${tot} 集（${headPct}%）`,

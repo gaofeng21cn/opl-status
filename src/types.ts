@@ -1797,6 +1797,7 @@ export interface AutoCastLiveFloorNode {
   slotItems?: AutoCastLiveFloorSlotItem[];
   accountsRuntime?: AutoCastLiveFloorNodeAccountRuntime[];
   subEngines?: Record<string, string>;
+  stagePlugins?: Record<string, string>;
   subprocessMode?: boolean | null;
   hotReloadProtocol?: string | null;
   runtimeManifestSha?: string | null;
@@ -2238,6 +2239,19 @@ export interface AutoCastV3PreprodSnapshot {
   tasks?: AutoCastV3PreprodTask[];
 }
 
+export interface AutoCastV3StagePluginSummary {
+  pluginId: string;
+  labelZh?: string;
+  labelEn?: string;
+  latestSemver: string;
+  requiredFloorSemver?: string;
+  episodeCount: number;
+  readyCount: number;
+  laggingCount: number;
+  dominantSemver?: string;
+  bySemver: Record<string, number>;
+}
+
 export interface AutoCastV3SubEngineSummary {
   engineId: string;
   axisKey?: string;
@@ -2256,6 +2270,8 @@ export interface AutoCastV3SubEngineSummary {
   minSemver?: string;
   maxSemver?: string;
   bySemver: Record<string, number>;
+  stagePluginsOrder?: string[];
+  stagePlugins?: Record<string, AutoCastV3StagePluginSummary>;
 }
 
 export interface AutoCastV3SurgicalActionMeta {

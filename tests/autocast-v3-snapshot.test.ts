@@ -4016,4 +4016,192 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(htmlEn).not.toMatch(/[\u4e00-\u9fff]/);
     setUiLocale("zh-CN");
   });
+
+  it("renders per-plugin stage_plugins pills on stage_engine card and scopes node fence strictly to installed plugins", () => {
+    const raw = buildSampleV3Snapshot();
+    raw.edition_telemetry = {
+      schema: "opl.production_edition_telemetry.v1",
+      generatedAt: "2026-12-24T12:00:00Z",
+      targetEdition: "2.4",
+      targetEditionCode: "Std 2.4",
+      headTargetEdition: "2.8",
+      headTargetEditionCode: "Std 2.8",
+      totalAnimations: 100,
+      vaultAtTargetCount: 100,
+      vaultBelowTargetCount: 0,
+      vaultAtHeadCount: 98,
+      vaultBelowHeadCount: 2,
+      vaultAtHeadPct: 98,
+      vaultByEdition: { "2.8": 98, "2.6": 2 },
+      subEngineUpgradePlanCounts: { no_op: 98, stage_and_film_only: 2 },
+      subEngines: {
+        stage_engine: {
+          engineId: "stage_engine",
+          labelZh: "舞台动画与运镜引擎",
+          labelEn: "2.5D Stage & Camera Engine",
+          latestSemver: "2.7.0",
+          latestSemverLabel: "v2.7.0",
+          requiredFloorSemver: "2.2.0",
+          upgradeCostAction: "stage_and_film_only",
+          totalCount: 100,
+          readyCount: 98,
+          laggingCount: 2,
+          readyPct: 98,
+          bySemver: { "2.7.0": 100 },
+          stagePluginsOrder: [
+            "papercut_theatre",
+            "motion_editorial",
+            "manim_mechanism",
+            "three_npr_3d",
+            "stage_chrome",
+            "paper_theatre",
+          ],
+          stagePlugins: {
+            papercut_theatre: {
+              pluginId: "papercut_theatre",
+              labelZh: "立体剪纸",
+              labelEn: "Papercut",
+              latestSemver: "2.7.0",
+              requiredFloorSemver: "2.2.0",
+              episodeCount: 95,
+              readyCount: 95,
+              laggingCount: 0,
+              dominantSemver: "2.7.0",
+              bySemver: { "2.7.0": 95 },
+            },
+            motion_editorial: {
+              pluginId: "motion_editorial",
+              labelZh: "信息杂志",
+              labelEn: "Editorial",
+              latestSemver: "3.0.0",
+              requiredFloorSemver: "3.0.0",
+              episodeCount: 5,
+              readyCount: 5,
+              laggingCount: 0,
+              dominantSemver: "3.0.0",
+              bySemver: { "3.0.0": 5 },
+            },
+            three_npr_3d: {
+              pluginId: "three_npr_3d",
+              labelZh: "3D 剖面",
+              labelEn: "3D NPR",
+              latestSemver: "3.0.1",
+              requiredFloorSemver: "3.0.1",
+              episodeCount: 4,
+              readyCount: 2,
+              laggingCount: 2,
+              dominantSemver: "3.0.0",
+              bySemver: { "3.0.1": 2, "3.0.0": 2 },
+            },
+            manim_mechanism: {
+              pluginId: "manim_mechanism",
+              labelZh: "Manim 动力学",
+              labelEn: "Manim",
+              latestSemver: "3.0.0",
+              requiredFloorSemver: "3.0.0",
+              episodeCount: 0,
+              readyCount: 0,
+              laggingCount: 0,
+              dominantSemver: "3.0.0",
+              bySemver: {},
+            },
+            stage_chrome: {
+              pluginId: "stage_chrome",
+              labelZh: "舞台外框",
+              labelEn: "Chrome",
+              latestSemver: "3.0.0",
+              requiredFloorSemver: "3.0.0",
+              episodeCount: 0,
+              readyCount: 0,
+              laggingCount: 0,
+              dominantSemver: "3.0.0",
+              bySemver: {},
+            },
+            paper_theatre: {
+              pluginId: "paper_theatre",
+              labelZh: "早期纸剧场",
+              labelEn: "Paper Legacy",
+              latestSemver: "2.2.0",
+              requiredFloorSemver: "1.0.0",
+              episodeCount: 0,
+              readyCount: 0,
+              laggingCount: 0,
+              dominantSemver: "2.2.0",
+              bySemver: {},
+            },
+          },
+        },
+      },
+      accounts: {},
+    };
+    raw.nodes = [
+      {
+        node_id: "WS-NODE-A",
+        role: "render-worker",
+        status: "online",
+        slots: {
+          render_ok: true,
+          render_total: 2,
+          sub_engines: { stage_engine: "2.7.0", subtitle_engine: "2.7.0" },
+          stage_plugins: { papercut_theatre: "2.7.0" },
+        },
+      },
+      {
+        node_id: "WS-NODE-B",
+        role: "render-worker",
+        status: "online",
+        slots: {
+          render_ok: true,
+          render_total: 2,
+          sub_engines: { stage_engine: "2.7.0", subtitle_engine: "2.7.0" },
+          stage_plugins: { papercut_theatre: "2.7.0", three_npr_3d: "3.0.0" },
+        },
+      },
+    ];
+
+    const norm = normalizeV3SnapshotToLiveFloor(raw, "2026-12-24T12:00:05Z")!;
+    const nA = norm.nodes.find((n) => n.nodeId === "WS-NODE-A")!;
+    const nB = norm.nodes.find((n) => n.nodeId === "WS-NODE-B")!;
+    expect(nA.versionFenceState).toBe("aligned");
+    expect(nA.laggingSubEngines).toEqual([]);
+    expect(nB.versionFenceState).toBe("lagging");
+    expect(nB.laggingSubEngines).toEqual(["stage_plugin:three_npr_3d:3.0.0<3.0.1"]);
+
+    const view = { liveFloor: norm, reconciledSeries: [] } as unknown as AutoCastView;
+    setUiLocale("zh-CN");
+    const htmlZh = buildAutoCastLiveFloorHtml(view, {
+      filter: "delivered",
+      search: "",
+      selectedEpisodeKey: null,
+      showPendingQueues: false,
+      notice: "",
+      viewMode: "factory",
+    });
+    expect(htmlZh).toContain(">3 插件<");
+    expect(htmlZh).toContain('data-stage-plugin="papercut_theatre"');
+    expect(htmlZh).toContain("立体剪纸 v2.7.0 · 95");
+    expect(htmlZh).toContain("3D 剖面 v3.0.0 · 4");
+    expect(htmlZh).toContain("待升 2");
+    expect(htmlZh).toContain('data-stage-plugins-standby="3"');
+    expect(htmlZh).toContain("+3 插件就绪");
+    expect(htmlZh).toContain("舞台插件 [3D 剖面] v3.0.0（需 v3.0.1+）");
+
+    setUiLocale("en");
+    const htmlEn = buildAutoCastLiveFloorHtml(view, {
+      filter: "delivered",
+      search: "",
+      selectedEpisodeKey: null,
+      showPendingQueues: false,
+      notice: "",
+      viewMode: "factory",
+    });
+    expect(htmlEn).toContain(">3 plugins<");
+    expect(htmlEn).toContain("Papercut v2.7.0 · 95");
+    expect(htmlEn).toContain("3D NPR v3.0.0 · 4");
+    expect(htmlEn).toContain("2 lag");
+    expect(htmlEn).toContain("+3 ready");
+    expect(htmlEn).toContain("Stage Plugin [3D NPR] v3.0.0 (requires v3.0.1+)");
+    expect(htmlEn).not.toMatch(/[\u4e00-\u9fff]/);
+    setUiLocale("zh-CN");
+  });
 });
