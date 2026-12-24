@@ -1,8 +1,11 @@
 import type {
   AccountSyncSummary,
+  FactoryStageId,
   FactoryStageView,
   FactoryViewModel,
   PublishPulseEvent,
+  RawActionThroughput,
+  RawBottleneck,
   RawDashboardSnapshot,
   RawNode,
   StageStatus,
@@ -18,12 +21,76 @@ const ACTION_LABELS: Record<string, string> = {
   republish_deleted: '重发修复',
   publish_new: '新片首发',
   publish: '新片发布',
+  build_audio: 'AI 配音合成',
+  build_srt: '字幕时间轴对齐',
   build_video: '画面渲染封装',
+  build_cover: '封面质检入库',
   render: '画面渲染封装',
 };
 
 export function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
+}
+
+/**
+ * 统一将 V3 StateHub 动作或阶段标识归一化为 8 工位 ID，杜绝跨工序状态污染。
+ */
+export function normalizeFactoryStageId(raw: string | null | undefined): FactoryStageId | null {
+  const clean = String(raw ?? '').trim().toLowerCase();
+  if (!clean) return null;
+  if (clean === 'research') return 'research';
+  if (clean === 'script' || clean === 'storyboard') return 'script';
+  if (clean === 'assets' || clean === 'asset') return 'assets';
+  if (clean === 'build_audio' || clean === 'audio' || clean === 'tts') return 'audio';
+  if (clean === 'build_srt' || clean === 'srt') return 'srt';
+  if (clean === 'build_video' || clean === 'video' || clean === 'render') return 'video';
+  if (clean === 'build_cover' || clean === 'cover') return 'cover';
+  if (
+    clean === 'publish_new' ||
+    clean === 'swap_video' ||
+    clean === 'swap_cover' ||
+    clean === 'swap_carousel' ||
+    clean === 'republish_deleted' ||
+    clean === 'publish'
+  ) {
+    return 'publish';
+  }
+  return null;
+}
+
+function classifyBottleneckKind(b: RawBottleneck): 'performance' | 'error' | 'capacity' {
+  if (b.kind === 'performance' || b.kind === 'error' || b.kind === 'capacity') return b.kind;
+  const code = String(b.code ?? '').trim().toLowerCase();
+  if (code.startsWith('slow_')) return 'performance';
+  if (code.startsWith('no_online_') || code.startsWith('capacity_')) return 'capacity';
+  return 'error';
+}
+
+/**
+ * 计算单个动作当前仍未恢复的失败剧集数：
+ * - V3 StateHub 已原生追踪 `unresolved_fail_episodes`（瞬态重试在后续 commit/ack 或自愈重置后自动清零）；
+ * - 兼容不含 `unresolved_fail_episodes` 的旧版/合成快照。
+ */
+function countUnresolvedActionFailures(
+  item: RawActionThroughput,
+  snap: RawDashboardSnapshot,
+  quarantinedCount: number,
+): number {
+  if (typeof item.unresolved_fail_episodes === 'number') {
+    return Math.max(0, item.unresolved_fail_episodes);
+  }
+  const rawFailures = Math.max(0, Number(item.failed ?? 0) + Number(item.quarantined ?? 0));
+  if (rawFailures === 0) return 0;
+  const recSuccesses = Number(item.recovered_successes ?? 0);
+  const completions = Number(item.committed ?? 0) + Number(item.published_ack ?? 0);
+  if (
+    quarantinedCount === 0 &&
+    snap.health?.state === 'operational' &&
+    (recSuccesses >= 2 || completions >= 3)
+  ) {
+    return 0;
+  }
+  return rawFailures;
 }
 
 /**
@@ -118,22 +185,90 @@ export function adaptSnapshotToFactory(
 
   const nodes = Array.isArray(snap.nodes) ? snap.nodes : [];
   const lp = snap.throughput?.live_publish;
+  const byAction = snap.throughput?.by_action ?? {};
   const bottlenecks = Array.isArray(snap.bottlenecks) ? snap.bottlenecks : [];
-  const perfBottleneckStages = new Set(
-    bottlenecks
-      .filter((b) => b.kind !== 'error' && b.level !== 'critical' && b.stage)
-      .map((b) => b.stage as string),
-  );
-  const errorBottleneckStages = new Set(
-    bottlenecks
-      .filter((b) => b.kind === 'error' || b.level === 'critical')
-      .map((b) => (b.stage ?? 'video') as string),
-  );
+  const recentEvents = Array.isArray(snap.recent_events) ? snap.recent_events : [];
 
-  const failedTotal = Object.values(snap.throughput?.by_action ?? {}).reduce(
-    (sum, item) => sum + (item.failed ?? 0),
-    0,
-  );
+  const unresolvedByStage = new Map<FactoryStageId, number>();
+  for (const [actionKey, item] of Object.entries(byAction)) {
+    const stageId = normalizeFactoryStageId(actionKey);
+    if (!stageId || !item) continue;
+    const cnt = countUnresolvedActionFailures(item, snap, quarantinedCount);
+    if (cnt > 0) {
+      unresolvedByStage.set(stageId, (unresolvedByStage.get(stageId) ?? 0) + cnt);
+    }
+  }
+
+  const retryStages = new Set<FactoryStageId>();
+  for (const b of bottlenecks) {
+    if (String(b.code ?? '').trim().toLowerCase().startsWith('retry_')) {
+      const st = normalizeFactoryStageId(b.stage);
+      if (st) retryStages.add(st);
+    }
+  }
+
+  const isRecoveredFailBottleneck = (b: RawBottleneck, stageId: FactoryStageId | null): boolean => {
+    const codeLower = String(b.code ?? '').trim().toLowerCase();
+    if (!codeLower.startsWith('fail_') || quarantinedCount > 0) return false;
+    if (stageId && retryStages.has(stageId)) return false;
+    const rawKey = String(b.stage ?? '').trim();
+    const actionTp = byAction[rawKey];
+    if (typeof actionTp?.unresolved_fail_episodes === 'number') {
+      return actionTp.unresolved_fail_episodes === 0;
+    }
+    const recoverySuccessCount =
+      Number(actionTp?.committed ?? 0) + Number(actionTp?.published_ack ?? 0);
+    if (snap.health?.state !== 'operational' || recoverySuccessCount < 3) return false;
+    const stageEvents = recentEvents.filter((ev) => String(ev.action_kind ?? '').trim() === rawKey);
+    if (stageEvents.length === 0) return recentEvents.length > 0;
+    let latestFailMs = -1;
+    let latestOkMs = -1;
+    for (const ev of stageEvents) {
+      const ts = Date.parse(String(ev.created_at ?? ''));
+      const t = Number.isFinite(ts) ? ts : 0;
+      if (ev.event_type === 'failed' || ev.event_type === 'quarantined') {
+        if (t >= latestFailMs) latestFailMs = t;
+      } else if (ev.event_type === 'committed' || ev.event_type === 'published_ack') {
+        if (t >= latestOkMs) latestOkMs = t;
+      }
+    }
+    return !(latestFailMs >= 0 && latestFailMs >= latestOkMs);
+  };
+
+  const perfBottleneckStages = new Set<FactoryStageId>();
+  const errorBottleneckStages = new Set<FactoryStageId>();
+  for (const b of bottlenecks) {
+    const kind = classifyBottleneckKind(b);
+    const stageId = normalizeFactoryStageId(b.stage) ?? (kind === 'error' ? 'video' : null);
+    if (!stageId) continue;
+    if (kind === 'error' || b.level === 'critical') {
+      if (!isRecoveredFailBottleneck(b, stageId)) {
+        errorBottleneckStages.add(stageId);
+      }
+    } else {
+      perfBottleneckStages.add(stageId);
+    }
+  }
+
+  const activeLeases = Array.isArray(snap.active_leases) ? snap.active_leases : [];
+  const activeLeaseCountByStage = new Map<FactoryStageId, number>();
+  for (const lease of activeLeases) {
+    const st = normalizeFactoryStageId(lease.action_kind);
+    if (st) {
+      activeLeaseCountByStage.set(st, (activeLeaseCountByStage.get(st) ?? 0) + 1);
+    }
+  }
+
+  const pendingActionTotals = new Map<FactoryStageId, number>();
+  for (const acc of Object.values(snap.accounts ?? {})) {
+    for (const [ak, val] of Object.entries(acc.action_breakdown ?? {})) {
+      const st = normalizeFactoryStageId(ak);
+      const n = Number(val ?? 0);
+      if (st && n > 0) {
+        pendingActionTotals.set(st, (pendingActionTotals.get(st) ?? 0) + n);
+      }
+    }
+  }
 
   const hubNode = nodes.find((n) => n.slots?.vault?.mounted !== undefined);
   const vaultInfo = hubNode?.slots?.vault ?? snap.vault;
@@ -268,22 +403,38 @@ export function adaptSnapshotToFactory(
       slotsTotal: total,
     };
   });
-  const hasAudioWork = ttsBusy > 0;
-  const audioRatio = ttsTotal > 0 ? ttsBusy / ttsTotal : 0;
+  const activeAudioLeases = activeLeaseCountByStage.get('audio') ?? 0;
+  const ttsEffBusy = ttsBusy > 0 ? ttsBusy : Math.min(ttsTotal, activeAudioLeases);
+  const hasAudioWork = ttsEffBusy > 0 || activeAudioLeases > 0;
+  const audioRatio = ttsTotal > 0 ? clamp(ttsEffBusy / ttsTotal, 0, 1) : 0;
   const hasAudioPerfBottleneck = perfBottleneckStages.has('audio');
-  const audBaseStatus: StageStatus = errorBottleneckStages.has('audio')
-    ? 'error'
-    : !hasAudioWork
-      ? 'idle'
-      : hasAudioPerfBottleneck || audioRatio >= 0.85
-        ? 'busy'
-        : 'active';
-  const audL = applyLoad(audBaseStatus, hasAudioWork ? audioRatio : 0);
+  const audBaseStatus: StageStatus =
+    errorBottleneckStages.has('audio') || (unresolvedByStage.get('audio') ?? 0) > 0
+      ? 'error'
+      : !hasAudioWork
+        ? 'idle'
+        : hasAudioPerfBottleneck || audioRatio >= 0.85
+          ? 'busy'
+          : 'active';
+  const audL = applyLoad(audBaseStatus, hasAudioWork ? Math.max(audioRatio, 0.35) : 0);
+
+  // ⑥ 渲染节点统计先计算，供第 5 步字幕对齐与第 6 步画面渲染共享真实在线活跃度
+  const renderNodes = nodes.filter((n) => (n.capabilities ?? []).includes('render'));
+  const renderBusy = renderNodes.reduce((s, n) => s + Number(n.slots?.render_busy ?? 0), 0);
+  const renderTotal = renderNodes.reduce((s, n) => s + Number(n.slots?.render_total ?? 1), 0);
+  const renderOnlineSlots = renderNodes
+    .filter((n) => n.status === 'online')
+    .reduce((s, n) => s + Number(n.slots?.render_total ?? 1), 0);
 
   // ⑤ 字幕时间轴对齐
   const srtNodes = nodes.filter((n) => (n.capabilities ?? []).includes('srt'));
+  const activeSrtLeases = activeLeaseCountByStage.get('srt') ?? 0;
+  const pendingBuildSrt = pendingActionTotals.get('srt') ?? 0;
   const srtActiveHint =
-    ttsBusy > 0 || (snap.throughput?.by_action?.srt?.committed ?? 0) > 0;
+    activeSrtLeases > 0 ||
+    ttsBusy > 0 ||
+    (pendingBuildSrt > 0 && renderBusy > 0) ||
+    (byAction.srt?.committed ?? 0) > 0;
   const srtWorkstations: WorkstationItem[] = srtNodes.map((n) => {
     const meta = formatNodeMeta(n);
     const online = n.status === 'online';
@@ -306,20 +457,15 @@ export function adaptSnapshotToFactory(
       slotsTotal: 1,
     };
   });
-  const srtBaseStatus: StageStatus = errorBottleneckStages.has('srt')
-    ? 'error'
-    : srtActiveHint
-      ? 'active'
-      : 'idle';
+  const srtBaseStatus: StageStatus =
+    errorBottleneckStages.has('srt') || (unresolvedByStage.get('srt') ?? 0) > 0
+      ? 'error'
+      : srtActiveHint
+        ? 'active'
+        : 'idle';
   const srtL = applyLoad(srtBaseStatus, srtActiveHint ? 0.52 : 0);
 
-  // ⑥ 画面渲染封装：核心修复——0 活跃槽且 0 入库积压时必为 idle（绝不因历史窗口均耗而标高负载/1.65x）
-  const renderNodes = nodes.filter((n) => (n.capabilities ?? []).includes('render'));
-  const renderBusy = renderNodes.reduce((s, n) => s + Number(n.slots?.render_busy ?? 0), 0);
-  const renderTotal = renderNodes.reduce((s, n) => s + Number(n.slots?.render_total ?? 1), 0);
-  const renderOnlineSlots = renderNodes
-    .filter((n) => n.status === 'online')
-    .reduce((s, n) => s + Number(n.slots?.render_total ?? 1), 0);
+  // ⑥ 画面渲染封装：0 活跃槽且 0 入库积压时必为 idle（绝不因历史窗口均耗而标高负载/1.65x）
   const renderWorkstations: WorkstationItem[] = renderNodes.map((n) => {
     const meta = formatNodeMeta(n);
     const busy = Number(n.slots?.render_busy ?? 0);
@@ -375,11 +521,13 @@ export function adaptSnapshotToFactory(
       : renderTotal > 0
         ? renderBusy / renderTotal
         : 0;
-  const hasVideoWork = renderBusy > 0 || vaultPendingCount > 0;
-  const hasVideoPerfBottleneck =
-    perfBottleneckStages.has('video') || perfBottleneckStages.has('build_video');
+  const hasVideoWork =
+    renderBusy > 0 || (activeLeaseCountByStage.get('video') ?? 0) > 0 || vaultPendingCount > 0;
+  const hasVideoPerfBottleneck = perfBottleneckStages.has('video');
   const vidBaseStatus: StageStatus =
-    errorBottleneckStages.has('video') || quarantinedCount > 0
+    errorBottleneckStages.has('video') ||
+    (unresolvedByStage.get('video') ?? 0) > 0 ||
+    quarantinedCount > 0
       ? 'error'
       : !hasVideoWork
         ? 'idle'
@@ -398,24 +546,41 @@ export function adaptSnapshotToFactory(
   const vaultMounted = vaultInfo?.mounted ?? true;
   const freeTib = vaultInfo?.free_tib;
   const totalTib = vaultInfo?.total_tib;
-  const covBaseStatus: StageStatus = !vaultMounted
-    ? 'error'
-    : vaultPendingCount > 0
-      ? vaultPendingCount > 20
-        ? 'busy'
-        : 'active'
-      : 'idle';
+  const covBaseStatus: StageStatus =
+    !vaultMounted ||
+    errorBottleneckStages.has('cover') ||
+    (unresolvedByStage.get('cover') ?? 0) > 0
+      ? 'error'
+      : vaultPendingCount > 0
+        ? vaultPendingCount > 20
+          ? 'busy'
+          : 'active'
+        : 'idle';
   const covL = applyLoad(
     covBaseStatus,
     vaultPendingCount > 0 ? clamp(0.35 + vaultPendingCount / 40, 0.35, 0.95) : 0,
   );
 
-  // ⑧ 平台发布与同步
+  // ⑧ 平台发布与同步：严格仅依据发布工序自身的未恢复失败/发布节点故障判定 error，绝不混入上游配音/字幕/渲染重试计数
+  const pubNodes = nodes.filter(
+    (n) =>
+      String(n.role ?? '').toLowerCase().includes('publisher') ||
+      (n.capabilities ?? []).includes('publisher') ||
+      String(n.node_id ?? '').toLowerCase().startsWith('pub-'),
+  );
+  const pubPrimaryNode = pubNodes[0];
+  const hasPublisherOutage =
+    Boolean(snap.health?.reasons?.includes('publisher_offline')) ||
+    pubNodes.some((n) => n.status === 'error' || n.status === 'failed');
+  const pubUnresolvedFailures = unresolvedByStage.get('publish') ?? 0;
+
   const ratePerHour = Number(lp?.rate_per_hour ?? 0);
   const isActivelySyncing =
-    override !== null ? override > 0.02 : Boolean(lp?.is_actively_syncing);
+    override !== null
+      ? override > 0.02
+      : Boolean(lp?.is_actively_syncing) || (activeLeaseCountByStage.get('publish') ?? 0) > 0;
   const pubBaseStatus: StageStatus =
-    failedTotal > 0 || errorBottleneckStages.has('publish')
+    pubUnresolvedFailures > 0 || errorBottleneckStages.has('publish') || hasPublisherOutage
       ? 'error'
       : !isActivelySyncing
         ? 'idle'
@@ -439,27 +604,50 @@ export function adaptSnapshotToFactory(
         ? Number((3600 / pubEffRate).toFixed(1))
         : null
       : (lp?.median_sec_per_item ?? null);
+  const inPlaceTargetCount =
+    typeof lp?.in_place_pending_count === 'number' && lp.in_place_pending_count > 0
+      ? lp.in_place_pending_count
+      : pendingSyncCount;
   const pubEffEta =
-    pubEffRate > 0 && pendingSyncCount > 0
-      ? Number((pendingSyncCount / pubEffRate).toFixed(1))
-      : (lp?.eta_hours ?? null);
+    override === null && typeof lp?.eta_hours === 'number'
+      ? lp.eta_hours
+      : pubEffRate > 0 && inPlaceTargetCount > 0
+        ? Number((inPlaceTargetCount / pubEffRate).toFixed(1))
+        : (lp?.eta_hours ?? null);
+
+  const pubProfileCap = Math.max(
+    2,
+    Number(pubPrimaryNode?.slots?.publish_profiles ?? accounts.length),
+  );
+  const accountsRuntimeMap = pubPrimaryNode?.slots?.accounts_runtime ?? {};
 
   const pubWorkstations: WorkstationItem[] = accounts.map((acc, idx) => {
     const isLatest = lp?.last_ack_account_id === acc.accountId;
+    const rt = accountsRuntimeMap[acc.accountId];
+    const dispatchLower = String(rt?.dispatch_state ?? '').toLowerCase();
+    const isRuntimeExecuting =
+      dispatchLower.startsWith('executing:') ||
+      dispatchLower.startsWith('editing_live') ||
+      dispatchLower.startsWith('publishing');
+    const withinProfileWindow = idx < pubProfileCap || Boolean(rt?.logged_in_verified);
     const channelActive =
       override !== null
-        ? override > 0.02 && idx < 2
-        : isActivelySyncing && (isLatest || acc.pendingCount > 0) && idx < 2;
+        ? override > 0.02 && withinProfileWindow
+        : isRuntimeExecuting ||
+          (isActivelySyncing && (isLatest || acc.pendingCount > 0) && withinProfileWindow);
     return {
       id: `pub-ch-${acc.accountId}`,
       name: `${acc.displayName} 通道`,
-      role: idx < 2 ? '独立发布浏览器窗口' : '队列排期通道',
-      status: channelActive
-        ? override !== null && override >= 0.85
-          ? 'busy'
-          : 'active'
-        : 'idle',
-      loadPct: channelActive ? (isLatest ? 82 : 54) : 0,
+      role: withinProfileWindow ? '独立发布浏览器窗口' : '队列排期通道',
+      status:
+        pubL.status === 'error' && hasPublisherOutage
+          ? 'error'
+          : channelActive
+            ? override !== null && override >= 0.85
+              ? 'busy'
+              : 'active'
+            : 'idle',
+      loadPct: channelActive ? (isRuntimeExecuting || isLatest ? 82 : 54) : 0,
       detail: `已同步 ${acc.syncedCount}/${acc.activeCount} · 待发 ${acc.pendingCount} 集`,
       slotsUsed: channelActive ? 1 : 0,
       slotsTotal: 1,
@@ -608,13 +796,13 @@ export function adaptSnapshotToFactory(
       busyness: audL.busy,
       flowSpeed: computeFlowSpeed(audL.status, audL.busy),
       tokenCount: computeTokenCount(audL.status, audL.busy),
-      queuedCount: 0,
-      doneCount: totalActive,
+      queuedCount: pendingActionTotals.get('audio') ?? 0,
+      doneCount: totalActive - (pendingActionTotals.get('audio') ?? 0),
       totalCount: totalActive,
       headlineMetric:
         audL.status === 'idle'
           ? '当前待命'
-          : `${override !== null ? Math.max(1, Math.round(override * ttsTotal)) : ttsBusy}/${ttsTotal} 槽运行`,
+          : `${override !== null ? Math.max(1, Math.round(override * ttsTotal)) : Math.max(1, ttsEffBusy)}/${ttsTotal} 槽运行`,
       subMetric:
         audL.status === 'idle' && hasAudioPerfBottleneck
           ? `当前空闲 · 近 60 分钟窗口曾有耗时偏高`
@@ -633,11 +821,11 @@ export function adaptSnapshotToFactory(
       busyness: srtL.busy,
       flowSpeed: computeFlowSpeed(srtL.status, srtL.busy),
       tokenCount: computeTokenCount(srtL.status, srtL.busy),
-      queuedCount: 0,
-      doneCount: totalActive,
+      queuedCount: pendingBuildSrt,
+      doneCount: totalActive - pendingBuildSrt,
       totalCount: totalActive,
       headlineMetric: srtL.status === 'idle' ? '全部对齐' : '实时对齐中',
-      subMetric: `${totalActive}/${totalActive} 集通过字幕校验`,
+      subMetric: `${totalActive - pendingBuildSrt}/${totalActive} 集通过字幕校验`,
       activeTitle: srtL.status === 'idle' ? null : '正在校准双语字幕与节奏切点',
       workstations: srtWorkstations,
     },
@@ -729,7 +917,7 @@ export function adaptSnapshotToFactory(
       phase: 'production',
       label: '平台发布与同步',
       shortLabel: '发布同步',
-      description: '通过独立发布工作站双账号并行同步视频、封面与合规文案。',
+      description: '通过独立发布工作站多账号并行同步视频、图文、封面与合规文案。',
       status: pubL.status,
       busyness: pubL.busy,
       flowSpeed: computeFlowSpeed(pubL.status, pubL.busy),
@@ -738,11 +926,15 @@ export function adaptSnapshotToFactory(
       doneCount: syncedCount,
       totalCount: totalActive,
       headlineMetric:
-        pubL.status === 'idle'
-          ? `待发 ${pendingSyncCount} 集`
-          : `${pubEffRate.toFixed(1)} 篇/时`,
+        pubL.status === 'error'
+          ? hasPublisherOutage
+            ? '发布站离线'
+            : `待排查 ${Math.max(1, pubUnresolvedFailures)} 项`
+          : pubL.status === 'idle'
+            ? `待发 ${pendingSyncCount} 集`
+            : `${pubEffRate.toFixed(1)} 篇/时`,
       subMetric:
-        pubEffEta !== null && pubL.status !== 'idle'
+        pubEffEta !== null && pubL.status !== 'idle' && pubL.status !== 'error'
           ? `中位 ${Math.round(pubEffMedian ?? 55)}s/篇 · 预计 ${pubEffEta.toFixed(1)}h`
           : `已同步 ${syncedCount}/${totalActive} 集`,
       activeTitle: lp?.last_ack_title ?? null,
@@ -750,7 +942,7 @@ export function adaptSnapshotToFactory(
     },
   ];
 
-  const recentPulses: PublishPulseEvent[] = (snap.recent_events ?? [])
+  const recentPulses: PublishPulseEvent[] = recentEvents
     .slice(0, 6)
     .map((ev, i) => {
       const accId = ev.account_id ?? sortedAccounts[0]?.account_id ?? 'channel-a';
@@ -780,17 +972,21 @@ export function adaptSnapshotToFactory(
 
   // 仅当瓶颈对应环节此刻确有活跃/高负载工作时才在顶部显示实时瓶颈条（杜绝“空闲却报高负载”的矛盾）
   const activeBottleneck = bottlenecks.find((b) => {
-    if (b.kind === 'error') return false;
-    const mappedId = b.stage === 'build_video' ? 'video' : b.stage;
+    if (classifyBottleneckKind(b) === 'error') return false;
+    const mappedId = normalizeFactoryStageId(b.stage);
     if (!mappedId) return activeStages.length > 0;
     const st = stages.find((s) => s.id === mappedId);
     return st ? st.status !== 'idle' : false;
   });
 
+  const unresolvedFailedTotal = [...unresolvedByStage.values()].reduce(
+    (sum, n) => sum + n,
+    0,
+  );
   const errorCount =
     quarantinedCount +
     complianceBlocked +
-    failedTotal +
+    unresolvedFailedTotal +
     stages.filter((s) => s.status === 'error').length;
 
   return {
@@ -803,7 +999,7 @@ export function adaptSnapshotToFactory(
     ratePerHour: pubEffRate,
     medianSecPerItem: pubEffMedian,
     etaHours: pubEffEta,
-    isActivelySyncing: pubL.status !== 'idle',
+    isActivelySyncing: pubL.status !== 'idle' && pubL.status !== 'error',
     overallBusyness,
     globalFlowSpeed,
     accounts,

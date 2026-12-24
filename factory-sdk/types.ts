@@ -19,8 +19,17 @@ export interface RawVaultInfo {
   free_tib?: number | null;
 }
 
+export interface RawAccountRuntimeInfo {
+  dispatch_state?: string;
+  current_item?: string | null;
+  logged_in_verified?: boolean;
+  cooldown_state?: string;
+  live_edits_verified_in_session?: number;
+}
+
 export interface RawNodeSlots {
   publish_profiles?: number;
+  publish_busy?: number;
   idle_render_total?: number;
   outbox_pending?: number;
   render_ok?: boolean;
@@ -49,6 +58,7 @@ export interface RawNodeSlots {
   render_manifest_sha256?: string;
   paper_theatre_sha256?: string;
   sub_engines?: Record<string, string>;
+  accounts_runtime?: Record<string, RawAccountRuntimeInfo>;
   vault?: RawVaultInfo;
   [key: string]: unknown;
 }
@@ -105,6 +115,7 @@ export interface RawAccountBreakdown {
   live_pending_count: number;
   quarantined_count?: number;
   blocked_compliance_count?: number;
+  warmup_daily_cap?: number | null;
   action_breakdown?: Record<string, number>;
 }
 
@@ -124,6 +135,7 @@ export interface RawLivePublish {
   last_ack_action_kind?: string | null;
   last_ack_action_label?: string | null;
   eta_hours?: number | null;
+  in_place_pending_count?: number;
   synced_count?: number;
   total_count?: number;
   pending_count?: number;
@@ -140,9 +152,44 @@ export interface RawBottleneck {
   metric_value?: number | null;
 }
 
+export interface RawActionThroughput {
+  committed?: number;
+  failed?: number;
+  quarantined?: number;
+  published_ack?: number;
+  avg_duration_ms?: number | null;
+  avg_rtf?: number | null;
+  last_failed_at?: string | null;
+  recovered_successes?: number;
+  unresolved_fail_episodes?: number;
+}
+
+export interface RawActiveLease {
+  lease_id?: string;
+  episode_key?: string;
+  account_id?: string;
+  action_kind?: string;
+  worker_node?: string;
+  heartbeat_at?: string;
+  expires_at?: string;
+}
+
 export interface RawDashboardSnapshot {
   generated_at?: string;
   invariants_ok?: boolean;
+  health?: {
+    state?: string;
+    headline?: string;
+    subheadline?: string;
+    reasons?: string[];
+  };
+  activity?: {
+    last_committed_at?: string | null;
+    last_published_ack_at?: string | null;
+    publisher_online?: boolean;
+    publisher_last_seen_at?: string | null;
+    publisher_node_count?: number;
+  };
   conservation_check: {
     total_active: number;
     aligned_count: number;
@@ -169,6 +216,7 @@ export interface RawDashboardSnapshot {
       series_display_name?: string;
     }>;
   };
+  active_leases?: RawActiveLease[];
   throughput: {
     window_min?: number;
     committed_stages?: number;
@@ -177,16 +225,7 @@ export interface RawDashboardSnapshot {
     sealed_ep_per_hour?: number | null;
     stages_per_hour?: number | null;
     active_burst_min?: number | null;
-    by_action?: Record<
-      string,
-      {
-        committed?: number;
-        failed?: number;
-        published_ack?: number;
-        avg_duration_ms?: number | null;
-        avg_rtf?: number | null;
-      }
-    >;
+    by_action?: Record<string, RawActionThroughput>;
     live_publish?: RawLivePublish;
   };
   accounts: Record<string, RawAccountBreakdown>;

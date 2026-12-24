@@ -2,7 +2,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { adaptSnapshotToFactory, computeFlowSpeed } from "../factory-3d/src/data/adapter.ts";
+import {
+  adaptSnapshotToFactory,
+  computeFlowSpeed,
+  normalizeFactoryStageId,
+} from "../factory-3d/src/data/adapter.ts";
 import { DEMO_BASE_SNAPSHOT } from "../factory-3d/src/data/fallbackSnapshot.ts";
 import { SCENE_PRESETS } from "../factory-3d/src/data/presets.ts";
 import {
@@ -40,6 +44,149 @@ describe("AutoCast 3D Workshop adapter, spline conveyor & static asset routing",
     const canonicalVm = adaptSnapshotToFactory(liveCanonicalSnap, { sourceLabel: "统一命名" });
     const renderNames = canonicalVm.stages[5]!.workstations.map((w) => w.name);
     expect(renderNames).toEqual(["Mac Mini M5 Pro", "WS-4090", "MacBook Pro Core i9"]);
+  });
+
+  it("does not misattribute recovered upstream build_srt retries to step 8 publish and preserves 3-account publish parity", () => {
+    expect(normalizeFactoryStageId("build_srt")).toBe("srt");
+    expect(normalizeFactoryStageId("swap_carousel")).toBe("publish");
+    expect(normalizeFactoryStageId("publish_new")).toBe("publish");
+
+    const snap = JSON.parse(JSON.stringify(DEMO_BASE_SNAPSHOT));
+    snap.health = { state: "operational", reasons: [] };
+    snap.conservation_check = {
+      total_active: 3091,
+      aligned_count: 1955,
+      vault_pending_count: 467,
+      live_pending_count: 669,
+      quarantined_count: 0,
+      blocked_compliance_count: 0,
+      ok: true,
+    };
+    snap.queue_depth = {
+      vault_pending: 467,
+      live_pending: 669,
+      active_leases: 5,
+      quarantined: 0,
+    };
+    snap.accounts = {
+      "channel-a": {
+        account_id: "channel-a",
+        display_name: "频道 A",
+        total_active: 1471,
+        aligned_count: 1120,
+        vault_pending_count: 210,
+        live_pending_count: 141,
+      },
+      "channel-b": {
+        account_id: "channel-b",
+        display_name: "频道 B",
+        total_active: 1120,
+        aligned_count: 725,
+        vault_pending_count: 187,
+        live_pending_count: 208,
+      },
+      "channel-c": {
+        account_id: "channel-c",
+        display_name: "频道 C",
+        total_active: 500,
+        aligned_count: 110,
+        vault_pending_count: 70,
+        live_pending_count: 320,
+      },
+    };
+    snap.nodes[0] = {
+      node_id: "pub-03",
+      role: "publisher+render-worker",
+      status: "online",
+      capabilities: ["publisher", "render"],
+      slots: {
+        publish_profiles: 3,
+        publish_busy: 1,
+        outbox_pending: 0,
+        render_ok: true,
+        render_busy: 0,
+        render_total: 2,
+        accounts_runtime: {
+          "channel-a": { dispatch_state: "executing:swap_carousel:channel-a:s01:01", logged_in_verified: true },
+          "channel-b": { dispatch_state: "idle", logged_in_verified: true },
+          "channel-c": { dispatch_state: "idle", logged_in_verified: true },
+        },
+      },
+    };
+    snap.throughput.by_action = {
+      build_audio: { committed: 56, failed: 0, quarantined: 0, unresolved_fail_episodes: 0 },
+      build_srt: {
+        committed: 54,
+        failed: 10,
+        quarantined: 0,
+        last_failed_at: "2026-12-24T04:00:50Z",
+        recovered_successes: 54,
+        unresolved_fail_episodes: 0,
+      },
+      build_video: { committed: 51, failed: 0, quarantined: 0, unresolved_fail_episodes: 0 },
+      swap_carousel: { committed: 0, failed: 0, published_ack: 41, unresolved_fail_episodes: 0 },
+      swap_video: { committed: 0, failed: 0, published_ack: 9, unresolved_fail_episodes: 0 },
+      publish_new: { committed: 0, failed: 0, published_ack: 1, unresolved_fail_episodes: 0 },
+    };
+    snap.throughput.live_publish = {
+      ...snap.throughput.live_publish,
+      real_acks_15m: 18,
+      real_acks_60m: 51,
+      rate_per_hour: 48.6,
+      median_sec_per_item: 74,
+      is_actively_syncing: true,
+      eta_hours: 8.3,
+      in_place_pending_count: 404,
+      synced_count: 1955,
+      total_count: 3091,
+      pending_count: 669,
+      last_ack_account_id: "channel-a",
+    };
+    snap.bottlenecks = [
+      {
+        code: "fail_build_srt",
+        kind: "error",
+        stage: "build_srt",
+        level: "warn",
+        title: "字幕时间轴对齐近 60 分钟失败 10 次",
+        detail: "后续已连续成功 54 次",
+      },
+    ];
+
+    const vm = adaptSnapshotToFactory(snap, { sourceLabel: "实况数据" });
+    const srtStage = vm.stages[4]!;
+    const publishStage = vm.stages[7]!;
+
+    expect(publishStage.status).toBe("active");
+    expect(srtStage.status).not.toBe("error");
+    expect(vm.errorCount).toBe(0);
+    expect(vm.isActivelySyncing).toBe(true);
+    expect(vm.etaHours).toBe(8.3);
+    expect(publishStage.workstations).toHaveLength(3);
+    expect(publishStage.workstations.every((w) => w.role === "独立发布浏览器窗口")).toBe(true);
+  });
+
+  it("isolates genuine unresolved failures to their owning stage without cross-stage leakage", () => {
+    const srtFailSnap = JSON.parse(JSON.stringify(DEMO_BASE_SNAPSHOT));
+    srtFailSnap.throughput.by_action = {
+      build_srt: { committed: 2, failed: 3, unresolved_fail_episodes: 1 },
+      swap_video: { committed: 0, failed: 0, published_ack: 16, unresolved_fail_episodes: 0 },
+    };
+    const srtVm = adaptSnapshotToFactory(srtFailSnap, { sourceLabel: "SRT未恢复" });
+    expect(srtVm.stages[4]!.status).toBe("error");
+    expect(srtVm.stages[7]!.status).toBe("active");
+    expect(srtVm.errorCount).toBeGreaterThan(0);
+
+    const pubFailSnap = JSON.parse(JSON.stringify(DEMO_BASE_SNAPSHOT));
+    pubFailSnap.throughput.by_action = {
+      build_srt: { committed: 12, failed: 0, unresolved_fail_episodes: 0 },
+      publish_new: { committed: 0, failed: 2, published_ack: 0, unresolved_fail_episodes: 2 },
+    };
+    const pubVm = adaptSnapshotToFactory(pubFailSnap, { sourceLabel: "发布未恢复" });
+    expect(pubVm.stages[7]!.status).toBe("error");
+    expect(pubVm.stages[4]!.status).not.toBe("error");
+    expect(pubVm.isActivelySyncing).toBe(false);
+    expect(pubVm.errorCount).toBeGreaterThan(0);
   });
 
   it("samples smooth Catmull-Rom conveyor curve with U-turn banking, compliance gate pass, and process dwell stops", () => {
