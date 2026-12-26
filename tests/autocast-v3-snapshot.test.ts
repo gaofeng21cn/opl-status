@@ -147,6 +147,54 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(norm?.v3Snapshot?.invariants_ok).toBe(true);
   });
 
+  it("prefers backend view_model action_totals and runner_state over client-side re-derivation", async () => {
+    const raw = buildSampleV3Snapshot();
+    raw.view_model = {
+      version: 1,
+      overall_state: "degraded",
+      runner_state: "stalled",
+      action_totals: {
+        build_audio: 1,
+        build_srt: 2,
+        build_video: 3,
+        build_cover: 4,
+        publish_new: 11,
+        swap_video: 5,
+        swap_cover: 2,
+        swap_copy: 1,
+        swap_carousel: 0,
+        republish_deleted: 0,
+        swap_total: 8,
+        vault_pending_total: 10,
+        live_pending_total: 19,
+      },
+      conservation: {
+        total_active: 100,
+        aligned: 71,
+        vault_pending: 10,
+        live_pending: 19,
+        quarantined: 0,
+        blocked_compliance: 0,
+        ok: true,
+      },
+    };
+    const norm = normalizeV3SnapshotToLiveFloor(raw, "2026-12-22T07:00:05Z");
+    expect(norm).not.toBeNull();
+    expect(norm?.workloads.newPublish.totalQueued).toBe(11);
+    expect(norm?.workloads.inPlaceUpdate.readyOnVault).toBe(8);
+    expect(norm?.guardian.online).toBe(true);
+
+    const db = createTestD1();
+    const env = makeEnv(db, { TENANT_VAULT_KEY: "test-vm-vault-key-32-bytes-long!!" });
+    const nowMs = Date.parse("2026-12-22T07:00:05Z");
+    const space = await ensureTenantSpace(env, { tenantSub: "77", tenantEmail: "vm@example.org" }, "2026-12-22T07:00:00Z");
+    await ingestRawAutoCastLiveFloorSnapshot(env, raw, nowMs, { tenantSub: "77", tenantEmail: "vm@example.org", space });
+    const view = await buildAutoCastView(env, nowMs, { sub: "77", email: "vm@example.org" });
+    expect(view?.overallState).toBe("degraded");
+    expect(view?.funnel.stagedPendingPublishEpisodes).toBe(11);
+    expect(view?.funnel.liveOutdatedEpisodes).toBe(8);
+  });
+
   it("renders V3 conservation, throughput, quarantine, and D3 reserve chips in both zh-CN and en without CJK leaks", () => {
     const norm = normalizeV3SnapshotToLiveFloor(buildSampleV3Snapshot(), "2026-12-22T07:00:05Z")!;
     const acView: AutoCastView = {
