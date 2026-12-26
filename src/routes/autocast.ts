@@ -1386,6 +1386,7 @@ const V3_ACTION_LABELS: Record<string, { zh: string; en: string; stageId: string
   build_cover: { zh: "封面封装与质检", en: "Cover & QA Seal", stageId: "cover", stageIndex: 7, cat: "remake" },
   publish_new: { zh: "新片首发", en: "New Premiere", stageId: "publish", stageIndex: 8, cat: "new_publish" },
   swap_cover: { zh: "原位换封面", en: "Cover Swap", stageId: "publish", stageIndex: 8, cat: "in_place_update" },
+  swap_copy: { zh: "原位换文案", en: "Copy Sync", stageId: "publish", stageIndex: 8, cat: "in_place_update" },
   swap_carousel: { zh: "原位换图文", en: "Carousel Swap", stageId: "publish", stageIndex: 8, cat: "in_place_update" },
   swap_video: { zh: "原位换视频", en: "Video Swap", stageId: "publish", stageIndex: 8, cat: "in_place_update" },
   republish_deleted: { zh: "重发修复", en: "Republish Repair", stageId: "publish", stageIndex: 8, cat: "in_place_update" },
@@ -1399,6 +1400,7 @@ const V3_STAGE_WORD_REPLACEMENTS: Array<[RegExp, string, string]> = [
   [/\bpublish_new\b/gi, "新片首发", "New Premiere"],
   [/\bswap_video\b/gi, "原位换视频", "In-Place Video Swap"],
   [/\bswap_cover\b/gi, "原位换封面", "In-Place Cover Swap"],
+  [/\bswap_copy\b/gi, "原位换文案", "In-Place Copy Sync"],
   [/\bswap_carousel\b/gi, "原位换图文", "In-Place Carousel Swap"],
   [/\brepublish_deleted\b/gi, "重发修复", "Republish Repair"],
 ];
@@ -1472,7 +1474,7 @@ function normalizeV3StageIdFromActionOrStage(raw: string): string {
   if (clean === "build_srt" || clean === "srt") return "srt";
   if (clean === "build_video" || clean === "video") return "video";
   if (clean === "build_cover" || clean === "cover") return "cover";
-  if (clean === "publish_new" || clean === "swap_video" || clean === "swap_cover" || clean === "swap_carousel" || clean === "republish_deleted" || clean === "publish") {
+  if (clean === "publish_new" || clean === "swap_video" || clean === "swap_cover" || clean === "swap_copy" || clean === "swap_carousel" || clean === "republish_deleted" || clean === "publish") {
     return "publish";
   }
   return clean;
@@ -1563,6 +1565,7 @@ function parseDispatchRuntimeState(
       swap_carousel: { sl: "换图文中", slEn: "Swapping Carousel", al: "原位换图文", alEn: "Carousel Swap" },
       swap_video: { sl: "换新中", slEn: "Swapping", al: "原位换视频", alEn: "Video Swap" },
       swap_cover: { sl: "换封面中", slEn: "Swapping Cover", al: "原位换封面", alEn: "Cover Swap" },
+      swap_copy: { sl: "换文案中", slEn: "Syncing Copy", al: "原位换文案", alEn: "Copy Sync" },
       republish_deleted: { sl: "重发中", slEn: "Republishing", al: "重发修复", alEn: "Republish Repair" },
       publish_new: { sl: "发布中", slEn: "Publishing", al: "新片首发", alEn: "Premiere" },
     };
@@ -2051,6 +2054,7 @@ function projectV3AutoCastView(
       acc +
       Number(a.action_breakdown?.swap_video || 0) +
       Number(a.action_breakdown?.swap_cover || 0) +
+      Number(a.action_breakdown?.swap_copy || 0) +
       Number(a.action_breakdown?.swap_carousel || 0),
     0,
   );
@@ -2062,6 +2066,7 @@ function projectV3AutoCastView(
           a.aligned_count +
             Number(a.action_breakdown?.swap_video || 0) +
             Number(a.action_breakdown?.swap_cover || 0) +
+            Number(a.action_breakdown?.swap_copy || 0) +
             Number(a.action_breakdown?.swap_carousel || 0),
       ),
     0,
@@ -2138,7 +2143,11 @@ function projectV3AutoCastView(
     const am = acctsMeta[a.account_id];
     const met = am?.metrics;
     const acctSealed = Math.max(0, a.vault_ready_count ?? a.total_active - a.vault_pending_count - Number(a.quarantined_count || 0));
-    const swapCnt = Number(a.action_breakdown?.swap_video || 0) + Number(a.action_breakdown?.swap_cover || 0) + Number(a.action_breakdown?.swap_carousel || 0);
+    const swapCnt =
+      Number(a.action_breakdown?.swap_video || 0) +
+      Number(a.action_breakdown?.swap_cover || 0) +
+      Number(a.action_breakdown?.swap_copy || 0) +
+      Number(a.action_breakdown?.swap_carousel || 0);
     const pubNewCnt = Number(a.action_breakdown?.publish_new || 0);
     const livePub = Number(met?.account_inventory_total ?? a.live_published_count ?? a.aligned_count + swapCnt);
     const warmupSilent = a.warmup_daily_cap === 0;
@@ -2841,9 +2850,10 @@ export function normalizeV3SnapshotToLiveFloor(
   const totalPublishNew = accts.reduce((acc, a) => acc + Number(a.action_breakdown?.publish_new || 0), 0);
   const totalSwapVideo = accts.reduce((acc, a) => acc + Number(a.action_breakdown?.swap_video || 0), 0);
   const totalSwapCover = accts.reduce((acc, a) => acc + Number(a.action_breakdown?.swap_cover || 0), 0);
+  const totalSwapCopy = accts.reduce((acc, a) => acc + Number(a.action_breakdown?.swap_copy || 0), 0);
   const totalSwapCarousel = accts.reduce((acc, a) => acc + Number(a.action_breakdown?.swap_carousel || 0), 0);
   const totalRepublish = accts.reduce((acc, a) => acc + Number(a.action_breakdown?.republish_deleted || 0), 0);
-  const totalSwap = totalSwapVideo + totalSwapCover + totalSwapCarousel + totalRepublish;
+  const totalSwap = totalSwapVideo + totalSwapCover + totalSwapCopy + totalSwapCarousel + totalRepublish;
 
   const mergedNodes = mergeCanonicalV3Nodes(snap.nodes || []);
   const onlineNodes = mergedNodes.filter((n) => n.status === "online");
@@ -2967,6 +2977,7 @@ export function normalizeV3SnapshotToLiveFloor(
     "publish_new",
     "swap_video",
     "swap_cover",
+    "swap_copy",
     "swap_carousel",
     "republish_deleted",
   ]);
@@ -3694,17 +3705,19 @@ export function normalizeV3SnapshotToLiveFloor(
         detailEn: poolDetailEn,
       });
     }
-    const swapRem = Number(ab.swap_video || 0) + Number(ab.swap_cover || 0) + Number(ab.swap_carousel || 0) + Number(ab.republish_deleted || 0);
+    const swapRem = Number(ab.swap_video || 0) + Number(ab.swap_cover || 0) + Number(ab.swap_copy || 0) + Number(ab.swap_carousel || 0) + Number(ab.republish_deleted || 0);
     if (swapRem > 0) {
       const swapPartsZh = [
         Number(ab.swap_video || 0) > 0 ? `换视频 ${ab.swap_video}` : "",
         Number(ab.swap_cover || 0) > 0 ? `换封面 ${ab.swap_cover}` : "",
+        Number(ab.swap_copy || 0) > 0 ? `换文案 ${ab.swap_copy}` : "",
         Number(ab.swap_carousel || 0) > 0 ? `换图文 ${ab.swap_carousel}` : "",
         Number(ab.republish_deleted || 0) > 0 ? `重发 ${ab.republish_deleted}` : "",
       ].filter(Boolean);
       const swapPartsEn = [
         Number(ab.swap_video || 0) > 0 ? `Video ${ab.swap_video}` : "",
         Number(ab.swap_cover || 0) > 0 ? `Cover ${ab.swap_cover}` : "",
+        Number(ab.swap_copy || 0) > 0 ? `Copy ${ab.swap_copy}` : "",
         Number(ab.swap_carousel || 0) > 0 ? `Carousel ${ab.swap_carousel}` : "",
         Number(ab.republish_deleted || 0) > 0 ? `Republish ${ab.republish_deleted}` : "",
       ].filter(Boolean);
@@ -3855,7 +3868,7 @@ export function normalizeV3SnapshotToLiveFloor(
   const videoAvg = avgSecFor(["build_video"]);
   const videoRtf = avgRtfFor(["build_video"]);
   const coverAvg = avgSecFor(["build_cover"]);
-  const pubAvg = avgSecFor(["swap_video", "swap_cover", "swap_carousel", "publish_new"]);
+  const pubAvg = avgSecFor(["swap_video", "swap_cover", "swap_copy", "swap_carousel", "publish_new"]);
 
   const audioDiag = stageDiag("audio", audioActive, totalTtsCap, totalBuildAudio);
   const srtDiag = stageDiag("srt", srtActive, totalRenderCap, totalBuildSrt);
@@ -3866,6 +3879,7 @@ export function normalizeV3SnapshotToLiveFloor(
   const pubBreakdown = [
     totalSwapVideo > 0 ? { key: "swap_video", label: "换视频", labelEn: "Video swap", count: totalSwapVideo } : null,
     totalSwapCover > 0 ? { key: "swap_cover", label: "换封面", labelEn: "Cover swap", count: totalSwapCover } : null,
+    totalSwapCopy > 0 ? { key: "swap_copy", label: "换文案", labelEn: "Copy sync", count: totalSwapCopy } : null,
     totalSwapCarousel > 0 ? { key: "swap_carousel", label: "换图文", labelEn: "Carousel swap", count: totalSwapCarousel } : null,
     totalPublishNew > 0 ? { key: "publish_new", label: "待首发", labelEn: "Premiere", count: totalPublishNew } : null,
     totalRepublish > 0 ? { key: "republish_deleted", label: "重发", labelEn: "Republish", count: totalRepublish } : null,
@@ -3911,7 +3925,7 @@ export function normalizeV3SnapshotToLiveFloor(
           Number(snap.quarantine_repair?.cooldown_retry_count || 0) > 0),
     );
 
-  const totalSyncing = totalSwapVideo + totalSwapCover + totalSwapCarousel + totalRepublish;
+  const totalSyncing = totalSwapVideo + totalSwapCover + totalSwapCopy + totalSwapCarousel + totalRepublish;
   const totalPremiere = totalPublishNew;
   const totalBlocked = Number(cc.quarantined_count || 0) + Number(cc.blocked_compliance_count || 0);
   const totalLivePublished = Number(cc.aligned_count || 0) + totalSyncing;
@@ -3925,7 +3939,7 @@ export function normalizeV3SnapshotToLiveFloor(
     }
     const ab = a.action_breakdown || {};
     const acctSwap =
-      Number(ab.swap_video || 0) + Number(ab.swap_cover || 0) + Number(ab.swap_carousel || 0) + Number(ab.republish_deleted || 0);
+      Number(ab.swap_video || 0) + Number(ab.swap_cover || 0) + Number(ab.swap_copy || 0) + Number(ab.swap_carousel || 0) + Number(ab.republish_deleted || 0);
     const acctPrem = Number(ab.publish_new || 0);
     const acctBuild = Number(a.vault_pending_count || 0);
     const acctBlock = Number(a.quarantined_count || 0) + Number(a.blocked_compliance_count || 0);
@@ -3946,7 +3960,7 @@ export function normalizeV3SnapshotToLiveFloor(
     }
     const ab = a.action_breakdown || {};
     const acctSwap =
-      Number(ab.swap_video || 0) + Number(ab.swap_cover || 0) + Number(ab.swap_carousel || 0) + Number(ab.republish_deleted || 0);
+      Number(ab.swap_video || 0) + Number(ab.swap_cover || 0) + Number(ab.swap_copy || 0) + Number(ab.swap_carousel || 0) + Number(ab.republish_deleted || 0);
     const acctPrem = Number(ab.publish_new || 0);
     const acctBuild = Number(a.vault_pending_count || 0);
     const acctBlock = Number(a.quarantined_count || 0) + Number(a.blocked_compliance_count || 0);
@@ -3962,26 +3976,28 @@ export function normalizeV3SnapshotToLiveFloor(
   });
 
   const swapSubZh = accts
-    .filter((a) => Number(a.action_breakdown?.swap_video || 0) + Number(a.action_breakdown?.swap_cover || 0) + Number(a.action_breakdown?.swap_carousel || 0) + Number(a.action_breakdown?.republish_deleted || 0) > 0)
+    .filter((a) => Number(a.action_breakdown?.swap_video || 0) + Number(a.action_breakdown?.swap_cover || 0) + Number(a.action_breakdown?.swap_copy || 0) + Number(a.action_breakdown?.swap_carousel || 0) + Number(a.action_breakdown?.republish_deleted || 0) > 0)
     .map((a) => {
       const lbl = resolveV3AccountLabels(a.account_id, snap);
       const ab = a.action_breakdown || {};
       const parts = [
         Number(ab.swap_video || 0) > 0 ? `视频 ${ab.swap_video}` : "",
         Number(ab.swap_cover || 0) > 0 ? `封面 ${ab.swap_cover}` : "",
+        Number(ab.swap_copy || 0) > 0 ? `文案 ${ab.swap_copy}` : "",
         Number(ab.swap_carousel || 0) > 0 ? `图文 ${ab.swap_carousel}` : "",
         Number(ab.republish_deleted || 0) > 0 ? `重发 ${ab.republish_deleted}` : "",
       ].filter(Boolean);
       return `${lbl.displayName}：${parts.join(" · ")}`;
     });
   const swapSubEn = accts
-    .filter((a) => Number(a.action_breakdown?.swap_video || 0) + Number(a.action_breakdown?.swap_cover || 0) + Number(a.action_breakdown?.swap_carousel || 0) + Number(a.action_breakdown?.republish_deleted || 0) > 0)
+    .filter((a) => Number(a.action_breakdown?.swap_video || 0) + Number(a.action_breakdown?.swap_cover || 0) + Number(a.action_breakdown?.swap_copy || 0) + Number(a.action_breakdown?.swap_carousel || 0) + Number(a.action_breakdown?.republish_deleted || 0) > 0)
     .map((a) => {
       const lbl = resolveV3AccountLabels(a.account_id, snap);
       const ab = a.action_breakdown || {};
       const parts = [
         Number(ab.swap_video || 0) > 0 ? `video ${ab.swap_video}` : "",
         Number(ab.swap_cover || 0) > 0 ? `cover ${ab.swap_cover}` : "",
+        Number(ab.swap_copy || 0) > 0 ? `copy ${ab.swap_copy}` : "",
         Number(ab.swap_carousel || 0) > 0 ? `carousel ${ab.swap_carousel}` : "",
         Number(ab.republish_deleted || 0) > 0 ? `republish ${ab.republish_deleted}` : "",
       ].filter(Boolean);
@@ -4098,8 +4114,8 @@ export function normalizeV3SnapshotToLiveFloor(
     pubEtaLabelEn,
     pubLastActLabelEn,
   ].filter(Boolean);
-  const pubBacklogSummaryZh = `待同步 ${cc.live_pending_count} 集 · 换视频 ${totalSwapVideo} · 换封面 ${totalSwapCover}${totalSwapCarousel > 0 ? ` · 换图文 ${totalSwapCarousel}` : ""} · 首发 ${totalPublishNew}`;
-  const pubBacklogSummaryEn = `${cc.live_pending_count} queued · Video ${totalSwapVideo} · Cover ${totalSwapCover}${totalSwapCarousel > 0 ? ` · Carousel ${totalSwapCarousel}` : ""} · Premiere ${totalPublishNew}`;
+  const pubBacklogSummaryZh = `待同步 ${cc.live_pending_count} 集 · 换视频 ${totalSwapVideo} · 换封面 ${totalSwapCover}${totalSwapCopy > 0 ? ` · 换文案 ${totalSwapCopy}` : ""}${totalSwapCarousel > 0 ? ` · 换图文 ${totalSwapCarousel}` : ""} · 首发 ${totalPublishNew}`;
+  const pubBacklogSummaryEn = `${cc.live_pending_count} queued · Video ${totalSwapVideo} · Cover ${totalSwapCover}${totalSwapCopy > 0 ? ` · Copy ${totalSwapCopy}` : ""}${totalSwapCarousel > 0 ? ` · Carousel ${totalSwapCarousel}` : ""} · Premiere ${totalPublishNew}`;
 
   const preprodTasks = Array.isArray(pp?.tasks)
     ? pp!.tasks!.map((t) => {
@@ -4230,8 +4246,8 @@ export function normalizeV3SnapshotToLiveFloor(
         remaining: totalSwap,
         etaLabel: `近 ${winMin}m 回执 ${pubDone} 笔`,
         etaLabelEn: `${pubDone} acks in ${winMin}m`,
-        note: `待换视频 ${totalSwapVideo} · 待换封面 ${totalSwapCover}${totalSwapCarousel > 0 ? ` · 待换图文 ${totalSwapCarousel}` : ""}${totalRepublish > 0 ? ` · 待重发 ${totalRepublish}` : ""}`,
-        noteEn: `Video ${totalSwapVideo} · Cover ${totalSwapCover}${totalSwapCarousel > 0 ? ` · Carousel ${totalSwapCarousel}` : ""}${totalRepublish > 0 ? ` · Republish ${totalRepublish}` : ""}`,
+        note: `待换视频 ${totalSwapVideo} · 待换封面 ${totalSwapCover}${totalSwapCopy > 0 ? ` · 待换文案 ${totalSwapCopy}` : ""}${totalSwapCarousel > 0 ? ` · 待换图文 ${totalSwapCarousel}` : ""}${totalRepublish > 0 ? ` · 待重发 ${totalRepublish}` : ""}`,
+        noteEn: `Video ${totalSwapVideo} · Cover ${totalSwapCover}${totalSwapCopy > 0 ? ` · Copy ${totalSwapCopy}` : ""}${totalSwapCarousel > 0 ? ` · Carousel ${totalSwapCarousel}` : ""}${totalRepublish > 0 ? ` · Republish ${totalRepublish}` : ""}`,
         subItems: swapSubZh,
         subItemsEn: swapSubEn,
       },

@@ -3396,6 +3396,19 @@ html[data-theme="dark"] .ac-lf-slot-pill.is-voice {
   border-color: var(--bp-accent-border);
 }
 
+.ac-lf-mini-pill.is-copy,
+.ac-lf-mini-pill.is-act-copy {
+  color: var(--warn-ink);
+  background: color-mix(in srgb, var(--warn-soft) 72%, var(--bg-card));
+  border-color: color-mix(in srgb, var(--warn) 34%, var(--border));
+}
+
+.ac-lf-mini-pill.is-cooldown {
+  color: var(--warn-ink);
+  background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn) 46%, var(--border));
+}
+
 .ac-lf-mini-pill.is-prem,
 .ac-lf-mini-pill.is-act-prem {
   color: var(--ok-ink);

@@ -405,6 +405,8 @@ function getActionUiMeta(key: string): { label: string; cls: string } {
       return { label: tr("原位换视频", "Video Swap"), cls: "is-act-swap" };
     case "swap_cover":
       return { label: tr("原位换封面", "Cover Swap"), cls: "is-act-cover" };
+    case "swap_copy":
+      return { label: tr("原位换文案", "Copy Sync"), cls: "is-act-copy" };
     case "swap_carousel":
       return { label: tr("原位换图文", "Carousel Swap"), cls: "is-act-swap" };
     case "republish_deleted":
@@ -423,6 +425,7 @@ function humanizeInternalTerms(text: string): string {
     .replace(/\bpublish_new\b/gi, tr("新片首发", "New Premiere"))
     .replace(/\bswap_video\b/gi, tr("原位换视频", "In-Place Video Swap"))
     .replace(/\bswap_cover\b/gi, tr("原位换封面", "In-Place Cover Swap"))
+    .replace(/\bswap_copy\b/gi, tr("原位换文案", "In-Place Copy Sync"))
     .replace(/\bswap_carousel\b/gi, tr("原位换图文", "In-Place Carousel Swap"))
     .replace(/\brepublish_deleted\b/gi, tr("重发修复", "Republish Repair"));
 }
@@ -551,6 +554,7 @@ function friendlyStageName(
       case "publish_new":
       case "swap_video":
       case "swap_cover":
+      case "swap_copy":
       case "swap_carousel":
       case "republish_deleted":
         return tr("平台发布与同步", "Platform Live Sync");
@@ -1081,17 +1085,46 @@ function buildV3StatePlanePanelHtml(
       const ab = a.action_breakdown || {};
       const swapVid = Number(ab.swap_video || 0);
       const swapCov = Number(ab.swap_cover || 0);
+      const swapCopy = Number(ab.swap_copy || 0);
       const swapCar = Number(ab.swap_carousel || 0);
       const pubNew = Number(ab.publish_new || 0);
       const repub = Number(ab.republish_deleted || 0);
       const pct = a.total_active > 0 ? Math.min(100, Math.round((a.aligned_count / a.total_active) * 100)) : 100;
       const isSel = activeAcctFilter === a.account_id;
 
-      const rtBadge = rt
-        ? `<span class="ac-lf-acct-rt-pill is-${esc(rt.stateKind)}">${rt.stateKind === "running" ? `<i class="ac-lf-pulse-dot"></i>` : ""}${esc(enSafe(rt.stateLabel, rt.stateLabelEn, rt.stateKind))}</span>`
-        : a.warmup_daily_cap === 0
-          ? `<span class="ac-lf-acct-rt-pill is-warmup">${esc(tr("养号静默期", "Warm-up"))}</span>`
-          : `<span class="ac-lf-acct-rt-pill is-idle">${esc(tr("待命", "Standby"))}</span>`;
+      const cpol = v3.overview?.accounts_meta?.[a.account_id]?.cooldown_policy;
+      const nowMs = Date.now();
+      const heldEntries: Array<[string, string]> = [];
+      if (cpol?.enabled) {
+        if (cpol.write_hold_until && Date.parse(String(cpol.write_hold_until)) > nowMs) {
+          heldEntries.push(["write_hold", String(cpol.write_hold_until)]);
+        }
+        if (cpol.action_holds && typeof cpol.action_holds === "object") {
+          for (const [hk, hv] of Object.entries(cpol.action_holds)) {
+            if (typeof hv === "string" && Date.parse(hv) > nowMs) {
+              heldEntries.push([hk, hv]);
+            }
+          }
+        }
+      }
+      const hasCooldownHold = heldEntries.length > 0;
+      const maxHoldUntil = hasCooldownHold
+        ? heldEntries.reduce((best, [, u]) => (Date.parse(u) > Date.parse(best) ? u : best), heldEntries[0]![1])
+        : "";
+      const holdDateShort = maxHoldUntil ? maxHoldUntil.slice(5, 10) : "";
+      const holdLabel = heldEntries.some(([k]) => k === "write_hold")
+        ? tr(`全量冻结至 ${holdDateShort}`, `Write Hold → ${holdDateShort}`)
+        : tr(`冷静期冻结至 ${holdDateShort}`, `Cooldown → ${holdDateShort}`);
+
+      const rtBadge = rt && rt.stateKind === "running"
+        ? `<span class="ac-lf-acct-rt-pill is-running"><i class="ac-lf-pulse-dot"></i>${esc(enSafe(rt.stateLabel, rt.stateLabelEn, rt.stateKind))}</span>`
+        : hasCooldownHold
+          ? `<span class="ac-lf-acct-rt-pill is-cooldown">${esc(holdLabel)}</span>`
+          : rt
+            ? `<span class="ac-lf-acct-rt-pill is-${esc(rt.stateKind)}">${esc(enSafe(rt.stateLabel, rt.stateLabelEn, rt.stateKind))}</span>`
+            : a.warmup_daily_cap === 0
+              ? `<span class="ac-lf-acct-rt-pill is-warmup">${esc(tr("养号静默期", "Warm-up"))}</span>`
+              : `<span class="ac-lf-acct-rt-pill is-idle">${esc(tr("待命", "Standby"))}</span>`;
 
       const acctEd = v3.edition_telemetry?.accounts?.[a.account_id];
       const headEdStr = String(acctEd?.headTargetEdition || "").trim();
@@ -1133,8 +1166,10 @@ function buildV3StatePlanePanelHtml(
 
       const actionTags = [
         editionTags,
+        hasCooldownHold ? `<span class="ac-lf-mini-pill is-cooldown tabular">${esc(tr(`冻结 ${heldEntries.length} 类写入`, `${heldEntries.length} holds`))}</span>` : "",
         swapVid > 0 ? `<span class="ac-lf-mini-pill is-swap tabular">${esc(tr(`换视频 ${swapVid}`, `Video ${swapVid}`))}</span>` : "",
         swapCov > 0 ? `<span class="ac-lf-mini-pill is-cover tabular">${esc(tr(`换封面 ${swapCov}`, `Cover ${swapCov}`))}</span>` : "",
+        swapCopy > 0 ? `<span class="ac-lf-mini-pill is-copy tabular">${esc(tr(`换文案 ${swapCopy}`, `Copy ${swapCopy}`))}</span>` : "",
         swapCar > 0 ? `<span class="ac-lf-mini-pill is-swap tabular">${esc(tr(`换图文 ${swapCar}`, `Carousel ${swapCar}`))}</span>` : "",
         pubNew > 0 ? `<span class="ac-lf-mini-pill is-prem tabular">${esc(tr(`待首发 ${pubNew}`, `Premiere ${pubNew}`))}</span>` : "",
         repub > 0 ? `<span class="ac-lf-mini-pill is-repub tabular">${esc(tr(`重发 ${repub}`, `Republish ${repub}`))}</span>` : "",
@@ -1149,6 +1184,12 @@ function buildV3StatePlanePanelHtml(
           `对齐进度：${a.aligned_count} / ${a.total_active}（${pct}%） · 待制作 ${a.vault_pending_count} · 平台待同步 ${a.live_pending_count}`,
           `Aligned: ${a.aligned_count} / ${a.total_active} (${pct}%) · Build ${a.vault_pending_count} · Live ${a.live_pending_count}`,
         ),
+        hasCooldownHold
+          ? tr(
+              `冷静期冻结：${heldEntries.map(([hk]) => (hk === "write_hold" ? "全量写入" : hk)).join(", ")}（至 ${maxHoldUntil}）${cpol?.reason ? ` · ${cpol.reason}` : ""}`,
+              `Cooldown hold: ${heldEntries.map(([hk]) => hk).join(", ")} (until ${maxHoldUntil})${cpol?.reason ? ` · ${cpol.reason}` : ""}`,
+            )
+          : "",
         acctEd && acctEd.totalAnimations > 0
           ? tr(
               `总版本水位：${headCode || "Std 2.7"} ${acctEd.vaultAtHeadCount}/${acctEd.totalAnimations} 集（基线 Std ${acctEd.targetEdition} ${acctEd.vaultAtTargetCount}/${acctEd.totalAnimations}）`,
@@ -1222,7 +1263,7 @@ function buildV3StatePlanePanelHtml(
     if (clean === "build_srt") return "srt";
     if (clean === "build_video") return "video";
     if (clean === "build_cover") return "cover";
-    if (clean === "publish_new" || clean === "swap_video" || clean === "swap_cover" || clean === "swap_carousel" || clean === "republish_deleted") return "publish";
+    if (clean === "publish_new" || clean === "swap_video" || clean === "swap_cover" || clean === "swap_copy" || clean === "swap_carousel" || clean === "republish_deleted") return "publish";
     return clean;
   };
   const diagChips = (v3.bottlenecks || [])
@@ -2072,7 +2113,7 @@ function buildPendingQueueDrilldownHtml(
   const showAll = Boolean(state.livePendingExpanded) || Boolean(searchRaw);
   const visibleGroups = showAll ? groups : groups.slice(0, DEFAULT_SERIES_LIMIT);
 
-  const actionOrder = ["swap_video", "swap_cover", "swap_carousel", "publish_new", "republish_deleted", "build_audio", "build_srt", "build_video", "build_cover"];
+  const actionOrder = ["swap_video", "swap_cover", "swap_copy", "swap_carousel", "publish_new", "republish_deleted", "build_audio", "build_srt", "build_video", "build_cover"];
   const actionKeys = [
     ...actionOrder.filter((k) => (countsByAction.get(k) || 0) > 0),
     ...[...countsByAction.keys()].filter((k) => !actionOrder.includes(k)),
@@ -2432,7 +2473,7 @@ export function buildAutoCastLiveFloorHtml(
     for (const a of acctsFallback) {
       const ab = a.action_breakdown || {};
       swapSum +=
-        Number(ab.swap_video || 0) + Number(ab.swap_cover || 0) + Number(ab.swap_carousel || 0) + Number(ab.republish_deleted || 0);
+        Number(ab.swap_video || 0) + Number(ab.swap_cover || 0) + Number(ab.swap_copy || 0) + Number(ab.swap_carousel || 0) + Number(ab.republish_deleted || 0);
       premSum += Number(ab.publish_new || 0);
     }
     const aligned = Number(ccFallback.aligned_count || 0);
