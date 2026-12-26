@@ -1912,6 +1912,14 @@ export interface AutoCastLiveFloorAlert {
   titleEn?: string;
   detail: string;
   detailEn?: string;
+  problemType?: string;
+  failureDomain?: string;
+  autoRepairTier?: string;
+  chips?: string[];
+  chipsEn?: string[];
+  actionHint?: string;
+  actionHintEn?: string;
+  rawDiagnostic?: string | null;
   timestamp?: string;
 }
 
@@ -1964,6 +1972,14 @@ export interface AutoCastV3Alert {
   title_en?: string;
   detail: string;
   detail_en?: string;
+  problem_type?: string;
+  failure_domain?: string;
+  auto_repair_tier?: string;
+  chips?: string[];
+  chips_en?: string[];
+  action_hint?: string;
+  action_hint_en?: string;
+  raw_diagnostic?: string | null;
 }
 
 export interface AutoCastV3Activity {
@@ -2015,7 +2031,14 @@ export interface AutoCastV3Bottleneck {
   metric_value?: number | null;
   avg_rtf?: number | null;
   pending_count?: number;
+  problem_type?: string;
+  failure_domain?: string;
+  auto_repair_tier?: string;
+  chips?: string[];
+  chips_en?: string[];
   action_hint?: string;
+  action_hint_en?: string;
+  raw_diagnostic?: string | null;
 }
 
 export interface AutoCastV3Schedules {
@@ -2365,7 +2388,7 @@ export interface AutoCastV3QuarantineRepairEvent {
   stage: string;
   retry_stage?: string;
   category?: string;
-  tier: "L1_deterministic" | "L2_gemini_agent" | (string & {});
+  tier: "L0_control_plane" | "L1_deterministic" | "L2_gemini_agent" | (string & {});
   status: "repaired" | "failed_retry_later" | "exhausted" | (string & {});
   ok: boolean;
   attempts?: number;
@@ -2390,6 +2413,7 @@ export interface AutoCastV3QuarantineRepair {
   cooldown_retry_count: number;
   exhausted_count: number;
   repaired_total: number;
+  repaired_l0_total?: number;
   repaired_l1_total: number;
   repaired_l2_total: number;
   failed_total: number;

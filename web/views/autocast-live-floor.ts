@@ -96,21 +96,95 @@ export interface StructuredAlertDetail {
   rawCode: string | null;
 }
 
+export interface StructuredAlertBackendContext {
+  problemType?: string | null;
+  failureDomain?: string | null;
+  autoRepairTier?: string | null;
+  chips?: string[] | null;
+  chipsEn?: string[] | null;
+  actionHint?: string | null;
+  actionHintEn?: string | null;
+  rawDiagnostic?: string | null;
+}
+
 function sanitizeRawCodeForLocale(raw: string): string {
   const trimmed = raw.trim();
   if (getUiLocale() !== "en") return trimmed;
   return trimmed.replace(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g, "...").replace(/(?:\.\.\.\s*){2,}/g, "... ").trim();
 }
 
+export function isMachineDiagnosticString(raw: string | null | undefined): boolean {
+  const s = String(raw || "").trim();
+  if (!s) return false;
+  if (s.includes("\n")) return true;
+  if (/Traceback \(most recent call last\)|\bFile ["'][^"']+["'], line \d+/i.test(s)) return true;
+  if (/\b[A-Za-z_][A-Za-z0-9_]*(?:Error|Exception|Violation)\b/.test(s)) return true;
+  if (/[a-z0-9_]{2,}:[a-z0-9_.-]{2,}:[a-z0-9_.-]{2,}/i.test(s)) return true;
+  if (/[a-z0-9]+__[a-z0-9_]+/i.test(s)) return true;
+  if (/\b[a-z0-9]+(?:_[a-z0-9]+){2,}\b/i.test(s)) return true;
+  if (/(?:^|\s|['"(])(?:\/[A-Za-z0-9._-]+){2,}/.test(s)) return true;
+  return false;
+}
+
+const FAILSAFE_ALERT_SUMMARY_ZH =
+  "该工序执行出现异常并已进入保护隔离，系统已保留完整现场上下文；展开下方可查看原始诊断信息。";
+const FAILSAFE_ALERT_SUMMARY_EN =
+  "This stage encountered an execution fault and entered protective isolation; expand below to inspect raw diagnostics.";
+
 export function formatStructuredAlertDetail(
   rawZhOrPrimary: string | null | undefined,
   rawEnOrSecondary?: string | null | undefined,
   humanizeFn?: (s: string) => string,
+  backendCtx?: StructuredAlertBackendContext,
 ): StructuredAlertDetail {
   const isEn = getUiLocale() === "en";
   const candidate = String((isEn ? rawEnOrSecondary || rawZhOrPrimary : rawZhOrPrimary || rawEnOrSecondary) || "").trim();
-  if (!candidate) {
-    return { summary: "", chips: [], rawCode: null };
+  const explicitRawDiag = String(backendCtx?.rawDiagnostic || "").trim();
+  const explicitChips = (isEn ? backendCtx?.chipsEn || backendCtx?.chips : backendCtx?.chips || backendCtx?.chipsEn) || [];
+  const cleanExplicitChips = Array.isArray(explicitChips)
+    ? explicitChips.map((c) => String(c || "").trim()).filter(Boolean).slice(0, 5)
+    : [];
+  const rawHint = String((isEn ? backendCtx?.actionHintEn || backendCtx?.actionHint : backendCtx?.actionHint || backendCtx?.actionHintEn) || "").trim();
+  const cleanActionHint = rawHint && !isMachineDiagnosticString(rawHint) && !/^[a-z0-9_]+$/i.test(rawHint) ? rawHint : "";
+
+  if (!candidate && !explicitRawDiag) {
+    return { summary: "", chips: cleanExplicitChips, rawCode: null };
+  }
+
+  if (backendCtx?.problemType && candidate && !isMachineDiagnosticString(candidate)) {
+    const proseBase = enSafe(rawZhOrPrimary, rawEnOrSecondary, candidate);
+    const humanizedBase = humanizeFn ? humanizeFn(proseBase) : proseBase;
+    const withHint =
+      cleanActionHint && !humanizedBase.includes(cleanActionHint)
+        ? `${humanizedBase} ${cleanActionHint}`.trim()
+        : humanizedBase;
+    return {
+      summary: isMachineDiagnosticString(withHint)
+        ? tr(FAILSAFE_ALERT_SUMMARY_ZH, FAILSAFE_ALERT_SUMMARY_EN)
+        : withHint,
+      chips: cleanExplicitChips,
+      rawCode: explicitRawDiag ? sanitizeRawCodeForLocale(explicitRawDiag) : null,
+    };
+  }
+
+  if (/missing_canonical_narration/i.test(candidate)) {
+    const isRemaster = /bilibili-remaster/i.test(candidate);
+    return {
+      summary: isRemaster
+        ? tr(
+            "重制通道无需执行独立封面封包工序，控制面将自动跳过该阶段并解除误隔离。",
+            "Remaster channel does not require standalone cover packaging; control plane auto-skips this stage.",
+          )
+        : tr(
+            "当前剧集缺少标准口播文稿文件（narration.json），需补齐前置脚本后再执行合成。",
+            "Canonical narration script (narration.json) is missing; generate preproduction script before synthesis.",
+          ),
+      chips:
+        cleanExplicitChips.length > 0
+          ? cleanExplicitChips
+          : [isRemaster ? tr("L0 控制面自愈", "L0 Auto-Skip") : tr("缺少口播文稿", "Missing narration")],
+      rawCode: sanitizeRawCodeForLocale(explicitRawDiag || candidate),
+    };
   }
 
   const driftMatch = candidate.match(/srt_duration_drift\(\s*last_srt\s*=\s*([0-9.]+)s?\s*,\s*expected\s*=\s*([0-9.]+)s?\s*\)/i);
@@ -228,25 +302,29 @@ export function formatStructuredAlertDetail(
   }
 
   const looksMachineChain =
-    candidate.length > 110 ||
-    candidate.includes("\n") ||
-    /[a-z0-9_]+:[a-z0-9_-]+:[a-z0-9_-]+:[a-z0-9_-]+/i.test(candidate);
+    isMachineDiagnosticString(candidate) ||
+    (candidate.length > 110 && !/[\u4e00-\u9fff]/.test(candidate) && /[_:/\\]/.test(candidate));
   if (looksMachineChain) {
-    const plainSafe = enSafe(rawZhOrPrimary, rawEnOrSecondary, "");
-    const firstLine = ((plainSafe || sanitizeRawCodeForLocale(candidate)).split(/\r?\n/)[0] || "").slice(0, 120);
-    const summaryText = humanizeFn ? humanizeFn(firstLine) : firstLine;
     return {
-      summary: summaryText || tr("异常详情已折叠至下方原始诊断码。", "Diagnostic trace available in raw detail below."),
-      chips: [],
-      rawCode: sanitizeRawCodeForLocale(candidate),
+      summary: tr(FAILSAFE_ALERT_SUMMARY_ZH, FAILSAFE_ALERT_SUMMARY_EN),
+      chips: cleanExplicitChips.length > 0 ? cleanExplicitChips : [tr("诊断上下文已折叠", "Diagnostics collapsed")],
+      rawCode: sanitizeRawCodeForLocale(explicitRawDiag || candidate),
     };
   }
 
   const prose = enSafe(rawZhOrPrimary, rawEnOrSecondary, "");
+  const cleanProse = humanizeFn ? humanizeFn(prose) : prose;
+  if (isMachineDiagnosticString(cleanProse)) {
+    return {
+      summary: tr(FAILSAFE_ALERT_SUMMARY_ZH, FAILSAFE_ALERT_SUMMARY_EN),
+      chips: cleanExplicitChips.length > 0 ? cleanExplicitChips : [tr("诊断上下文已折叠", "Diagnostics collapsed")],
+      rawCode: sanitizeRawCodeForLocale(explicitRawDiag || candidate),
+    };
+  }
   return {
-    summary: humanizeFn ? humanizeFn(prose) : prose,
-    chips: [],
-    rawCode: null,
+    summary: cleanProse,
+    chips: cleanExplicitChips,
+    rawCode: explicitRawDiag ? sanitizeRawCodeForLocale(explicitRawDiag) : null,
   };
 }
 
@@ -1375,10 +1453,15 @@ function buildQuarantineRepairChipHtml(v3: AutoCastV3DashboardSnapshot): string 
               `自动修复 · 排队待修 ${qr.queued_count + qr.cooldown_retry_count} 集（已自愈 ${qr.repaired_total} 集）`,
               `Auto-Repair · ${qr.queued_count + qr.cooldown_retry_count} queued (${qr.repaired_total} healed)`,
             )
-          : tr(
-              `自动修复 · 已自愈 ${qr.repaired_total} 集 (L1 ${qr.repaired_l1_total} / L2 ${qr.repaired_l2_total})`,
-              `Auto-Repair · ${qr.repaired_total} healed (L1 ${qr.repaired_l1_total} / L2 ${qr.repaired_l2_total})`,
-            );
+          : Number(qr.repaired_l0_total || 0) > 0
+            ? tr(
+                `自动修复 · 已自愈 ${qr.repaired_total} 集 (L0 ${qr.repaired_l0_total} / L1 ${qr.repaired_l1_total} / L2 ${qr.repaired_l2_total})`,
+                `Auto-Repair · ${qr.repaired_total} healed (L0 ${qr.repaired_l0_total} / L1 ${qr.repaired_l1_total} / L2 ${qr.repaired_l2_total})`,
+              )
+            : tr(
+                `自动修复 · 已自愈 ${qr.repaired_total} 集 (L1 ${qr.repaired_l1_total} / L2 ${qr.repaired_l2_total})`,
+                `Auto-Repair · ${qr.repaired_total} healed (L1 ${qr.repaired_l1_total} / L2 ${qr.repaired_l2_total})`,
+              );
   return `<span class="ac-arch-chip ${chipCls} tabular" data-lf-qrepair-chip="${esc(qr.status)}">${esc(label)}</span>`;
 }
 
@@ -1443,12 +1526,17 @@ function describeRepairedArtifactTarget(files: string[], cat?: string): string {
   const c = (cat || "").trim().toLowerCase();
   if (c === "narration_guard") return tr("旁白门禁项", "narration guardrails");
   if (c === "subtitle_typography") return tr("字幕排版与时间轴", "subtitle alignment");
+  if (c === "stage_wiring") return tr("通道工序豁免收敛", "stage wiring skip");
+  if (c === "routing_mismatch") return tr("通道路由亲和重置", "channel routing reset");
   if (c === "visual_qa_or_composition") return tr("画面审片与排版", "visual layout");
   return tr("源文件门禁项", "source guardrail items");
 }
 
 function formatRepairEngineBadge(ev?: AutoCastV3QuarantineRepairEvent | null): string {
   if (!ev) return tr("待分配诊断引擎", "Pending engine assignment");
+  if (ev.tier === "L0_control_plane") {
+    return tr("L0 控制面零Token编排自愈", "L0 Zero-Token Control-Plane Heal");
+  }
   if (ev.tier === "L1_deterministic") {
     return tr("L1 零Token确定性规则引擎", "L1 Zero-Token Rule Engine");
   }
@@ -1695,7 +1783,10 @@ function buildQuarantineRepairPanelHtml(
     let tierCls = "is-pending";
     let tierLabel = tr("待自动诊断", "Pending Triage");
     if (primaryHealEv) {
-      if (primaryHealEv.tier === "L1_deterministic") {
+      if (primaryHealEv.tier === "L0_control_plane") {
+        tierCls = "is-l1";
+        tierLabel = tr("L0 编排自愈", "L0 Control Heal");
+      } else if (primaryHealEv.tier === "L1_deterministic") {
         tierCls = "is-l1";
         tierLabel = tr("L1 规则直修", "L1 Rule Fix");
       } else {
@@ -1980,7 +2071,7 @@ function buildQuarantineRepairPanelHtml(
         <div class="ac-lf-qrepair-kpi">
           <span class="ac-lf-qrepair-kpi-label">${esc(tr("累计自动自愈", "Total Auto-Healed"))}</span>
           <strong class="ac-lf-qrepair-kpi-val">${esc(tr(`${qr.repaired_total} 集`, `${qr.repaired_total}`))}</strong>
-          <span class="ac-lf-qrepair-kpi-sub">${esc(tr(`L1 规则 ${qr.repaired_l1_total} · L2 智能体 ${qr.repaired_l2_total}`, `L1 Rules ${qr.repaired_l1_total} · L2 Agents ${qr.repaired_l2_total}`))}</span>
+          <span class="ac-lf-qrepair-kpi-sub">${esc(Number(qr.repaired_l0_total || 0) > 0 ? tr(`L0 编排 ${qr.repaired_l0_total} · L1 规则 ${qr.repaired_l1_total} · L2 智能体 ${qr.repaired_l2_total}`, `L0 Control ${qr.repaired_l0_total} · L1 Rules ${qr.repaired_l1_total} · L2 Agents ${qr.repaired_l2_total}`) : tr(`L1 规则 ${qr.repaired_l1_total} · L2 智能体 ${qr.repaired_l2_total}`, `L1 Rules ${qr.repaired_l1_total} · L2 Agents ${qr.repaired_l2_total}`))}</span>
         </div>
         <div class="ac-lf-qrepair-kpi ${qr.exhausted_count > 0 ? "is-alert" : pendingTotal > 0 ? "is-queued" : ""}">
           <span class="ac-lf-qrepair-kpi-label">${esc(tr("当前隔离积压", "Active Quarantine"))}</span>
@@ -2402,7 +2493,16 @@ export function buildAutoCastLiveFloorHtml(
                 .map((a) => {
                   const lvl = a.level || "ok";
                   const aTitle = humanizeInternalTerms(stripRedundantAlertPrefix(enSafe(a.title, a.titleEn, "Status Update")));
-                  const parsedDetail = formatStructuredAlertDetail(a.detail, a.detailEn, humanizeInternalTerms);
+                  const parsedDetail = formatStructuredAlertDetail(a.detail, a.detailEn, humanizeInternalTerms, {
+                    problemType: a.problemType,
+                    failureDomain: a.failureDomain,
+                    autoRepairTier: a.autoRepairTier,
+                    chips: a.chips,
+                    chipsEn: a.chipsEn,
+                    actionHint: a.actionHint,
+                    actionHintEn: a.actionHintEn,
+                    rawDiagnostic: a.rawDiagnostic,
+                  });
                   const tagText =
                     lvl === "critical"
                       ? tr("异常报错", "ERROR")
