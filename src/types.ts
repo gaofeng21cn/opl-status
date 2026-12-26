@@ -2424,10 +2424,51 @@ export interface AutoCastV3QuarantineRepair {
   recent_events: AutoCastV3QuarantineRepairEvent[];
 }
 
+export interface AutoCastV3ViewModelStageSummary {
+  queued: number;
+  active: number;
+  completed_window: number;
+  capacity: number;
+  bottleneck: boolean;
+  bottleneck_kind: "error" | "capacity" | "slow" | null;
+  avg_duration_sec?: number | null;
+  avg_rtf?: number | null;
+}
+
+export interface AutoCastV3ViewModelAccountPool {
+  vault_state: "running" | "cooldown" | "queued" | "backoff" | "completed";
+  vault_workers: number;
+  vault_completed: number;
+  vault_total: number;
+  vault_stage_id: string;
+  swap_state?: "running" | "standby" | "offline";
+  swap_workers?: number;
+  swap_completed?: number;
+  swap_total?: number;
+  swap_remaining?: number;
+}
+
+export interface AutoCastV3ViewModelFleetSummary {
+  online_compute_nodes: number;
+  total_compute_nodes: number;
+  busy_render_slots: number;
+  total_render_slots: number;
+  busy_voice_slots: number;
+  total_voice_slots: number;
+  publisher_online: boolean;
+  active_work_count: number;
+}
+
 export interface AutoCastV3ViewModel {
   version: number;
   overall_state?: "operational" | "degraded" | "outage" | (string & {});
   runner_state?: "idle" | "running" | "stalled" | "paused" | "degraded" | (string & {});
+  headline?: string;
+  headline_en?: string;
+  subheadline?: string;
+  subheadline_en?: string;
+  health_reasons?: string[];
+  suppress_auto_healing_quarantine_alert?: boolean;
   action_totals?: Record<string, number>;
   conservation?: {
     total_active: number;
@@ -2436,8 +2477,16 @@ export interface AutoCastV3ViewModel {
     live_pending: number;
     quarantined: number;
     blocked_compliance: number;
+    sum_partitions?: number;
+    sealed_ready?: number;
+    live_published?: number;
+    blocked_total?: number;
+    quarantine_auto_healing?: boolean;
     ok: boolean;
   };
+  stage_summary?: Record<string, AutoCastV3ViewModelStageSummary>;
+  account_pools?: Record<string, AutoCastV3ViewModelAccountPool>;
+  fleet_summary?: AutoCastV3ViewModelFleetSummary;
 }
 
 export interface AutoCastV3DashboardSnapshot {
