@@ -2417,9 +2417,27 @@ export interface AutoCastV3QuarantineRepair {
   repaired_l1_total: number;
   repaired_l2_total: number;
   failed_total: number;
+  system_fault_count?: number;
+  repairable_quarantine_count?: number;
   max_attempts_per_digest?: number;
   cooldown_sec?: number;
   recent_events: AutoCastV3QuarantineRepairEvent[];
+}
+
+export interface AutoCastV3ViewModel {
+  version: number;
+  overall_state?: "operational" | "degraded" | "outage" | (string & {});
+  runner_state?: "idle" | "running" | "stalled" | "paused" | "degraded" | (string & {});
+  action_totals?: Record<string, number>;
+  conservation?: {
+    total_active: number;
+    aligned: number;
+    vault_pending: number;
+    live_pending: number;
+    quarantined: number;
+    blocked_compliance: number;
+    ok: boolean;
+  };
 }
 
 export interface AutoCastV3DashboardSnapshot {
@@ -2428,6 +2446,7 @@ export interface AutoCastV3DashboardSnapshot {
   generated_at: string;
   window_min: number;
   invariants_ok: boolean;
+  view_model?: AutoCastV3ViewModel;
   quarantine_repair?: AutoCastV3QuarantineRepair | null;
   health?: AutoCastV3Health;
   alerts?: AutoCastV3Alert[];
