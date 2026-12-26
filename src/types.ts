@@ -2099,6 +2099,22 @@ export interface AutoCastV3AccountMeta {
   publish_station_id?: string | null;
   audience_label?: string | null;
   audience_label_en?: string | null;
+  daily_publish_quota_guard?: number | null;
+  warmup_policy?: Record<string, unknown> | null;
+  cooldown_policy?: {
+    enabled?: boolean;
+    reason?: string;
+    write_hold_until?: string | null;
+    action_holds?: Record<string, string>;
+    daily_edit_quota_guard?: number | null;
+    min_edit_interval_sec?: number | null;
+    edit_quota_effective_after?: string | null;
+    max_same_series_per_day?: number | null;
+    min_distinct_series_gap?: number | null;
+    twin_series_cooldown_days?: number | null;
+    auto_freeze_median_views_24h?: number | null;
+    auto_freeze_exposure_wow_pct?: number | null;
+  } | null;
   attributes?: AutoCastConfigAttribute[];
   primary_platform?: string;
   secondary_platforms?: string[];

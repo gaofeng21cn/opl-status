@@ -4371,4 +4371,105 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(rHtmlZh).toContain("正在制作");
     expect(rHtmlZh).toContain("WS-3090");
   });
+
+  it("surfaces swap_copy and active cooldown_policy hold badges across KPIs, Stage 8 breakdown, and account cards", () => {
+    const nowIso = "2026-12-26T00:00:00Z";
+    const holdUntil = "2027-01-01T23:59:59+08:00";
+    const raw = {
+      schema: "opl.autocast.dashboard_snapshot.v3",
+      generated_at: nowIso,
+      invariants_ok: true,
+      health: { state: "operational", headline: "OK", subheadline: "" },
+      conservation_check: {
+        total_active: 350,
+        aligned_count: 100,
+        vault_pending_count: 0,
+        live_pending_count: 250,
+        quarantined_count: 0,
+        blocked_compliance_count: 0,
+        sum_partitions: 350,
+        zero_duplicate_active_leases: true,
+        ok: true,
+      },
+      queue_depth: { vault_pending: 0, live_pending: 250, active_leases: 0, quarantined: 0 },
+      accounts: {
+        "demo-med": {
+          account_id: "demo-med",
+          display_name: "Demo Med",
+          display_name_en: "Demo Med",
+          total_active: 350,
+          aligned_count: 100,
+          vault_pending_count: 0,
+          live_pending_count: 250,
+          quarantined_count: 0,
+          blocked_compliance_count: 0,
+          conservation_ok: true,
+          action_breakdown: {
+            swap_video: 10,
+            swap_cover: 0,
+            swap_copy: 107,
+            swap_carousel: 0,
+            publish_new: 133,
+            republish_deleted: 0,
+          },
+        },
+      },
+      overview: {
+        accounts_meta: {
+          "demo-med": {
+            account_id: "demo-med",
+            display_name: "Demo Med",
+            display_name_en: "Demo Med",
+            cooldown_policy: {
+              enabled: true,
+              reason: "Post-warning 7d cooldown",
+              action_holds: {
+                publish_new: holdUntil,
+                swap_copy: holdUntil,
+                swap_cover: holdUntil,
+                republish_deleted: holdUntil,
+                swap_carousel: holdUntil,
+                original_backfill: holdUntil,
+              },
+            },
+          },
+        },
+      },
+      nodes: [
+        {
+          node_id: "pub-03",
+          role: "publisher",
+          status: "online",
+          capabilities: ["publisher"],
+          slots: {
+            publish_profiles: 1,
+            publish_busy: 0,
+            accounts_runtime: {
+              "demo-med": { dispatch_state: "queue_idle", logged_in_verified: true },
+            },
+          },
+        },
+      ],
+      active_leases: [],
+      throughput: { window_min: 60, committed_stages: 0, published_acks: 0, ep_per_hour: 0, by_action: {} },
+      quarantined_top: [],
+    };
+    const lf = normalizeV3SnapshotToLiveFloor(raw, nowIso)!;
+    expect(lf.workloads.inPlaceUpdate.remaining).toBe(117);
+    expect(lf.workloads.inPlaceUpdate.note).toContain("待换文案 107");
+    expect(lf.workloads.inPlaceUpdate.noteEn).toContain("Copy 107");
+    expect(lf.workloads.inPlaceUpdate.subItems).toContain("Demo Med：视频 10 · 文案 107");
+    const pubStage = lf.stages.find((s) => s.id === "publish");
+    expect(pubStage?.detail).toContain("换文案 107");
+    expect(pubStage?.queuedBreakdown?.some((b) => b.key === "swap_copy" && b.count === 107)).toBe(true);
+
+    setUiLocale("zh-CN");
+    const htmlZh = buildAutoCastLiveFloorHtml(
+      { liveFloor: lf, reconciledSeries: [] } as unknown as AutoCastView,
+      { view: "factory", liveAccountFilter: null } as unknown as Parameters<typeof buildAutoCastLiveFloorHtml>[1],
+    );
+    expect(htmlZh).toContain("换文案 107");
+    expect(htmlZh).toContain("冷静期冻结至 01-01");
+    expect(htmlZh).toContain("冻结 6 类写入");
+  });
 });

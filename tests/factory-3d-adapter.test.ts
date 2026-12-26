@@ -48,6 +48,7 @@ describe("AutoCast 3D Workshop adapter, spline conveyor & static asset routing",
 
   it("does not misattribute recovered upstream build_srt retries to step 8 publish and preserves 3-account publish parity", () => {
     expect(normalizeFactoryStageId("build_srt")).toBe("srt");
+    expect(normalizeFactoryStageId("swap_copy")).toBe("publish");
     expect(normalizeFactoryStageId("swap_carousel")).toBe("publish");
     expect(normalizeFactoryStageId("publish_new")).toBe("publish");
 

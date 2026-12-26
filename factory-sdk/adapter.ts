@@ -17,6 +17,7 @@ const CHANNEL_PALETTE = ['#d96b4e', '#0369a1', '#0f766e', '#7c3aed', '#b45309'];
 const ACTION_LABELS: Record<string, string> = {
   swap_video: '原位换视频',
   swap_cover: '原位换封面',
+  swap_copy: '原位换文案',
   swap_carousel: '原位换图文',
   republish_deleted: '重发修复',
   publish_new: '新片首发',
@@ -49,6 +50,7 @@ export function normalizeFactoryStageId(raw: string | null | undefined): Factory
     clean === 'publish_new' ||
     clean === 'swap_video' ||
     clean === 'swap_cover' ||
+    clean === 'swap_copy' ||
     clean === 'swap_carousel' ||
     clean === 'republish_deleted' ||
     clean === 'publish'
