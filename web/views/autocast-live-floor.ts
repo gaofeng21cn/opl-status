@@ -126,10 +126,12 @@ export function isMachineDiagnosticString(raw: string | null | undefined): boole
   return false;
 }
 
-const FAILSAFE_ALERT_SUMMARY_ZH =
-  "该工序执行出现异常并已进入保护隔离，系统已保留完整现场上下文；展开下方可查看原始诊断信息。";
-const FAILSAFE_ALERT_SUMMARY_EN =
-  "This stage encountered an execution fault and entered protective isolation; expand below to inspect raw diagnostics.";
+function trFailsafeAlertSummary(): string {
+  return tr(
+    "该工序执行出现异常并已进入保护隔离，系统已保留完整现场上下文；展开下方可查看原始诊断信息。",
+    "This stage encountered an execution fault and entered protective isolation; expand below to inspect raw diagnostics.",
+  );
+}
 
 export function formatStructuredAlertDetail(
   rawZhOrPrimary: string | null | undefined,
@@ -160,7 +162,7 @@ export function formatStructuredAlertDetail(
         : humanizedBase;
     return {
       summary: isMachineDiagnosticString(withHint)
-        ? tr(FAILSAFE_ALERT_SUMMARY_ZH, FAILSAFE_ALERT_SUMMARY_EN)
+        ? trFailsafeAlertSummary()
         : withHint,
       chips: cleanExplicitChips,
       rawCode: explicitRawDiag ? sanitizeRawCodeForLocale(explicitRawDiag) : null,
@@ -306,7 +308,7 @@ export function formatStructuredAlertDetail(
     (candidate.length > 110 && !/[\u4e00-\u9fff]/.test(candidate) && /[_:/\\]/.test(candidate));
   if (looksMachineChain) {
     return {
-      summary: tr(FAILSAFE_ALERT_SUMMARY_ZH, FAILSAFE_ALERT_SUMMARY_EN),
+      summary: trFailsafeAlertSummary(),
       chips: cleanExplicitChips.length > 0 ? cleanExplicitChips : [tr("诊断上下文已折叠", "Diagnostics collapsed")],
       rawCode: sanitizeRawCodeForLocale(explicitRawDiag || candidate),
     };
@@ -316,7 +318,7 @@ export function formatStructuredAlertDetail(
   const cleanProse = humanizeFn ? humanizeFn(prose) : prose;
   if (isMachineDiagnosticString(cleanProse)) {
     return {
-      summary: tr(FAILSAFE_ALERT_SUMMARY_ZH, FAILSAFE_ALERT_SUMMARY_EN),
+      summary: trFailsafeAlertSummary(),
       chips: cleanExplicitChips.length > 0 ? cleanExplicitChips : [tr("诊断上下文已折叠", "Diagnostics collapsed")],
       rawCode: sanitizeRawCodeForLocale(explicitRawDiag || candidate),
     };
