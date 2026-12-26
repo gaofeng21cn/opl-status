@@ -47,3 +47,5 @@ export interface ProbeCollectorProvider {
 ```
 
 Disabled or unconfigured providers are skipped cleanly without degrading overall status health.
+
+- **AutoCast Dual-Plane Error Contract & Fail-Safe Alert Rendering SSOT**: See `opl-content-matrix/docs/ERROR_CONTRACT_AND_STAGE_ROUTING_SSOT.md`.

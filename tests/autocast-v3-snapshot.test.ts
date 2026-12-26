@@ -4472,4 +4472,140 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(htmlZh).toContain("冷静期冻结至 01-01");
     expect(htmlZh).toContain("冻结 6 类写入");
   });
+  it("enforces Fail-Safe zero-raw-code leak on unregistered machine strings & consumes RFC 9457 dual-plane bottlenecks + L0 tier", () => {
+    const nowIso = "2026-12-26T08:00:00Z";
+    const raw: Record<string, unknown> = {
+      schema: "opl.autocast.dashboard_snapshot.v3",
+      schema_version: "3.2",
+      generated_at: nowIso,
+      window_min: 60,
+      invariants_ok: true,
+      conservation_check: {
+        total_active: 10,
+        aligned_count: 8,
+        vault_pending_count: 0,
+        live_pending_count: 0,
+        quarantined_count: 2,
+        blocked_compliance_count: 0,
+        sum_partitions: 10,
+        zero_duplicate_active_leases: true,
+        ok: true,
+      },
+      queue_depth: { vault_pending: 0, live_pending: 0, active_leases: 0, quarantined: 2 },
+      quarantine_repair: {
+        enabled: true,
+        status: "alert",
+        in_flight: false,
+        quarantined_active: 2,
+        queued_count: 0,
+        cooldown_retry_count: 0,
+        exhausted_count: 2,
+        repaired_total: 19,
+        repaired_l0_total: 18,
+        repaired_l1_total: 1,
+        repaired_l2_total: 0,
+        failed_total: 0,
+        recent_events: [
+          {
+            at: nowIso,
+            episode_key: "demo-med:bilibili-remaster:s01__ep04",
+            account_id: "demo-med",
+            account_display_name: "医学科普示例",
+            series_id: "bilibili-remaster",
+            series_display_name: "家庭常备药小剧场",
+            item_id: "s01__ep04",
+            title: "腹泻补液盐精确冲调指南",
+            stage: "cover",
+            retry_stage: "cover",
+            category: "stage_wiring",
+            tier: "L0_control_plane",
+            status: "repaired",
+            ok: true,
+            attempts: 1,
+            changed_files: [],
+            summary: "L0 控制面自愈已将无需执行的 cover 阶段收敛为 skipped 并解除误隔离",
+            summary_en: "L0 control-plane converged inapplicable cover stage to skipped",
+          },
+        ],
+      },
+      accounts: {
+        "demo-med": {
+          account_id: "demo-med",
+          display_name: "医学科普示例",
+          display_name_en: "Demo Med",
+          total_active: 10,
+          aligned: 8,
+          vault_pending: 0,
+          live_pending: 0,
+          quarantined: 2,
+          blocked_compliance: 0,
+          action_breakdown: {},
+        },
+      },
+      nodes: [],
+      active_leases: [],
+      throughput: { window_min: 60, committed_stages: 0, published_acks: 0, ep_per_hour: 0, by_action: {} },
+      bottlenecks: [
+        {
+          code: "retry_video",
+          kind: "error",
+          stage: "video",
+          stage_label: "画面渲染",
+          stage_label_en: "Rendering",
+          level: "critical",
+          title: "待复核重试：《腹泻补液盐精确冲调指南》（画面渲染失败 3 次）",
+          title_en: "Retry risk: 腹泻补液盐精确冲调指南 (Rendering x3)",
+          detail: "brand_new_internal_err:acct_x:chan_y:slug_alpha__slug_beta_very_long_tail",
+          detail_en: "brand_new_internal_err:acct_x:chan_y:slug_alpha__slug_beta_very_long_tail",
+          metric_value: 3,
+        },
+        {
+          code: "retry_cover",
+          kind: "error",
+          stage: "cover",
+          stage_label: "封面质检",
+          stage_label_en: "Cover QA",
+          level: "warn",
+          title: "待复核重试：《口服补液盐冲调误区》（封面质检失败 1 次）",
+          title_en: "Retry risk: ORS Dilution Guide (Cover QA x1)",
+          detail: "重制母版通道无需独立封面工序，控制面将自动标记为跳过并解除误隔离。",
+          detail_en: "Remaster channel skips standalone cover stage; control plane will auto-converge to skipped.",
+          problem_type: "urn:opl:autocast:problem:stage-wiring-orphan-cover",
+          failure_domain: "stage_wiring",
+          auto_repair_tier: "L0_control_plane",
+          chips: ["L0 零Token自愈", "跳过封面工序"],
+          chips_en: ["L0 Auto-Skip", "Skip cover stage"],
+          action_hint: "无需人工介入，状态中枢自动收敛。",
+          action_hint_en: "No manual intervention needed.",
+          raw_diagnostic: "missing_canonical_narration:demo-med:bilibili-remaster:s01__ep04",
+          metric_value: 1,
+        },
+      ],
+      quarantined_top: [],
+    };
+
+    const lf = normalizeV3SnapshotToLiveFloor(raw, nowIso)!;
+    expect((lf.alerts ?? []).some((a) => a.problemType === "urn:opl:autocast:problem:stage-wiring-orphan-cover")).toBe(true);
+
+    for (const locale of ["zh-CN", "en"] as const) {
+      setUiLocale(locale);
+      const html = buildAutoCastLiveFloorHtml(
+        { liveFloor: lf, reconciledSeries: [] } as unknown as AutoCastView,
+        { view: "factory", liveAccountFilter: null } as unknown as Parameters<typeof buildAutoCastLiveFloorHtml>[1],
+      );
+      // Primary alert summaries (<p class="ac-lf-alert-summary">...) MUST NEVER contain raw machine codes
+      const summaries = Array.from(html.matchAll(/<p class="ac-lf-alert-summary">([\s\S]*?)<\/p>/g), (m) => m[1] || "");
+      expect(summaries.length).toBeGreaterThanOrEqual(2);
+      for (const sum of summaries) {
+        expect(sum).not.toContain("brand_new_internal_err");
+        expect(sum).not.toContain("slug_alpha__slug_beta");
+        expect(sum).not.toContain("missing_canonical_narration");
+      }
+      // Raw diagnostics MUST still be preserved inside collapsed <details class="ac-lf-alert-raw">
+      expect(html).toContain("brand_new_internal_err:acct_x:chan_y:slug_alpha__slug_beta_very_long_tail");
+      expect(html).toContain("missing_canonical_narration:demo-med:bilibili-remaster:s01__ep04");
+      expect(html).toContain(locale === "en" ? "L0 Control 18" : "L0 编排 18");
+    }
+    setUiLocale("zh-CN");
+  });
 });
