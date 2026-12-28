@@ -168,9 +168,19 @@ export function buildLiveFloorAlerts(
       : Boolean(snap.quarantine_repair?.enabled) &&
         Number(snap.quarantine_repair?.quarantined_active ?? snap.conservation_check?.quarantined_count ?? 0) > 0 &&
         Number(snap.quarantine_repair?.exhausted_count ?? 0) === 0;
+  const suppressMaintenancePauseThroughputAlert =
+    vm?.maintenance_pause_active === true ||
+    (Array.isArray(snap.active_holds) &&
+      snap.active_holds.some(
+        (h) => Boolean(h?.pause_production) && (h.state === "active" || h.state === "canary"),
+      ));
   return [
     ...(Array.isArray(snap.alerts) ? snap.alerts : [])
-      .filter((a) => !(suppressAutoHealingQuarantineAlert && a.code === "quarantined_episodes"))
+      .filter(
+        (a) =>
+          !(suppressAutoHealingQuarantineAlert && a.code === "quarantined_episodes") &&
+          !(suppressMaintenancePauseThroughputAlert && a.code === "vault_throughput_zero"),
+      )
       .map((a) => ({
         id: String(a.code || "v3_alert"),
         level: (a.level === "critical" ? "critical" : a.level === "warn" ? "warn" : "ok") as AutoCastLiveFloorAlert["level"],
@@ -620,9 +630,19 @@ export function buildLiveFloorNodesAndLeases(
   );
   const totalPubCap = Math.max(1, liveNodes.find((n) => n.nodeId === "PUB-03")?.totalSlots || 3);
 
+  const heldEpisodeKeys = new Set<string>();
+  for (const s of snap.overview?.series || []) {
+    for (const ep of s.episodes || []) {
+      if (ep.held || (Array.isArray(ep.holds) && ep.holds.length > 0)) {
+        const ek = typeof ep.ek === "string" && ep.ek.trim() ? ep.ek.trim() : `${s.account_id}:${s.series_id}:${ep.id}`;
+        heldEpisodeKeys.add(ek);
+      }
+    }
+  }
+
   const runningEpisodes: AutoCastLiveFloorEpisode[] = [
     ...rawLeases.map((l, idx) => {
-      const epKey = String(l.episode_key || "");
+      const epKey = String(l.episode_key || "").trim();
       const parts = epKey.split(":");
       const aid = String(l.account_id || parts[0] || "default");
       const acctLbl = resolveV3AccountLabels(aid, snap);
@@ -635,6 +655,8 @@ export function buildLiveFloorNodesAndLeases(
       const logicalNode = assignedLeaseNodes[idx] || normalizeV3LogicalNodeId(String(l.worker_node || "WS-M5"));
       return {
         key: `lease:${String(l.lease_id || epKey)}`,
+        ...(epKey ? { episodeKey: epKey } : {}),
+        ...(epKey && heldEpisodeKeys.has(epKey) ? { isHeld: true } : {}),
         accountId: aid,
         accountLabel: acctLbl.displayName,
         accountLabelEn: acctLbl.displayNameEn,
@@ -701,16 +723,22 @@ export function buildLiveFloorRecentFinished(snap: AutoCastV3DashboardSnapshot):
 
   const alignedEpisodeKeys = new Set<string>();
   const alignedNoteIds = new Set<string>();
+  const heldEpisodeKeys = new Set<string>();
   for (const s of snap.overview?.series || []) {
     for (const ep of s.episodes || []) {
+      const ek = typeof ep.ek === "string" && ep.ek.trim() ? ep.ek.trim() : `${s.account_id}:${s.series_id}:${ep.id}`;
       if (ep.st === "live_verified") {
-        alignedEpisodeKeys.add(`${s.account_id}:${s.series_id}:${ep.id}`);
+        alignedEpisodeKeys.add(ek);
         if (ep.nid) alignedNoteIds.add(String(ep.nid));
+      }
+      if (ep.held || (Array.isArray(ep.holds) && ep.holds.length > 0)) {
+        heldEpisodeKeys.add(ek);
       }
     }
   }
 
   return dedupedFinishedEvents.map((ev) => {
+    const evEpKey = String(ev.episode_key || "").trim();
     const meta = mapV3ActionToStageMeta(ev.action_kind, { liveState: ev.live_state, noteId: ev.note_id });
     const isFailureEv = ev.event_type === "failed" || ev.event_type === "quarantined";
     const isCoverSealed =
@@ -720,7 +748,7 @@ export function buildLiveFloorRecentFinished(snap: AutoCastV3DashboardSnapshot):
       !isFailureEv &&
       (ev.event_type === "published_ack" ||
         ev.next_action === "aligned" ||
-        alignedEpisodeKeys.has(String(ev.episode_key || "")) ||
+        alignedEpisodeKeys.has(evEpKey) ||
         (Boolean(ev.note_id) && ev.next_action == null && alignedNoteIds.has(String(ev.note_id))));
     const resolvedStageIndex = isLiveAligned ? 8 : isCoverSealed ? Math.max(meta.stageIndex, 7) : meta.stageIndex;
     const resolvedStageId = isLiveAligned ? "publish" : resolvedStageIndex === 7 && meta.stageIndex < 7 ? "cover" : meta.stageId;
@@ -728,6 +756,8 @@ export function buildLiveFloorRecentFinished(snap: AutoCastV3DashboardSnapshot):
     const durStr = typeof ev.duration_ms === "number" ? `${(ev.duration_ms / 1000).toFixed(1)}s` : "";
     return {
       key: `ev:${ev.event_id}`,
+      ...(evEpKey && !evEpKey.startsWith("hold:") ? { episodeKey: evEpKey } : {}),
+      ...(evEpKey && heldEpisodeKeys.has(evEpKey) ? { isHeld: true } : {}),
       accountId: ev.account_id,
       accountLabel: acctLbl.displayName,
       accountLabelEn: acctLbl.displayNameEn,

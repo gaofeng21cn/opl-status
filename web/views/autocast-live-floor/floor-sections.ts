@@ -93,6 +93,8 @@ import {
   resolveRepairCategoryLabel,
 } from "./quarantine-panel.ts";
 import { buildPendingQueueDrilldownHtml, resolveEpisodePendingAction } from "./pending-queue-panel.ts";
+import { buildPublishHoldsBannerHtml, isV3MaintenancePauseActive } from "../autocast-holds-panel.ts";
+import { readLocalReviewConsoleBaseUrl, renderEpisodeReviewActionLinksHtml } from "../../shared/local-review-console.ts";
 
 export function buildAutoCastLiveFloorHtml(
   ac: AutoCastView,
@@ -183,11 +185,13 @@ export function buildAutoCastLiveFloorHtml(
   const isV3Floor = Boolean(lf.v3Snapshot);
 
   // Proactive Milestone & Anomaly Alert Center (Zone 1)
+  const maintenancePauseOnFloor = isV3MaintenancePauseActive(lf.v3Snapshot);
   const v3FallbackAlerts: AutoCastLiveFloorAlert[] =
     Array.isArray(lf.v3Snapshot?.alerts) && lf.v3Snapshot!.alerts!.length > 0
       ? lf.v3Snapshot!.alerts!
           .filter(
             (a) =>
+              !(maintenancePauseOnFloor && a.code === "vault_throughput_zero") &&
               !(
                 a.code === "quarantined_episodes" &&
                 Boolean(lf.v3Snapshot?.quarantine_repair?.enabled) &&
@@ -990,6 +994,7 @@ export function buildAutoCastLiveFloorHtml(
     `
       : "";
 
+  const configuredConsoleBaseUrl = readLocalReviewConsoleBaseUrl();
   const epInspectorHtml = selectedEp
     ? (() => {
         const sTitle = enSafe(selectedEp.seriesTitle, selectedEp.seriesTitleEn, "Series");
@@ -997,20 +1002,27 @@ export function buildAutoCastLiveFloorHtml(
         const eDetail = enSafe(selectedEp.detail, selectedEp.detailEn, friendlyStageName(selectedEp.stageIndex, null, null, lf.stages));
         const mName = friendlyMachineName(selectedEp.nodeId, selectedEp.machineLabel, selectedEp.machineLabelEn);
         const stName = friendlyStageName(selectedEp.stageIndex, selectedEp.stepLabel, selectedEp.stepLabelEn, lf.stages);
+        const reviewActionsHtml = renderEpisodeReviewActionLinksHtml(selectedEp.episodeKey, configuredConsoleBaseUrl);
+        const heldPillHtml = selectedEp.isHeld
+          ? ` · <span class="ac-lf-mini-pill is-hold">${esc(tr("已暂扣（Hold）", "Held"))}</span>`
+          : "";
         return `
           <div class="ac-ep-inspector" style="margin-bottom:12px" role="region" aria-label="${esc(tr("单集实时详情", "Episode Live Details"))}">
             <div>
               <strong>${esc(sTitle)} ${esc(eTitle)}</strong>
               <div class="ac-kpi-sub" style="margin-top:4px">
                 ${esc(tr("当前环节：", "Current Step: "))}<strong>${esc(stName)}</strong>
-                · ${esc(tr("工作站：", "Machine: "))}<strong>${esc(mName)}</strong>
+                · ${esc(tr("工作站：", "Machine: "))}<strong>${esc(mName)}</strong>${heldPillHtml}
                 ${typeof selectedEp.qaScore50 === "number" ? ` · ${esc(tr("审片得分：", "QA Score: "))}<strong>${selectedEp.qaScore50.toFixed(1)}/50</strong>` : ""}
                 ${typeof selectedEp.shotCount === "number" ? ` · ${esc(tr("分镜数：", "Shots: "))}<strong>${selectedEp.shotCount}</strong>` : ""}
                 ${selectedEp.videoSha12 ? ` · ${esc(tr("校验码：", "Hash: "))}<code>${esc(selectedEp.videoSha12)}</code>` : ""}
               </div>
               <div class="ac-kpi-sub" style="margin-top:2px">${esc(eDetail)}</div>
             </div>
-            <button type="button" id="ac-lf-close-ep-btn" class="btn btn-sm">${esc(tr("收起", "Close"))}</button>
+            <div class="ac-ep-inspector-actions">
+              ${reviewActionsHtml}
+              <button type="button" id="ac-lf-close-ep-btn" class="btn btn-sm">${esc(tr("收起", "Close"))}</button>
+            </div>
           </div>
         `;
       })()
@@ -1048,6 +1060,7 @@ export function buildAutoCastLiveFloorHtml(
     const timeMetaHtml = isRunningRow
       ? `<span class="ac-lf-stopwatch is-live mono tabular" ${ep.startedAt ? `data-live-elapsed-since="${esc(ep.startedAt)}"` : ""}>${esc(formatStopwatchSec(ep.heartbeatAgeSec))}</span>`
       : `<span class="tabular" ${ep.startedAt ? `data-live-ago-since="${esc(ep.startedAt)}"` : ""}>${esc(formatAgoSec(ep.heartbeatAgeSec))}</span>`;
+    const heldRowPill = ep.isHeld ? `<span class="ac-lf-mini-pill is-hold">${esc(tr("已暂扣 Hold", "Held"))}</span>` : "";
 
     return `
       <button type="button" class="ac-lf-ep-row ${isRunningRow ? "is-running" : "is-sealed"} ${isSel ? "is-selected" : ""}" data-lf-ep="${esc(ep.key)}">
@@ -1056,6 +1069,7 @@ export function buildAutoCastLiveFloorHtml(
             <span class="ac-lf-cat-tag ${cat.cls}">${esc(cat.label)}</span>
             <span class="ac-mini-tag">${esc(acctText)}</span>
             <span class="ac-mini-tag is-workshop">${esc(mName)}</span>
+            ${heldRowPill}
             <strong>${esc(sTitle)}</strong>
             <span class="ac-lf-ep-name" data-tip-body="${esc(`${sTitle} ${eTitle}`)}">${esc(eTitle)}</span>
           </div>
@@ -1895,8 +1909,10 @@ export function buildAutoCastLiveFloorHtml(
     })
     .join("");
 
+  const holdsBannerHtml = buildPublishHoldsBannerHtml(lf.v3Snapshot);
   return [
     renderedStripHtml,
+    holdsBannerHtml,
     filterStripHtml,
     `<div id="ac-lf-card-deck" class="ac-lf-deck">${deckCardsHtml}</div>`,
   ].join("");

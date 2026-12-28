@@ -12,6 +12,13 @@ import type {
 } from "../../src/types.ts";
 import { badgeClassForState, esc, fmtLocalTime } from "../shared/format.ts";
 import { getUiLocale, localizeDynamicText, pickLocale, tr } from "../shared/i18n.ts";
+import {
+  DEFAULT_LOOPBACK_CONSOLE_URL,
+  readLocalReviewConsoleBaseUrl,
+  renderEpisodeReviewActionLinksHtml,
+  writeLocalReviewConsoleBaseUrl,
+} from "../shared/local-review-console.ts";
+import { buildLocalReviewSettingsPanelHtml, buildPublishHoldsBannerHtml, resolveHeldLivePendingCount } from "./autocast-holds-panel.ts";
 import { bindAutoCastLiveFloorEvents, buildAutoCastLiveFloorHtml } from "./autocast-live-floor.ts";
 import {
   installAutoCastViewRegistryGlobal,
@@ -59,6 +66,7 @@ export interface AutoCastPageState {
   expandedRepairEpisodeKeys?: string[];
   factoryCardOrder?: string[];
   factoryCollapsedCards?: string[];
+  showLocalReviewSettings?: boolean;
 }
 
 export interface AutoCastRenderCallbacks {
@@ -511,6 +519,10 @@ export function renderAutoCastPage(
     return `<span class="badge ${cls}">${esc(tr(`V3 状态中枢：${ageText}`, `V3 State Hub: ${ageText}`))}</span>`;
   })();
 
+  const configuredConsoleBaseUrl = readLocalReviewConsoleBaseUrl();
+  const reviewSettingsHtml = buildLocalReviewSettingsPanelHtml(Boolean(state.showLocalReviewSettings));
+  const overviewHoldsBannerHtml = buildPublishHoldsBannerHtml(v3Snap);
+
   const headerHtml = `
     <section class="home-page-head">
       <div class="home-page-title-block">
@@ -529,10 +541,54 @@ export function renderAutoCastPage(
             : `${syncBadgeHtml(tr("生产车间", "Workshop"), ac.prodSyncMinutes, false)}
         ${syncBadgeHtml(tr("发布工位", "Publish Ops"), ac.pubSyncMinutes, Boolean(runnerActive))}`
         }
+        <button type="button" id="ac-toggle-review-settings-btn" class="btn btn-sm ${configuredConsoleBaseUrl ? "btn-toggle-active" : ""}" aria-expanded="${state.showLocalReviewSettings ? "true" : "false"}">${esc(configuredConsoleBaseUrl ? tr("本地审片台 ✓", "Local Review ✓") : tr("本地审片设置", "Local Review Setup"))}</button>
         <button type="button" id="test-autocast-alert-btn" class="btn btn-sm">${esc(tr("测试产线告警", "Test Pipeline Alert"))}</button>
       </div>
     </section>
   `;
+
+  const bindLocalReviewSettingsEvents = () => {
+    root.querySelector<HTMLButtonElement>("#ac-toggle-review-settings-btn")?.addEventListener("click", () => {
+      state.showLocalReviewSettings = !state.showLocalReviewSettings;
+      callbacks.onStateChange();
+    });
+    root.querySelector<HTMLButtonElement>("#ac-close-review-settings-btn")?.addEventListener("click", () => {
+      state.showLocalReviewSettings = false;
+      callbacks.onStateChange();
+    });
+    root.querySelector<HTMLButtonElement>("#ac-fill-loopback-console-btn")?.addEventListener("click", () => {
+      const inp = root.querySelector<HTMLInputElement>("#ac-local-console-url-input");
+      if (inp) inp.value = DEFAULT_LOOPBACK_CONSOLE_URL;
+    });
+    const saveUrlFromInput = () => {
+      const inp = root.querySelector<HTMLInputElement>("#ac-local-console-url-input");
+      if (!inp) return;
+      const res = writeLocalReviewConsoleBaseUrl(inp.value);
+      if (!res.ok) {
+        state.notice = res.errorMessage;
+        callbacks.onStateChange();
+        return;
+      }
+      state.notice = res.normalized
+        ? tr(`已在本机浏览器启用本地审片台深链（${res.normalized}）`, `Local Review Console enabled in browser (${res.normalized})`)
+        : tr("已清除本地审片台地址并隐藏深链入口", "Cleared Local Review Console URL and hid deep-links");
+      state.showLocalReviewSettings = false;
+      callbacks.onStateChange();
+    };
+    root.querySelector<HTMLButtonElement>("#ac-save-console-url-btn")?.addEventListener("click", saveUrlFromInput);
+    root.querySelector<HTMLInputElement>("#ac-local-console-url-input")?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        saveUrlFromInput();
+      }
+    });
+    root.querySelector<HTMLButtonElement>("#ac-clear-console-url-btn")?.addEventListener("click", () => {
+      writeLocalReviewConsoleBaseUrl("");
+      state.notice = tr("已清除本地审片台地址并隐藏深链入口", "Cleared Local Review Console URL and hid deep-links");
+      state.showLocalReviewSettings = false;
+      callbacks.onStateChange();
+    });
+  };
 
   const noticeHtml = state.notice
     ? `<div class="notice-bar home-notice-bar" role="status">${esc(localizeDynamicText(state.notice))}</div>`
@@ -542,6 +598,7 @@ export function renderAutoCastPage(
     root.innerHTML = `
       ${headerHtml}
       ${noticeHtml}
+      ${reviewSettingsHtml}
       <section class="section-card">
         <h2>${esc(tr("等待产线采集器首次推送", "Awaiting Initial Pipeline Telemetry Push"))}</h2>
         <p class="home-empty-hint">${tr("租户加密接收总线已就绪（<code>/api/ingest/autocast/production</code> 与 <code>/api/ingest/autocast/publish</code>），签发包含 <code>autocast</code> 权限域的 <code>opls_</code> 令牌并推送快照后将自动点亮多账号矩阵。", "Encrypted tenant ingest endpoints (<code>/api/ingest/autocast/production</code> and <code>/api/ingest/autocast/publish</code>) are ready. Issue an <code>opls_</code> token with the <code>autocast</code> scope to light up the multi-account matrix.")}</p>
@@ -550,6 +607,7 @@ export function renderAutoCastPage(
     root.querySelector<HTMLButtonElement>("#test-autocast-alert-btn")?.addEventListener("click", async (ev) => {
       await callbacks.onTestAlert(ev.currentTarget as HTMLButtonElement);
     });
+    bindLocalReviewSettingsEvents();
     return;
   }
 
@@ -705,6 +763,7 @@ export function renderAutoCastPage(
     root.innerHTML = [
       headerHtml,
       noticeHtml,
+      reviewSettingsHtml,
       modeSwitcherHtml,
       redlineBannerHtml,
       `<section class="section-card ac-3d-stage-card" aria-label="${esc(pluginLabel)}">
@@ -721,6 +780,7 @@ export function renderAutoCastPage(
     root.querySelector<HTMLButtonElement>("#test-autocast-alert-btn")?.addEventListener("click", async (ev) => {
       await callbacks.onTestAlert(ev.currentTarget as HTMLButtonElement);
     });
+    bindLocalReviewSettingsEvents();
     bindModeSwitchButtons();
     return;
   }
@@ -729,6 +789,7 @@ export function renderAutoCastPage(
     root.innerHTML = [
       headerHtml,
       noticeHtml,
+      reviewSettingsHtml,
       modeSwitcherHtml,
       redlineBannerHtml,
       buildAutoCastLiveFloorHtml(ac, state),
@@ -737,6 +798,7 @@ export function renderAutoCastPage(
     root.querySelector<HTMLButtonElement>("#test-autocast-alert-btn")?.addEventListener("click", async (ev) => {
       await callbacks.onTestAlert(ev.currentTarget as HTMLButtonElement);
     });
+    bindLocalReviewSettingsEvents();
     bindModeSwitchButtons();
     bindAutoCastLiveFloorEvents(root, state, callbacks);
     return;
@@ -1777,8 +1839,9 @@ export function renderAutoCastPage(
               matchedEpisodes.push(`#${label} ${ep.title}`);
             }
             const durTip = fmtDurationSec(ep.durationSeconds);
-            const tip = `${s.displayName} · ${label} ${ep.title}${durTip ? ` (${durTip})` : ""} | ${stageLabel(ep.stage)}${ep.noteId ? ` | Note ${ep.noteId}` : ""}`;
-            return `<button type="button" class="ac-ep-cell ac-stage-${esc(ep.stage)} ${isSel ? "is-selected" : ""} ${isEpHit ? "is-search-hit" : ""}" data-ep-key="${esc(epKey)}" title="${esc(tip)}">${esc(label)}</button>`;
+            const holdTip = ep.isHeld ? ` | ${tr("已暂扣 (Hold)", "Held")}` : "";
+            const tip = `${s.displayName} · ${label} ${ep.title}${durTip ? ` (${durTip})` : ""} | ${stageLabel(ep.stage)}${holdTip}${ep.noteId ? ` | Note ${ep.noteId}` : ""}`;
+            return `<button type="button" class="ac-ep-cell ac-stage-${esc(ep.stage)} ${ep.isHeld ? "is-held" : ""} ${isSel ? "is-selected" : ""} ${isEpHit ? "is-search-hit" : ""}" data-ep-key="${esc(epKey)}" title="${esc(tip)}">${esc(label)}</button>`;
           })
           .join("");
 
@@ -1786,6 +1849,7 @@ export function renderAutoCastPage(
           matchedEpisodes.length > 0
             ? `<div class="ac-search-match-hint" title="${esc(matchedEpisodes.join(" · "))}">${esc(tr("命中单集：", "Matched: "))}${esc(matchedEpisodes.join(" · "))}</div>`
             : "";
+        const seriesHeldCount = Number(s.heldCount || 0);
 
         return `
           <div class="ac-series-card ${hasBacklog ? "has-backlog" : ""}">
@@ -1797,6 +1861,7 @@ export function renderAutoCastPage(
               ${!activeAccountId && accounts.length > 1 && acctLabel ? `<span class="ac-mini-tag">${esc(acctLabel)}</span>` : ""}
               ${domLabel ? `<span class="ac-mini-tag">${esc(domLabel)}</span>` : ""}
               ${s.mediaKind && s.mediaKind !== "video" ? `<span class="ac-mini-tag">${esc(formatMediaKindLabel(s.mediaKind))}</span>` : ""}
+              ${seriesHeldCount > 0 ? `<span class="ac-mini-tag is-hold tabular">${esc(tr(`暂扣 ${seriesHeldCount}`, `Held ${seriesHeldCount}`))}</span>` : ""}
             </div>
             <div class="ac-ep-cells">${cellsHtml}</div>
             ${matchHintHtml}
@@ -1830,6 +1895,7 @@ export function renderAutoCastPage(
   };
 
   const initialSeriesRender = buildSeriesGridAndFooter(state.search);
+  const globalHeldPendingCount = resolveHeldLivePendingCount(v3Snap);
 
   const inspectorHtml = selectedInfo
     ? (() => {
@@ -1838,12 +1904,23 @@ export function renderAutoCastPage(
           typeof selectedInfo.ep.shotCount === "number" && selectedInfo.ep.shotCount > 0
             ? tr(`${selectedInfo.ep.shotCount} 镜`, `${selectedInfo.ep.shotCount} shots`)
             : "";
+        const canonicalEpKey =
+          selectedInfo.ep.episodeKey ||
+          `${selectedInfo.series.accountId || defaultAcctId}:${selectedInfo.series.seriesId}:${selectedInfo.ep.episodeId}`;
+        const reviewActionsHtml = renderEpisodeReviewActionLinksHtml(canonicalEpKey, configuredConsoleBaseUrl);
+        const isPublishPendingStage =
+          selectedInfo.ep.stage === "live_outdated" || selectedInfo.ep.stage === "staged_pending_publish";
+        const holdStatusHtml = selectedInfo.ep.isHeld
+          ? ` · <span class="ac-lf-mini-pill is-hold">${esc(tr("已暂扣（Hold）", "Held"))}</span>${selectedInfo.ep.holdIds && selectedInfo.ep.holdIds.length > 0 ? ` <code class="mono">${esc(selectedInfo.ep.holdIds.join(", "))}</code>` : ""}`
+          : isPublishPendingStage && globalHeldPendingCount > 0
+            ? ` · <span class="ac-lf-mini-pill is-done">${esc(tr("可发布待同步", "Releasable"))}</span>`
+            : "";
         return `
       <div class="ac-ep-inspector" role="region" aria-label="${esc(tr("选中作品对账详情", "Selected Item Reconciliation Details"))}">
         <div>
           <strong>${esc(selectedInfo.series.displayName)} · ${esc(tr(`#${String(selectedInfo.ep.number).padStart(2, "0")}：`, `#${String(selectedInfo.ep.number).padStart(2, "0")}: `))}${esc(selectedInfo.ep.title)}</strong>
           <div class="ac-kpi-sub" style="margin-top:3px">
-            ${esc(tr("状态：", "Stage: "))}<strong>${esc(stageLabel(selectedInfo.ep.stage))}</strong>
+            ${esc(tr("状态：", "Stage: "))}<strong>${esc(stageLabel(selectedInfo.ep.stage))}</strong>${holdStatusHtml}
             ${selectedInfo.series.engineId ? ` · ${esc(tr("引擎：", "Engine: "))}<code>${esc(selectedInfo.series.engineId)}</code>` : ""}
             ${durFormatted ? ` · ${esc(tr("时长：", "Duration: "))}<strong>${esc(durFormatted)}</strong>` : ""}
             ${shotFormatted ? ` · ${esc(tr("镜头：", "Shots: "))}<strong>${esc(shotFormatted)}</strong>` : ""}
@@ -1853,7 +1930,10 @@ export function renderAutoCastPage(
             ${selectedInfo.ep.qaScore50 !== null ? ` · ${esc(tr("质检分：", "QA Score: "))}<strong>${selectedInfo.ep.qaScore50}/50</strong>` : ""}
           </div>
         </div>
-        <button type="button" id="ac-clear-ep-btn" class="btn btn-sm">${esc(tr("关闭详情", "Close"))}</button>
+        <div class="ac-ep-inspector-actions">
+          ${reviewActionsHtml}
+          <button type="button" id="ac-clear-ep-btn" class="btn btn-sm">${esc(tr("关闭详情", "Close"))}</button>
+        </div>
       </div>
     `;
       })()
@@ -2170,8 +2250,10 @@ export function renderAutoCastPage(
   root.innerHTML = [
     headerHtml,
     noticeHtml,
+    reviewSettingsHtml,
     modeSwitcherHtml,
     quickNavHtml,
+    overviewHoldsBannerHtml,
     scopeBannerHtml,
     funnelHtml,
     accountMatrixSectionHtml,
@@ -2188,6 +2270,7 @@ export function renderAutoCastPage(
   root.querySelector<HTMLButtonElement>("#test-autocast-alert-btn")?.addEventListener("click", async (ev) => {
     await callbacks.onTestAlert(ev.currentTarget as HTMLButtonElement);
   });
+  bindLocalReviewSettingsEvents();
   bindModeSwitchButtons();
 
   const jumpLinks = Array.from(root.querySelectorAll<HTMLAnchorElement>("[data-ac-jump]"));
