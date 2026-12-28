@@ -149,8 +149,8 @@ export function resolveV3Health(v3: AutoCastV3DashboardSnapshot): {
       if (onlyPausedThroughputZero) {
         return {
           state: "operational",
-          headline: `计划内维护暂停与发布暂扣生效中 · 主动暂扣 ${heldCount} 集`,
-          headlineEn: `Planned maintenance pause active · ${heldCount} episode(s) held`,
+          headline: `质量保护暂停中 · 暂扣 ${heldCount} 集待审`,
+          headlineEn: `Quality protection pause active · ${heldCount} episode(s) held`,
           subheadline: vm.subheadline ?? v3.health?.subheadline ?? "生产与发布按暂扣单规则受控暂停",
           subheadlineEn:
             vm.subheadline_en ??
@@ -193,8 +193,8 @@ export function resolveV3Health(v3: AutoCastV3DashboardSnapshot): {
     if (onlyPausedThroughputZero) {
       return {
         state: "operational",
-        headline: `计划内维护暂停与发布暂扣生效中 · 主动暂扣 ${heldCount} 集`,
-        headlineEn: `Planned maintenance pause active · ${heldCount} episode(s) held`,
+        headline: `质量保护暂停中 · 暂扣 ${heldCount} 集待审`,
+        headlineEn: `Quality protection pause active · ${heldCount} episode(s) held`,
         subheadline: v3.health.subheadline || "生产与发布按暂扣单规则受控暂停",
         subheadlineEn:
           v3.health.subheadline_en ||
