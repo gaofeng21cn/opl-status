@@ -1,32 +1,28 @@
 import type {
-  AutoCastLiveFloorAlert,
-  AutoCastLiveFloorCategory,
-  AutoCastLiveFloorEpisode,
-  AutoCastLiveFloorInPlaceWave,
-  AutoCastLiveFloorNode,
-  AutoCastLiveFloorNodeAccountRuntime,
-  AutoCastLiveFloorPremiereDay,
-  AutoCastLiveFloorSlotItem,
-  AutoCastLiveFloorStage,
-  AutoCastLiveFloorWorkerPool,
   AutoCastReconciledEpisode,
   AutoCastReconciledSeries,
-  AutoCastStoredLiveFloorSnapshot,
-  AutoCastV3AccountEditionTelemetry,
   AutoCastV3DashboardSnapshot,
-  AutoCastV3EditionTelemetry,
-  AutoCastV3PreprodTask,
-  AutoCastV3QuarantineRepairEvent,
-  AutoCastV3SubEngineSummary,
   AutoCastView,
 } from "../../../src/types.ts";
-import { esc, fmtLocalTime } from "../../shared/format.ts";
-import { getUiLocale, tr } from "../../shared/i18n.ts";
-import type { AutoCastPageState, AutoCastRenderCallbacks } from "../autocast.ts";
+import { esc } from "../../shared/format.ts";
+import { tr } from "../../shared/i18n.ts";
+import {
+  readLocalReviewConsoleBaseUrl,
+  renderEpisodeReviewActionLinksHtml,
+} from "../../shared/local-review-console.ts";
+import type { AutoCastPageState } from "../autocast.ts";
 
-
-import { enSafe, formatAgoSec, getActionUiMeta, resolveAccountDisplay } from "./format-helpers.ts";
+import { enSafe, getActionUiMeta, resolveAccountDisplay } from "./format-helpers.ts";
 import { infoTipHtml } from "./layout-state.ts";
+
+const PUBLISH_ACTIONS_SET = new Set([
+  "publish_new",
+  "swap_video",
+  "swap_cover",
+  "swap_copy",
+  "swap_carousel",
+  "republish_deleted",
+]);
 
 export function resolveEpisodePendingAction(ep: AutoCastReconciledEpisode, seriesMediaKind?: string): string {
   if (ep.pendingAction) return ep.pendingAction;
@@ -38,6 +34,7 @@ export function resolveEpisodePendingAction(ep: AutoCastReconciledEpisode, serie
 
 interface PendingEpisodeRow {
   seriesKey: string;
+  seriesId: string;
   seriesName: string;
   editionLabel: string | null;
   editionLabelEn: string | null;
@@ -46,10 +43,12 @@ interface PendingEpisodeRow {
   accountId: string;
   accountLabel: string;
   episode: AutoCastReconciledEpisode;
+  canonicalEpisodeKey: string;
   actionKey: string;
   actionLabel: string;
   actionCls: string;
 }
+
 export function buildPendingQueueDrilldownHtml(
   ac: AutoCastView,
   v3: AutoCastV3DashboardSnapshot | undefined,
@@ -62,9 +61,12 @@ export function buildPendingQueueDrilldownHtml(
   const activeAct = state.livePendingActionFilter || null;
   const searchRaw = (state.livePendingSearch || "").trim();
   const searchLower = searchRaw.toLowerCase();
+  const configuredConsoleUrl = readLocalReviewConsoleBaseUrl();
 
   const rows: PendingEpisodeRow[] = [];
   const countsByAction = new Map<string, number>();
+  let totalHeldPublishCount = 0;
+  let totalReleasablePublishCount = 0;
 
   for (const s of allSeries) {
     const aid = s.accountId || "default";
@@ -74,14 +76,24 @@ export function buildPendingQueueDrilldownHtml(
       if (ep.stage === "live_verified") continue;
       const actKey = resolveEpisodePendingAction(ep, s.mediaKind);
       countsByAction.set(actKey, (countsByAction.get(actKey) || 0) + 1);
-      if (activeAct && actKey !== activeAct) continue;
+      if (PUBLISH_ACTIONS_SET.has(actKey)) {
+        if (ep.isHeld) totalHeldPublishCount += 1;
+        else totalReleasablePublishCount += 1;
+      }
+      if (activeAct === "__held_only__" && !ep.isHeld) continue;
+      if (activeAct === "__releasable_only__" && (ep.isHeld || !PUBLISH_ACTIONS_SET.has(actKey))) continue;
+      if (activeAct && activeAct !== "__held_only__" && activeAct !== "__releasable_only__" && actKey !== activeAct) {
+        continue;
+      }
       if (searchLower) {
-        const hay = `${s.displayName} ${s.editionLabel || ""} ${s.editionLabelEn || ""} ${s.firstPublishedAt || ""} ${s.scheduledPremiereDate || ""} ${ep.title} ${acctDisp} ${ep.noteId || ""}`.toLowerCase();
+        const hay = `${s.displayName} ${s.editionLabel || ""} ${s.editionLabelEn || ""} ${s.firstPublishedAt || ""} ${s.scheduledPremiereDate || ""} ${ep.title} ${acctDisp} ${ep.noteId || ""} ${(ep.holdIds || []).join(" ")}`.toLowerCase();
         if (!hay.includes(searchLower)) continue;
       }
       const meta = getActionUiMeta(actKey);
+      const canonicalEpisodeKey = ep.episodeKey || `${aid}:${s.seriesId}:${ep.episodeId}`;
       rows.push({
         seriesKey: `${aid}::${s.seriesId}`,
+        seriesId: s.seriesId,
         seriesName: s.displayName || s.seriesId,
         editionLabel: s.editionLabel || null,
         editionLabelEn: s.editionLabelEn || null,
@@ -90,6 +102,7 @@ export function buildPendingQueueDrilldownHtml(
         accountId: aid,
         accountLabel: acctDisp,
         episode: ep,
+        canonicalEpisodeKey,
         actionKey: actKey,
         actionLabel: meta.label,
         actionCls: meta.cls,
@@ -100,7 +113,6 @@ export function buildPendingQueueDrilldownHtml(
   const totalUnfiltered = [...countsByAction.values()].reduce((acc, n) => acc + n, 0);
   if (totalUnfiltered === 0 && !activeAct && !searchRaw) return "";
 
-  // Group filtered rows by series
   const groupsMap = new Map<
     string,
     {
@@ -114,6 +126,7 @@ export function buildPendingQueueDrilldownHtml(
       accountLabel: string;
       items: PendingEpisodeRow[];
       actCounts: Map<string, number>;
+      heldItemsCount: number;
     }
   >();
   for (const r of rows) {
@@ -130,24 +143,45 @@ export function buildPendingQueueDrilldownHtml(
         accountLabel: r.accountLabel,
         items: [],
         actCounts: new Map(),
+        heldItemsCount: 0,
       };
       groupsMap.set(r.seriesKey, g);
     }
     g.items.push(r);
     g.actCounts.set(r.actionKey, (g.actCounts.get(r.actionKey) || 0) + 1);
+    if (r.episode.isHeld) g.heldItemsCount += 1;
   }
   const groups = [...groupsMap.values()].sort((a, b) => b.items.length - a.items.length);
   const DEFAULT_SERIES_LIMIT = 8;
   const showAll = Boolean(state.livePendingExpanded) || Boolean(searchRaw);
   const visibleGroups = showAll ? groups : groups.slice(0, DEFAULT_SERIES_LIMIT);
 
-  const actionOrder = ["swap_video", "swap_cover", "swap_copy", "swap_carousel", "publish_new", "republish_deleted", "build_audio", "build_srt", "build_video", "build_cover"];
+  const actionOrder = [
+    "swap_video",
+    "swap_cover",
+    "swap_copy",
+    "swap_carousel",
+    "publish_new",
+    "republish_deleted",
+    "build_audio",
+    "build_srt",
+    "build_video",
+    "build_cover",
+  ];
   const actionKeys = [
     ...actionOrder.filter((k) => (countsByAction.get(k) || 0) > 0),
     ...[...countsByAction.keys()].filter((k) => !actionOrder.includes(k)),
   ];
+  const holdFilterPills =
+    totalHeldPublishCount > 0
+      ? [
+          `<button type="button" class="ac-lf-q-pill ${activeAct === "__releasable_only__" ? "is-active" : ""}" data-lf-pend-act="__releasable_only__">${esc(tr(`可发布待同步 (${totalReleasablePublishCount})`, `Releasable (${totalReleasablePublishCount})`))}</button>`,
+          `<button type="button" class="ac-lf-q-pill is-hold-pill ${activeAct === "__held_only__" ? "is-active" : ""}" data-lf-pend-act="__held_only__">${esc(tr(`已暂扣 Hold (${totalHeldPublishCount})`, `Held (${totalHeldPublishCount})`))}</button>`,
+        ]
+      : [];
   const filterPillsHtml = [
     `<button type="button" class="ac-lf-q-pill ${!activeAct ? "is-active" : ""}" data-lf-pend-act="">${esc(tr(`全部待处理 (${totalUnfiltered})`, `All Pending (${totalUnfiltered})`))}</button>`,
+    ...holdFilterPills,
     ...actionKeys.map((k) => {
       const m = getActionUiMeta(k);
       const cnt = countsByAction.get(k) || 0;
@@ -160,34 +194,55 @@ export function buildPendingQueueDrilldownHtml(
       ? visibleGroups
           .map((g) => {
             const isExp = state.expandedPendingSeriesKey === g.seriesKey;
-            const actSummary = [...g.actCounts.entries()]
-              .map(([k, cnt]) => {
+            const heldGroupPill =
+              g.heldItemsCount > 0
+                ? `<span class="ac-lf-mini-pill is-hold tabular">${esc(tr(`暂扣 ${g.heldItemsCount}`, `Held ${g.heldItemsCount}`))}</span>`
+                : "";
+            const actSummary = [
+              heldGroupPill,
+              ...[...g.actCounts.entries()].map(([k, cnt]) => {
                 const m = getActionUiMeta(k);
                 return `<span class="ac-lf-mini-pill ${esc(m.cls)} tabular">${esc(m.label)} ${cnt}</span>`;
-              })
+              }),
+            ]
+              .filter(Boolean)
               .join("");
             const epListHtml = isExp
               ? `<div class="ac-lf-queue-ep-list">${g.items
                   .map((it) => {
                     const ep = it.episode;
                     const durTxt = typeof ep.durationSeconds === "number" ? `${ep.durationSeconds.toFixed(0)}s` : "";
-                    const qaTxt = typeof ep.qaScore50 === "number" ? tr(`审片 ${ep.qaScore50.toFixed(1)}`, `QA ${ep.qaScore50.toFixed(1)}`) : "";
+                    const qaTxt =
+                      typeof ep.qaScore50 === "number"
+                        ? tr(`审片 ${ep.qaScore50.toFixed(1)}`, `QA ${ep.qaScore50.toFixed(1)}`)
+                        : "";
                     const noteTxt = ep.noteId ? tr(`笔记 ${ep.noteId.slice(0, 8)}`, `Note ${ep.noteId.slice(0, 8)}`) : "";
                     const metaTxt = [qaTxt, durTxt, noteTxt].filter(Boolean).join(" · ");
+                    const holdStateBadge = ep.isHeld
+                      ? `<span class="ac-lf-mini-pill is-hold" title="${esc((ep.holdIds || []).join(", "))}">${esc(tr("已暂扣 Hold", "Held"))}</span>`
+                      : PUBLISH_ACTIONS_SET.has(it.actionKey) && totalHeldPublishCount > 0
+                        ? `<span class="ac-lf-mini-pill is-done">${esc(tr("可发布待同步", "Releasable"))}</span>`
+                        : "";
+                    const reviewLinksHtml = renderEpisodeReviewActionLinksHtml(
+                      it.canonicalEpisodeKey,
+                      configuredConsoleUrl,
+                      true,
+                    );
                     return `
-                      <div class="ac-lf-queue-ep-row">
+                      <div class="ac-lf-queue-ep-row ${ep.isHeld ? "is-held-row" : ""}">
                         <span class="ac-lf-queue-ep-num tabular">#${String(ep.number || 1).padStart(2, "0")}</span>
                         <span class="ac-lf-queue-ep-title" title="${esc(ep.title)}">${esc(ep.title)}</span>
+                        ${holdStateBadge}
                         <span class="ac-lf-mini-pill ${esc(it.actionCls)}">${esc(it.actionLabel)}</span>
                         ${metaTxt ? `<span class="ac-lf-queue-ep-meta tabular">${esc(metaTxt)}</span>` : ""}
+                        ${reviewLinksHtml ? `<span class="ac-lf-queue-ep-actions">${reviewLinksHtml}</span>` : ""}
                       </div>
                     `;
                   })
                   .join("")}</div>`
               : "";
-            const editionTxt = g.editionLabel || g.editionLabelEn
-              ? enSafe(g.editionLabel, g.editionLabelEn, "")
-              : "";
+            const editionTxt =
+              g.editionLabel || g.editionLabelEn ? enSafe(g.editionLabel, g.editionLabelEn, "") : "";
             const dateBadgeHtml = g.firstPublishedAt
               ? `<span class="ac-lf-date-tag is-pub tabular">${esc(tr(`首发 ${g.firstPublishedAt}`, `First ${g.firstPublishedAt}`))}</span>`
               : g.scheduledPremiereDate
@@ -221,7 +276,10 @@ export function buildPendingQueueDrilldownHtml(
         <h2>
           <span>${esc(tr(`待处理与待同步队列明细（${rows.length} 集 · ${groups.length} 个专题）`, `Pending Queue Breakdown (${rows.length} items · ${groups.length} series)`))}</span>
           ${infoTipHtml(tr("队列下钻说明", "Queue Drill-down Guide"), [
-            tr("此处完整列出尚未与片库定版完全对齐的每一集（含原位换视频、原位换封面、原位换图文、新片待首发、重发修复及待制作），点击任一专题可展开单集明细。", "Lists every episode not yet aligned with its vault master (video swaps, cover swaps, carousel swaps, premieres, republish repairs, and builds). Click any series to expand episodes."),
+            tr(
+              "此处完整列出尚未与片库定版完全对齐的每一集（含原位换视频、原位换封面、原位换图文、新片待首发、重发修复及待制作），并明确区分「可发布待同步」与「已暂扣（Hold）」。",
+              "Lists every episode not yet aligned with its vault master and distinguishes releasable items from active Publish Holds.",
+            ),
           ])}
         </h2>
         <div class="ac-lf-queue-search-wrap">
@@ -244,5 +302,3 @@ export function buildPendingQueueDrilldownHtml(
     </section>
   `;
 }
-
-

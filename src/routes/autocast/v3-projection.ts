@@ -91,6 +91,16 @@ export function computeSecondsSince(iso: string | null | undefined, nowMs: numbe
 }
 
 
+function isSnapshotMaintenancePaused(v3: AutoCastV3DashboardSnapshot): boolean {
+  if (v3.view_model?.maintenance_pause_active === true) return true;
+  if (Array.isArray(v3.active_holds)) {
+    return v3.active_holds.some(
+      (h) => Boolean(h?.pause_production) && (h.state === "active" || h.state === "canary"),
+    );
+  }
+  return false;
+}
+
 export function resolveV3Health(v3: AutoCastV3DashboardSnapshot): {
   state: HealthState;
   headline: string;
@@ -99,6 +109,16 @@ export function resolveV3Health(v3: AutoCastV3DashboardSnapshot): {
   subheadlineEn: string;
   reasons: string[];
 } {
+  const maintenancePaused = isSnapshotMaintenancePaused(v3);
+  const heldCount = Math.max(
+    0,
+    Number(
+      v3.held_live_pending_count ??
+        v3.view_model?.held_live_pending_count ??
+        v3.conservation_check?.held_live_pending_count ??
+        0,
+    ),
+  );
   const autoRepairHandlingQuarantines =
     Boolean(v3.quarantine_repair?.enabled) &&
     Number(v3.quarantine_repair?.quarantined_active ?? v3.conservation_check?.quarantined_count ?? 0) > 0 &&
@@ -106,9 +126,39 @@ export function resolveV3Health(v3: AutoCastV3DashboardSnapshot): {
   if (v3.view_model && v3.view_model.version >= 1 && v3.view_model.overall_state) {
     const vm = v3.view_model;
     const vmRaw = vm.overall_state;
-    const vmState: HealthState =
-      vmRaw === "operational" ? "operational" : vmRaw === "degraded" ? "degraded" : vmRaw === "outage" ? "outage" : "unknown";
+    const vmReasons = Array.isArray(vm.health_reasons)
+      ? vm.health_reasons
+      : Array.isArray(v3.health?.reasons)
+        ? v3.health.reasons
+        : [];
+    const onlyPausedThroughputZero =
+      maintenancePaused &&
+      vmRaw === "degraded" &&
+      vmReasons.length > 0 &&
+      vmReasons.every((r) => r === "vault_throughput_zero");
+    const vmState: HealthState = onlyPausedThroughputZero
+      ? "operational"
+      : vmRaw === "operational"
+        ? "operational"
+        : vmRaw === "degraded"
+          ? "degraded"
+          : vmRaw === "outage"
+            ? "outage"
+            : "unknown";
     if (vmState !== "unknown") {
+      if (onlyPausedThroughputZero) {
+        return {
+          state: "operational",
+          headline: `计划内维护暂停与发布暂扣生效中 · 主动暂扣 ${heldCount} 集`,
+          headlineEn: `Planned maintenance pause active · ${heldCount} episode(s) held`,
+          subheadline: vm.subheadline ?? v3.health?.subheadline ?? "生产与发布按暂扣单规则受控暂停",
+          subheadlineEn:
+            vm.subheadline_en ??
+            v3.health?.subheadline_en ??
+            "Production and publishing paused intentionally by active hold",
+          reasons: [],
+        };
+      }
       const headline = vm.headline || v3.health?.headline || (vmState === "operational" ? "V3 状态中枢运行平稳" : "V3 状态中枢存在异常");
       const headlineEn = vm.headline_en || v3.health?.headline_en || vm.headline || v3.health?.headline || (vmState === "operational" ? "V3 State Hub healthy" : "V3 State Hub degraded");
       return {
@@ -117,7 +167,7 @@ export function resolveV3Health(v3: AutoCastV3DashboardSnapshot): {
         headlineEn,
         subheadline: vm.subheadline ?? v3.health?.subheadline ?? "",
         subheadlineEn: vm.subheadline_en ?? v3.health?.subheadline_en ?? vm.subheadline ?? v3.health?.subheadline ?? "",
-        reasons: Array.isArray(vm.health_reasons) ? vm.health_reasons : Array.isArray(v3.health?.reasons) ? v3.health.reasons : [],
+        reasons: vmReasons,
       };
     }
   }
@@ -135,6 +185,23 @@ export function resolveV3Health(v3: AutoCastV3DashboardSnapshot): {
             ? "outage"
             : "unknown";
     const reasons = Array.isArray(v3.health.reasons) ? v3.health.reasons : [];
+    const onlyPausedThroughputZero =
+      maintenancePaused &&
+      state === "degraded" &&
+      reasons.length > 0 &&
+      reasons.every((r) => r === "vault_throughput_zero");
+    if (onlyPausedThroughputZero) {
+      return {
+        state: "operational",
+        headline: `计划内维护暂停与发布暂扣生效中 · 主动暂扣 ${heldCount} 集`,
+        headlineEn: `Planned maintenance pause active · ${heldCount} episode(s) held`,
+        subheadline: v3.health.subheadline || "生产与发布按暂扣单规则受控暂停",
+        subheadlineEn:
+          v3.health.subheadline_en ||
+          "Production and publishing paused intentionally by active hold",
+        reasons: [],
+      };
+    }
     const onlyAutoHealingQuarantine =
       autoRepairHandlingQuarantines &&
       state === "outage" &&
@@ -289,15 +356,26 @@ export function projectV3AutoCastView(
     const eps: AutoCastReconciledEpisode[] = (s.episodes || []).map((e) => {
       const stage = normalizeV3EpisodeStage(e.st);
       const isAligned = stage === "live_verified";
+      const canonicalEpisodeKey =
+        typeof e.ek === "string" && e.ek.trim()
+          ? e.ek.trim()
+          : `${s.account_id}:${s.series_id}:${e.id}`;
+      const epStyleId = ((typeof e.sty === "string" && e.sty.trim()) || s.style_id || "papercut_theatre") as AutoCastStyleId;
+      const holdIds = Array.isArray(e.holds) ? e.holds.map((h) => String(h)).filter(Boolean) : [];
+      const isHeld = Boolean(e.held) || holdIds.length > 0;
       return {
         episodeId: e.id,
+        episodeKey: canonicalEpisodeKey,
         number: e.n || 1,
         title: e.t || e.id,
         episodeDir: e.id,
         stage,
         ...(e.act ? { pendingAction: e.act } : {}),
-        localStyleId: (s.style_id || "papercut_theatre") as AutoCastStyleId,
-        liveStyleId: stage === "live_verified" || stage === "live_outdated" ? ((s.style_id || "papercut_theatre") as AutoCastStyleId) : null,
+        ...(isHeld ? { isHeld: true } : {}),
+        ...(holdIds.length > 0 ? { holdIds } : {}),
+        ...(typeof e.lr === "string" && e.lr.trim() ? { langRoute: e.lr.trim() } : {}),
+        localStyleId: epStyleId,
+        liveStyleId: stage === "live_verified" || stage === "live_outdated" ? epStyleId : null,
         tier: "papercut_60s",
         noteId: e.nid || null,
         localVideoSha12: e.sha || null,
@@ -307,6 +385,10 @@ export function projectV3AutoCastView(
         qaScore50: typeof e.qa === "number" ? e.qa : null,
       };
     });
+    const seriesHeldCount =
+      typeof s.held_count === "number"
+        ? Math.max(0, Number(s.held_count))
+        : eps.filter((ep) => ep.isHeld).length;
     const graduated = s.planned_count > 0 && s.live_verified_count === s.planned_count;
     return {
       seriesId: s.series_id,
@@ -329,6 +411,7 @@ export function projectV3AutoCastView(
       liveVerifiedCount: s.live_verified_count,
       liveOutdatedCount: s.live_outdated_count,
       stagedPendingCount: s.staged_pending_count,
+      ...(seriesHeldCount > 0 ? { heldCount: seriesHeldCount } : {}),
       localOnlyCount: s.local_only_count,
       papercutLiveCount: s.live_verified_count + s.live_outdated_count,
       graduated,

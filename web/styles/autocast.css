@@ -5089,3 +5089,194 @@ html.ac-lf-dragging-active * {
   }
 }
 
+/* ==========================================================================
+   V3.3 Publish Holds Banner & Zero-Privacy Local Review Deep-Link Controls
+   ========================================================================== */
+
+.ac-review-settings-card {
+  border-color: var(--bp-accent-border);
+  background: color-mix(in srgb, var(--bp-accent-soft) 36%, var(--bg-card));
+}
+
+.ac-review-settings-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  margin-top: 10px;
+}
+
+.ac-review-url-input {
+  flex: 1 1 320px;
+  width: auto;
+}
+
+.ac-review-settings-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.ac-holds-banner-card {
+  border-color: color-mix(in srgb, var(--warn) 46%, var(--border));
+  background: color-mix(in srgb, var(--warn-soft) 34%, var(--bg-card));
+}
+
+.ac-holds-banner-card.is-maintenance-pause {
+  border-color: var(--bp-accent-border);
+  background: color-mix(in srgb, var(--bp-accent-soft) 40%, var(--bg-card));
+}
+
+.ac-holds-banner-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.ac-holds-banner-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ac-holds-banner-badges {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ac-holds-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.ac-hold-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.ac-hold-item-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+
+.ac-hold-item-title {
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.ac-hold-item-id {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.ac-hold-item-reason {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.ac-hold-item-counts {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.ac-hold-state-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  background: var(--warn-soft);
+  color: var(--warn-ink);
+  border: 1px solid color-mix(in srgb, var(--warn) 42%, var(--border));
+}
+
+.ac-hold-state-pill.is-canary {
+  background: var(--bp-accent-soft);
+  color: var(--bp-accent-strong);
+  border-color: var(--bp-accent-border);
+}
+
+.ac-hold-state-pill.is-pause {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+  border-color: var(--border);
+}
+
+.ac-mini-tag.is-hold,
+.ac-lf-mini-pill.is-hold,
+.ac-lf-q-pill.is-hold-pill {
+  color: var(--warn-ink);
+  background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn) 46%, var(--border));
+}
+
+.ac-ep-cell.is-held {
+  box-shadow: inset 0 0 0 2px var(--warn);
+}
+
+.ac-ep-inspector-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ac-lf-queue-ep-row.is-held-row {
+  background: color-mix(in srgb, var(--warn-soft) 18%, var(--bg-card));
+}
+
+.ac-lf-queue-ep-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.ac-review-deeplink-btn,
+.ac-reveal-deeplink-btn {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ac-review-deeplink-btn {
+  border-color: var(--bp-accent-border);
+  background: var(--bp-accent-soft);
+  color: var(--bp-accent-strong);
+}
+
+.ac-review-deeplink-btn.is-compact,
+.ac-reveal-deeplink-btn.is-compact {
+  padding: 2px 7px;
+  font-size: 11px;
+}
+
+

@@ -1424,11 +1424,15 @@ export interface AutoCastStoredPublishSnapshot extends AutoCastPublishPayload {
 
 export interface AutoCastReconciledEpisode {
   episodeId: string;
+  episodeKey?: string;
   number: number;
   title: string;
   episodeDir: string;
   stage: AutoCastEpisodeStage;
   pendingAction?: string | null;
+  isHeld?: boolean;
+  holdIds?: string[];
+  langRoute?: string | null;
   localStyleId: AutoCastStyleId;
   liveStyleId: AutoCastStyleId | null;
   tier: string;
@@ -1465,6 +1469,7 @@ export interface AutoCastReconciledSeries {
   liveVerifiedCount: number;
   liveOutdatedCount: number;
   stagedPendingCount: number;
+  heldCount?: number;
   localOnlyCount: number;
   papercutLiveCount: number;
   graduated: boolean;
@@ -1829,6 +1834,8 @@ export interface AutoCastLiveFloorWorkerPool {
 
 export interface AutoCastLiveFloorEpisode {
   key: string;
+  episodeKey?: string;
+  isHeld?: boolean;
   accountId: string;
   accountLabel: string;
   accountLabelEn?: string;
@@ -1923,11 +1930,29 @@ export interface AutoCastLiveFloorAlert {
   timestamp?: string;
 }
 
+export interface AutoCastV3PublishHold {
+  hold_id: string;
+  title: string;
+  reason: string;
+  state: "active" | "canary" | (string & {});
+  scope?: Record<string, unknown>;
+  pause_production: boolean;
+  matched_episode_count?: number;
+  matched_live_pending_count?: number;
+  canary_limit?: number;
+  canary_episode_keys?: string[];
+  auto_created_by?: string | null;
+  created_at?: string;
+  updated_at?: string;
+  released_at?: string | null;
+}
+
 export interface AutoCastV3ConservationCheck {
   total_active: number;
   aligned_count: number;
   vault_pending_count: number;
   live_pending_count: number;
+  held_live_pending_count?: number;
   quarantined_count: number;
   blocked_compliance_count: number;
   sum_partitions: number;
@@ -1950,6 +1975,7 @@ export interface AutoCastV3AccountBreakdown {
   aligned_count: number;
   vault_pending_count: number;
   live_pending_count: number;
+  held_live_pending_count?: number;
   quarantined_count: number;
   blocked_compliance_count: number;
   conservation_ok: boolean;
@@ -2093,6 +2119,7 @@ export interface AutoCastV3OverviewSeriesItem {
   live_verified_count: number;
   live_outdated_count: number;
   staged_pending_count: number;
+  held_count?: number;
   local_only_count: number;
   views?: number;
   collects?: number;
@@ -2100,10 +2127,15 @@ export interface AutoCastV3OverviewSeriesItem {
   rise_fans?: number;
   episodes?: Array<{
     id: string;
+    ek?: string;
     n: number;
     t: string;
     st: string;
     act?: string;
+    held?: boolean;
+    holds?: string[];
+    lr?: string;
+    sty?: string;
     nid?: string;
     qa?: number;
     dur?: number;
@@ -2469,12 +2501,16 @@ export interface AutoCastV3ViewModel {
   subheadline_en?: string;
   health_reasons?: string[];
   suppress_auto_healing_quarantine_alert?: boolean;
+  maintenance_pause_active?: boolean;
+  held_live_pending_count?: number;
+  active_holds_count?: number;
   action_totals?: Record<string, number>;
   conservation?: {
     total_active: number;
     aligned: number;
     vault_pending: number;
     live_pending: number;
+    held_live_pending?: number;
     quarantined: number;
     blocked_compliance: number;
     sum_partitions?: number;
@@ -2495,6 +2531,8 @@ export interface AutoCastV3DashboardSnapshot {
   generated_at: string;
   window_min: number;
   invariants_ok: boolean;
+  held_live_pending_count?: number;
+  active_holds?: AutoCastV3PublishHold[];
   view_model?: AutoCastV3ViewModel;
   quarantine_repair?: AutoCastV3QuarantineRepair | null;
   health?: AutoCastV3Health;
@@ -2511,7 +2549,11 @@ export interface AutoCastV3DashboardSnapshot {
   conservation_check: AutoCastV3ConservationCheck;
   queue_depth: {
     vault_pending: number;
+    paused_vault_pending?: number;
+    runnable_vault_pending?: number;
     live_pending: number;
+    held_live_pending_count?: number;
+    unblocked_live_pending?: number;
     active_leases: number;
     quarantined: number;
   };

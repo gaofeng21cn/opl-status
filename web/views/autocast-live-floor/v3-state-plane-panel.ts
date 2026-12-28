@@ -137,8 +137,18 @@ export function buildV3StatePlanePanelHtml(
             : `<span class="ac-lf-mini-pill is-build tabular">${esc(tr(`待制作 ${a.vault_pending_count}`, `Build ${a.vault_pending_count}`))}</span>`
           : "";
 
+      const acctHeldCnt = Math.max(0, Number(a.held_live_pending_count ?? 0));
+      const acctReleasableCnt = Math.max(0, a.live_pending_count - acctHeldCnt);
+      const publishHoldTag =
+        acctHeldCnt > 0
+          ? `<span class="ac-lf-mini-pill is-hold tabular">${esc(
+              tr(`暂扣 ${acctHeldCnt} · 可发 ${acctReleasableCnt}`, `Held ${acctHeldCnt} · Open ${acctReleasableCnt}`),
+            )}</span>`
+          : "";
+
       const actionTags = [
         editionTags,
+        publishHoldTag,
         hasCooldownHold ? `<span class="ac-lf-mini-pill is-cooldown tabular">${esc(tr(`冻结 ${heldEntries.length} 类写入`, `${heldEntries.length} holds`))}</span>` : "",
         swapVid > 0 ? `<span class="ac-lf-mini-pill is-swap tabular">${esc(tr(`换视频 ${swapVid}`, `Video ${swapVid}`))}</span>` : "",
         swapCov > 0 ? `<span class="ac-lf-mini-pill is-cover tabular">${esc(tr(`换封面 ${swapCov}`, `Cover ${swapCov}`))}</span>` : "",
@@ -157,6 +167,12 @@ export function buildV3StatePlanePanelHtml(
           `对齐进度：${a.aligned_count} / ${a.total_active}（${pct}%） · 待制作 ${a.vault_pending_count} · 平台待同步 ${a.live_pending_count}`,
           `Aligned: ${a.aligned_count} / ${a.total_active} (${pct}%) · Build ${a.vault_pending_count} · Live ${a.live_pending_count}`,
         ),
+        acctHeldCnt > 0
+          ? tr(
+              `发布暂扣（Hold）：已暂扣 ${acctHeldCnt} 集 · 可发布待同步 ${acctReleasableCnt} 集`,
+              `Publish Holds: ${acctHeldCnt} held · ${acctReleasableCnt} releasable`,
+            )
+          : "",
         hasCooldownHold
           ? tr(
               `冷静期冻结：${heldEntries.map(([hk]) => (hk === "write_hold" ? "全量写入" : hk)).join(", ")}（至 ${maxHoldUntil}）${cpol?.reason ? ` · ${cpol.reason}` : ""}`,
@@ -269,6 +285,28 @@ export function buildV3StatePlanePanelHtml(
     })
     .join("");
 
+  const totalHeldLivePending = Math.max(
+    0,
+    Number(
+      v3.held_live_pending_count ??
+        v3.view_model?.held_live_pending_count ??
+        cc.held_live_pending_count ??
+        0,
+    ),
+  );
+  const totalReleasableLivePending = Math.max(0, cc.live_pending_count - totalHeldLivePending);
+  const holdsSummaryChip =
+    totalHeldLivePending > 0
+      ? `<span class="ac-arch-chip is-warn tabular">
+          ${esc(
+            tr(
+              `待同步分流：可发布 ${totalReleasableLivePending} · 已暂扣 (Hold) ${totalHeldLivePending}`,
+              `Live Pending: Releasable ${totalReleasableLivePending} · Held ${totalHeldLivePending}`,
+            ),
+          )}
+        </span>`
+      : "";
+
   return `
     <section class="ac-lf-v3-conservation-card" aria-label="${esc(tr("状态守恒总控与分账号实时账本", "State Conservation & Account Ledgers"))}">
       <div class="ac-lf-v3-summary-row">
@@ -283,6 +321,7 @@ export function buildV3StatePlanePanelHtml(
                 : tr("守恒不变量异常！", "Invariant Drift!"),
             )}
           </span>
+          ${holdsSummaryChip}
           <span class="ac-arch-chip is-healthy tabular">
             ${esc(
               tp.stages_per_hour !== undefined || tp.sealed_ep_per_hour !== undefined
