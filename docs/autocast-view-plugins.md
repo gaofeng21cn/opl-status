@@ -20,3 +20,27 @@
 ## 3. 静态资产路由
 
 Worker（`src/worker.ts`）与 Node 服务（`src/node/server.ts`）均将 `/autocast/3d/*`、`/autocast/pixel/*` 与未来扩展目录 `/autocast/views/*` 映射至 `dist/public-assets/autocast/...`，统一附加 `FACTORY_3D_CSP` 与 `immutable` 长缓存头。
+
+## 4. V3.3 发布暂扣投影与零隐私本地审片深链契约
+
+### 4.1 遥测摄入边界与桌面桥接插件
+
+云端只读大屏仅接收经脱敏与 Schema 校验的快照 JSON，**不保存任何本地挂载路径、私有主机名或本地访问令牌**。建议由桌面桥接应用的声明式服务插件（如 `OPL Fleet Bridge` 的 `opl.fleet.bridge.service_plugin.v1` 遥测插件）统一负责快照采集、脱敏校验与周期上报，避免多个独立后台进程双推冲突。
+
+### 4.2 `publish_holds` 暂扣投影与告警降噪
+
+快照向前兼容支持以下可选字段（缺失时视作无活跃暂扣）：
+
+- `active_holds[]`：活跃或金丝雀暂扣单摘要（`hold_id`、`title`、`reason`、`state`: `"active" | "canary"`、`pause_production`、`matched_live_pending_count`、`canary_limit`、`updated_at`）。
+- `held_live_pending_count`：位于 `live_pending` 守恒分区内、当前被 `publish_holds` 暂扣的待发/待更新剧集数（**不破坏既有总量守恒公式**）。
+- 界面展示与降噪口径：
+  - 当存在 `pause_production = true` 的活跃暂扣单时，健康状态条应优先展示「维护暂停 / 主动暂扣 `N` 集」与对应原因，而不是将计划内停产误报为 `vault_throughput_zero` 退化告警。
+  - 在队列与剧集卡片上明确区分「可发布待同步」与「已暂扣（Hold）」。
+
+### 4.3 零隐私本地审片深链（Local Review Console Deep-Link）
+
+由于浏览器安全策略禁止 HTTPS 页面跳转 `file://` 且会拦截前端直连 `http://127.0.0.1`（Mixed Content / PNA），云端大屏采用**操作者浏览器本地配置 + 顶层新标签页跳转**模式：
+
+- 操作者可在大屏设置面板中将本地审片台基址（如 `http://127.0.0.1:18950/console` 或私有内网 HTTPS 域名）仅保存在本人浏览器的 `localStorage` 中，**严禁上传至服务端或写入公开快照**。
+- 当 `localStorage` 已配置合法基址时，剧集卡片渲染「本地审片 ↗」按钮，以新标签页顶层导航打开 `<localConsoleOrigin>/#/episode/<encodeURIComponent(episode_key)>`；可选提供「在本地定位」入口触发 `opl-matrix://reveal/<encodeURIComponent(episode_key)>`（由桌面桥接完成 Fail-Closed 根目录边界校验后唤起文件管理器）。
+- 对于未配置本地基址的访客，页面隐藏内网深链入口，保持零私网拓扑暴露。
