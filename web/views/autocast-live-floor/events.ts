@@ -22,6 +22,7 @@ import type {
 } from "../../../src/types.ts";
 import { esc, fmtLocalTime } from "../../shared/format.ts";
 import { getUiLocale, tr } from "../../shared/i18n.ts";
+import { persistAutoCastLiveAlertsEnabled } from "../../shared/ui-storage.ts";
 import type { AutoCastPageState, AutoCastRenderCallbacks } from "../autocast.ts";
 
 
@@ -524,11 +525,7 @@ export function bindAutoCastLiveFloorEvents(
   root.querySelector<HTMLButtonElement>("#ac-lf-toggle-alerts-btn")?.addEventListener("click", () => {
     const next = !state.liveAlertsEnabled;
     state.liveAlertsEnabled = next;
-    try {
-      localStorage.setItem("opl-autocast-live-alerts", next ? "1" : "0");
-    } catch {
-      // Ignore storage quota errors
-    }
+    persistAutoCastLiveAlertsEnabled(next);
     if (next && typeof window !== "undefined" && "Notification" in window && Notification.permission === "default") {
       void Notification.requestPermission();
     }

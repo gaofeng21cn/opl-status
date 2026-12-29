@@ -15,7 +15,7 @@ const TOKEN_FILE =
   path.join(os.homedir(), '.config/opl/matrix-state-api.token');
 
 function readBearerToken(): string {
-  const fromEnv = process.env.OPL_STATE_API_TOKEN?.trim();
+  const fromEnv = process.env.OPL_STATE_BEARER_TOKEN?.trim() || process.env.OPL_STATE_API_TOKEN?.trim();
   if (fromEnv) return fromEnv;
   try {
     return fs.readFileSync(TOKEN_FILE, 'utf8').trim();
