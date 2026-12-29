@@ -27,10 +27,17 @@ import type { AutoCastPageState, AutoCastRenderCallbacks } from "../autocast.ts"
 
 export const CJK_RE = /[\u4e00-\u9fff]/;
 export const DEFAULT_FINISHED_LIMIT = 6;
-export const FACTORY_ORDER_STORAGE_KEY = "opl-autocast-factory-order-v2";
-export const FACTORY_COLLAPSED_STORAGE_KEY = "opl-autocast-factory-collapsed-v2";
+export const FACTORY_ORDER_STORAGE_KEY = "opl-autocast-factory-order-v3";
+export const FACTORY_COLLAPSED_STORAGE_KEY = "opl-autocast-factory-collapsed-v3";
+const LEGACY_FACTORY_STORAGE_KEYS = [
+  "opl-autocast-factory-order-v1",
+  "opl-autocast-factory-collapsed-v1",
+  "opl-autocast-factory-order-v2",
+  "opl-autocast-factory-collapsed-v2",
+] as const;
 export const DEFAULT_FACTORY_CARD_ORDER = [
   "alerts",
+  "workloads",
   "v3_plane",
   "conveyor",
   "running",
@@ -40,7 +47,6 @@ export const DEFAULT_FACTORY_CARD_ORDER = [
   "pending_queue",
   "premiere_schedule",
   "inplace_schedule",
-  "workloads",
   "pools",
   "preprod",
   "sub_engines",
@@ -51,7 +57,6 @@ export const DEFAULT_FACTORY_COLLAPSED_CARDS = [
   "pending_queue",
   "premiere_schedule",
   "inplace_schedule",
-  "workloads",
   "pools",
   "preprod",
   "sub_engines",
@@ -97,6 +102,46 @@ export function resolveCollapsedCardSet(state: AutoCastPageState): Set<string> {
   return defaults;
 }
 
+
+export function loadPersistedFactoryCardOrder(): string[] | undefined {
+  try {
+    if (typeof localStorage === "undefined") return undefined;
+    const raw = localStorage.getItem(FACTORY_ORDER_STORAGE_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return undefined;
+    const ids = parsed.filter((x): x is string => typeof x === "string" && x.length > 0);
+    return ids.length > 0 ? ids : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function loadPersistedFactoryCollapsedCards(): string[] | undefined {
+  try {
+    if (typeof localStorage === "undefined") return undefined;
+    const raw = localStorage.getItem(FACTORY_COLLAPSED_STORAGE_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || !parsed.every((x) => typeof x === "string")) return undefined;
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+export function clearPersistedFactoryLayout(): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.removeItem(FACTORY_ORDER_STORAGE_KEY);
+    localStorage.removeItem(FACTORY_COLLAPSED_STORAGE_KEY);
+    for (const key of LEGACY_FACTORY_STORAGE_KEYS) {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export function persistFactoryLayout(state: AutoCastPageState): void {
   try {

@@ -37,20 +37,20 @@
 ### 3. L1 常态主舞台（默认顺序与默认展开）
 | 默认顺序 | 卡片 ID | 定位与职责 | 动态显隐规则 |
 | :---: | :--- | :--- | :--- |
-| 1 | `v3_plane` | 状态守恒总控与分账号账本（唯一真源，含内部底片 `asset_ready`、首发分桶与冷静期解禁日） | 默认展开；**位于 `conveyor` 与 `nodes` 之前**。 |
-| 2 | `conveyor` | 流水线各工序分布与筛选入口 | 默认展开。 |
-| 3 | `running` | 正在制作的单集实时列表 | `running > 0` 或有筛选条件时展开；**`running == 0` 且无筛选时默认折叠**。 |
-| 4 | `nodes` | 协同工作站实时工位与算力负载 | 默认展开。 |
-| 5 | `finished` | 最新完工入库动态（精简展示最近数集） | 默认展开。 |
+| 1 | `workloads` | 四类任务总进度（全局片库生产、核验对齐、换新、排期首发四象限速览） | **默认展开**；位于 `v3_plane` 之前作为首屏第一张主卡片。 |
+| 2 | `v3_plane` | 状态守恒总控与分账号账本（唯一真源，含内部底片 `asset_ready`、首发分桶与冷静期解禁日） | 默认展开；**位于 `conveyor` 与 `nodes` 之前**。 |
+| 3 | `conveyor` | 流水线各工序分布与筛选入口 | 默认展开。 |
+| 4 | `running` | 正在制作的单集实时列表 | `running > 0` 或有筛选条件时展开；**`running == 0` 且无筛选时默认折叠**。 |
+| 5 | `nodes` | 协同工作站实时工位与算力负载 | 默认展开。 |
+| 6 | `finished` | 最新完工入库动态（精简展示最近数集） | 默认展开。 |
 
 ### 4. L2 按需下钻层（默认全部折叠，标题栏保留关键汇总数字）
 | 默认顺序 | 卡片 ID | 折叠态标题栏摘要 | 自动展开条件 |
 | :---: | :--- | :--- | :--- |
-| 6 | `quarantine_repair` | `值守就绪` / `累计自愈 N 集` | 见上 L0 触发条件 |
-| 7 | `pending_queue` | 留空或计数摘要 | 用户激活账号 / 动作 / 搜索筛选时自动展开 |
-| 8 | `premiere_schedule` | 优先按首发分桶显示：`N 自动 · M 冷静 · K 未放行`（0 值分桶隐藏；卡片第 4 行用分段进度图例呈现分桶，第 5 行完整展示全部账号，不截断） | 仅手动展开 |
-| 9 | `inplace_schedule` | `N 波次` | 仅手动展开 |
-| 10 | `workloads` | `待同步 X · 待首发 Y`（与 `v3_plane` 存在信息重叠，降级为兼容抽屉） | 仅手动展开 |
+| 7 | `quarantine_repair` | `值守就绪` / `累计自愈 N 集` | 见上 L0 触发条件 |
+| 8 | `pending_queue` | 留空或计数摘要 | 用户激活账号 / 动作 / 搜索筛选时自动展开 |
+| 9 | `premiere_schedule` | 优先按首发分桶显示：`N 自动 · M 冷静 · K 未放行`（0 值分桶隐藏；卡片第 4 行用分段进度图例呈现分桶，第 5 行完整展示全部账号，不截断） | 仅手动展开 |
+| 10 | `inplace_schedule` | `N 波次` | 仅手动展开 |
 | 11 | `pools` | `N 运行 / M 完工` | 有筛选条件时展开 |
 | 12 | `preprod` | `N 项` | 选中筹备阶段筛选时展开 |
 | 13 | `sub_engines` | `Std X ready/total`（统计仅纳入活跃剧集，且豁免已对齐且 `>= 2.8.0` 的健康老帖） | 仅手动展开 |
@@ -60,9 +60,10 @@
 ## 三、存储键与向后兼容
 
 - 布局排序与折叠偏好存储在浏览器 `localStorage`：
-  - `opl-autocast-factory-order-v2`
-  - `opl-autocast-factory-collapsed-v2`
-- 版本升级采用 `v1 -> v2` 键名切换，确保老用户刷新后直接获得收敛后的默认布局，同时继续保留后续自定义拖拽排序与折叠记忆（以及「恢复默认布局」按钮）。
+  - `opl-autocast-factory-order-v3`
+  - `opl-autocast-factory-collapsed-v3`
+- 所有读写与清理必须统一走 `web/views/autocast-live-floor/layout-state.ts` 导出的单源函数（`loadPersistedFactoryCardOrder`、`loadPersistedFactoryCollapsedCards`、`persistFactoryLayout`、`clearPersistedFactoryLayout`），严禁在 `web/app.ts` 或其他模块硬编码键名。
+- 版本升级采用 `v2 -> v3` 键名切换（避免旧版本无效写入覆盖本次新的默认顺序），同时在「恢复默认布局」时一并清理 `-v1` / `-v2` 遗留键。
 - 所有新增可见文案必须经 `tr(zh, en)` 包裹，保持 100% 英文零 CJK 泄漏（由 `tests/i18n-parity.test.ts` 门禁校验）。
 
 ---
@@ -72,4 +73,4 @@
 1. `active_holds` 非空但 `held_live_pending_count == 0`、`paused_vault_pending == 0` 且非全局冻结时：**禁止渲染 `.ac-holds-banner-card`**，顶栏渲染静默护栏胶囊。
 2. 存在 `held_live_pending_count > 0` 或 `paused_vault_pending > 0` 或全局冻结时：必须渲染 `.ac-holds-banner-card` 并清晰区分可发布集数与暂扣集数。
 3. `alerts` 在零告警态必须默认折叠；出现任意 `critical` / `warn` 时必须强制展开。
-4. `v3_plane` 必须在 `DEFAULT_FACTORY_CARD_ORDER` 中排在 `conveyor` 与 `nodes` 之前；L2 下钻卡（`pending_queue`、`premiere_schedule`、`inplace_schedule`、`workloads`、`pools`、`preprod`、`sub_engines`）必须位于 `DEFAULT_FACTORY_COLLAPSED_CARDS`。
+4. `workloads` 必须在 `DEFAULT_FACTORY_CARD_ORDER` 中默认排在 `v3_plane` 之前且默认展开；`v3_plane` 必须在 `conveyor` 与 `nodes` 之前；其余 L2 下钻卡（`pending_queue`、`premiere_schedule`、`inplace_schedule`、`pools`、`preprod`、`sub_engines`）必须位于 `DEFAULT_FACTORY_COLLAPSED_CARDS`。

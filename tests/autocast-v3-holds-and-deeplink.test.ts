@@ -574,12 +574,13 @@ describe("AutoCast V3.3 publish_holds projection & zero-privacy local review dee
     expect(html).toContain("护栏值守 · 0 拦截");
     expect(html).toContain("0 告警");
     expect(html).toContain("0 隔离");
-    // v3_plane must render before conveyor & nodes
+    // workloads renders first ahead of v3_plane, and v3_plane remains before conveyor & nodes
+    expect(html.indexOf('id="ac-lf-card-workloads"')).toBeLessThan(html.indexOf('id="ac-lf-card-v3_plane"'));
     expect(html.indexOf('id="ac-lf-card-v3_plane"')).toBeLessThan(html.indexOf('id="ac-lf-card-conveyor"'));
-    // Zero-alert & L2 drill-down cards collapsed by default
+    // workloads defaults to expanded; zero-alert & L2 drill-down cards collapsed by default
+    expect(html).not.toMatch(/id="ac-lf-card-workloads"[^>]*is-collapsed/);
     expect(html).toMatch(/id="ac-lf-card-alerts"[^>]*is-collapsed/);
     expect(html).toMatch(/id="ac-lf-card-pending_queue"[^>]*is-collapsed/);
-    expect(html).toMatch(/id="ac-lf-card-workloads"[^>]*is-collapsed/);
     // EN parity for new quiet chip and health pills
     setUiLocale("en");
     renderAutoCastPage(

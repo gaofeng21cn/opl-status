@@ -7,6 +7,9 @@ export {
   DEFAULT_FACTORY_COLLAPSED_CARDS,
   FACTORY_COLLAPSED_STORAGE_KEY,
   FACTORY_ORDER_STORAGE_KEY,
+  clearPersistedFactoryLayout,
+  loadPersistedFactoryCardOrder,
+  loadPersistedFactoryCollapsedCards,
 } from "./autocast-live-floor/layout-state.ts";
 export {
   formatStructuredAlertDetail,
