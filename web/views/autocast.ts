@@ -975,6 +975,41 @@ export function renderAutoCastPage(
       ? `${((scopedMetrics.totalCollects / scopedMetrics.totalViews) * 100).toFixed(2)}%`
       : "--";
 
+  const card4ScopeSuffix = (() => {
+    if (selectedDomain) return "";
+    if (selectedAcct) {
+      const platEntries = Object.entries(selectedAcct.byPlatform || {}).filter(([, pm]) => pm.totalViews > 0 || pm.accountInventoryTotal > 0);
+      if (platEntries.length <= 1) return "";
+      const parts = platEntries.map(([pk, pm]) => `${formatPlatformLabel(pk)} ${fmtCompactNum(pm.totalViews)}`);
+      return ` · ${parts.join(" / ")}`;
+    }
+    const metricAccts = accounts.filter((a) => a.totalViews > 0 || a.totalCollects > 0);
+    const platSet = new Set<string>();
+    for (const a of metricAccts.length > 0 ? metricAccts : accounts) {
+      const bpKeys = Object.entries(a.byPlatform || {})
+        .filter(([, pm]) => pm.totalViews > 0 || pm.accountInventoryTotal > 0)
+        .map(([pk]) => pk);
+      if (bpKeys.length > 0) {
+        for (const pk of bpKeys) platSet.add(pk);
+      } else if (a.primaryPlatform) {
+        platSet.add(a.primaryPlatform);
+      }
+    }
+    if (metricAccts.length <= 1 && platSet.size <= 1) return "";
+    const platLabel = [...platSet].map((p) => formatPlatformLabel(p)).join("+");
+    return tr(
+      ` · ${metricAccts.length || accounts.length}号·${platLabel}`,
+      ` · ${metricAccts.length || accounts.length} accts · ${platLabel}`,
+    );
+  })();
+
+  const card4AccountsTooltip = !selectedDomain && !selectedAcct && accounts.length > 1
+    ? accounts
+        .filter((a) => a.totalViews > 0 || a.accountInventoryTotal > 0)
+        .map((a) => `${pickLocale(a.displayName, a.displayNameEn)}: ${fmtCompactNum(a.totalViews)}`)
+        .join(" · ")
+    : "";
+
   const vaultSubSuffix =
     vault && !selectedDomain
       ? typeof vault.freeTib === "number"
@@ -1032,13 +1067,13 @@ export function renderAutoCastPage(
         </div>
       </div>
 
-      <div class="ac-kpi-card">
+      <div class="ac-kpi-card"${card4AccountsTooltip ? ` title="${esc(card4AccountsTooltip)}"` : ""}>
         <div class="ac-kpi-head">
           <span>${esc(tr("4 · 播放与收藏转化", "4 · Views & Save Conversion"))}</span>
           <span class="badge badge-ok">${esc(tr(`播藏率 ${saveRatePct}`, `Save Rate ${saveRatePct}`))}</span>
         </div>
         <div class="ac-kpi-val tabular">${scopedMetrics.totalViews > 0 ? fmtCompactNum(scopedMetrics.totalViews) : "--"}<small>${esc(tr("播放", " views"))}</small></div>
-        <div class="ac-kpi-sub">${tr(`累计收藏 <strong>${scopedMetrics.totalCollects > 0 ? fmtCompactNum(scopedMetrics.totalCollects) : "--"}</strong> · 点赞 <strong>${scopedMetrics.totalLikes > 0 ? fmtCompactNum(scopedMetrics.totalLikes) : "--"}</strong>`, `Total saves <strong>${scopedMetrics.totalCollects > 0 ? fmtCompactNum(scopedMetrics.totalCollects) : "--"}</strong> · Likes <strong>${scopedMetrics.totalLikes > 0 ? fmtCompactNum(scopedMetrics.totalLikes) : "--"}</strong>`)}</div>
+        <div class="ac-kpi-sub">${tr(`累计收藏 <strong>${scopedMetrics.totalCollects > 0 ? fmtCompactNum(scopedMetrics.totalCollects) : "--"}</strong> · 点赞 <strong>${scopedMetrics.totalLikes > 0 ? fmtCompactNum(scopedMetrics.totalLikes) : "--"}</strong>`, `Total saves <strong>${scopedMetrics.totalCollects > 0 ? fmtCompactNum(scopedMetrics.totalCollects) : "--"}</strong> · Likes <strong>${scopedMetrics.totalLikes > 0 ? fmtCompactNum(scopedMetrics.totalLikes) : "--"}</strong>`)}${esc(card4ScopeSuffix)}</div>
         <div class="ac-progress-track">
           <div class="ac-progress-seg ac-seg-verified" style="width:${scopedMetrics.totalViews > 0 ? "100" : "0"}%"></div>
         </div>
@@ -1144,7 +1179,7 @@ export function renderAutoCastPage(
               <div class="k">${esc(tr("线上对齐", "Live Parity"))}</div>
               <div class="v tabular">${esc(liveHeadline)}</div>
             </div>
-            <div class="ac-acct-stat">
+            <div class="ac-acct-stat"${a.byPlatform && Object.keys(a.byPlatform).length > 1 ? ` title="${esc(Object.entries(a.byPlatform).map(([pk, pm]) => `${formatPlatformLabel(pk)} ${fmtCompactNum(pm.totalViews)}`).join(" · "))}"` : ""}>
               <div class="k">${esc(tr("累计播放", "Total Views"))}</div>
               <div class="v tabular">${a.totalViews > 0 ? fmtCompactNum(a.totalViews) : "--"}</div>
             </div>
