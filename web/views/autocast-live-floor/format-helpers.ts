@@ -450,7 +450,7 @@ export function compactFinishedDetail(detail: string, hasNote: boolean): string 
   return s;
 }
 
-export function normalizeSubItemRows(rawRows: string[]): Array<{ k: string; v: string; full: string; isTitle?: boolean }> {
+export function normalizeSubItemRows(rawRows: string[], maxRows = 6): Array<{ k: string; v: string; full: string; isTitle?: boolean }> {
   const expanded: string[] = [];
   for (const raw of rawRows) {
     const line = raw.trim();
@@ -464,7 +464,7 @@ export function normalizeSubItemRows(rawRows: string[]): Array<{ k: string; v: s
     }
   }
 
-  return expanded.slice(0, 3).map((full) => {
+  return expanded.slice(0, maxRows).map((full) => {
     const sepMatch = /\uff1a\s*|:\s+/.exec(full);
     if (!sepMatch || sepMatch.index <= 0) {
       return { k: full, v: "", full };
@@ -515,6 +515,7 @@ export function renderSubItemsList(
   enItems?: string[],
   fallbackZh?: string[],
   fallbackEn?: string[],
+  maxRows = 6,
 ): string {
   const zhSrc = zhItems && zhItems.length > 0 ? zhItems : fallbackZh;
   const enSrc = enItems && enItems.length > 0 ? enItems : fallbackEn;
@@ -523,7 +524,7 @@ export function renderSubItemsList(
   const safeRows = list.filter((line) => (getUiLocale() === "en" ? !CJK_RE.test(line) : Boolean(line)));
   if (safeRows.length === 0) return `<ul class="ac-lf-subitems"></ul>`;
 
-  const rows = normalizeSubItemRows(safeRows);
+  const rows = normalizeSubItemRows(safeRows, maxRows);
   return `<ul class="ac-lf-subitems">${rows
     .map((r) =>
       r.v
