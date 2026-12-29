@@ -1321,6 +1321,7 @@ export interface AutoCastSeriesTrafficItem {
 
 export interface AutoCastTopEpisodeTrafficItem {
   accountId?: string;
+  platform?: string;
   seriesDisplayName: string;
   episode: string;
   title: string;
@@ -1553,6 +1554,20 @@ export interface AutoCastAccountSummary {
   totalShares: number;
   totalRiseFans: number;
   saveRatePct: number;
+  byPlatform?: Record<
+    string,
+    {
+      totalViews: number;
+      totalCollects: number;
+      totalLikes: number;
+      totalComments: number;
+      totalShares: number;
+      totalRiseFans: number;
+      accountInventoryTotal: number;
+      follower?: number;
+      refreshedAt?: string | null;
+    }
+  >;
 }
 
 export interface AutoCastTopicDomainSummary {
@@ -2205,6 +2220,20 @@ export interface AutoCastV3AccountMeta {
     total_rise_fans?: number;
     account_inventory_total?: number;
     refreshed_at?: string | null;
+    by_platform?: Record<
+      string,
+      {
+        total_views?: number;
+        total_collects?: number;
+        total_likes?: number;
+        total_comments?: number;
+        total_shares?: number;
+        total_rise_fans?: number;
+        follower?: number;
+        account_inventory_total?: number;
+        refreshed_at?: string | null;
+      }
+    >;
   } | null;
 }
 
@@ -2248,6 +2277,8 @@ export interface AutoCastV3Overview {
   series?: AutoCastV3OverviewSeriesItem[];
   top_episodes?: Array<{
     account_id: string;
+    platform?: string;
+    note_id?: string | null;
     series_display_name: string;
     title: string;
     views: number;

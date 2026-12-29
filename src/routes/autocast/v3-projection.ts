@@ -442,10 +442,34 @@ export function projectV3AutoCastView(
       Number(a.action_breakdown?.swap_copy || 0) +
       Number(a.action_breakdown?.swap_carousel || 0);
     const pubNewCnt = Number(a.action_breakdown?.publish_new || 0);
-    const livePub = Number(met?.account_inventory_total ?? a.live_published_count ?? a.aligned_count + swapCnt);
+    const livePub = Math.max(
+      Number(met?.account_inventory_total || 0),
+      Number(a.live_published_count || 0),
+      a.aligned_count + swapCnt,
+    );
     const warmupSilent = a.warmup_daily_cap === 0;
     const views = Number(met?.total_views || 0);
     const collects = Number(met?.total_collects || 0);
+    const rawByPlat = met?.by_platform;
+    const byPlatform =
+      rawByPlat && typeof rawByPlat === "object"
+        ? Object.fromEntries(
+            Object.entries(rawByPlat).map(([pk, pv]) => [
+              pk,
+              {
+                totalViews: Number(pv?.total_views || 0),
+                totalCollects: Number(pv?.total_collects || 0),
+                totalLikes: Number(pv?.total_likes || 0),
+                totalComments: Number(pv?.total_comments || 0),
+                totalShares: Number(pv?.total_shares || 0),
+                totalRiseFans: Number(pv?.total_rise_fans || 0),
+                accountInventoryTotal: Number(pv?.account_inventory_total || 0),
+                ...(typeof pv?.follower === "number" ? { follower: pv.follower } : {}),
+                refreshedAt: pv?.refreshed_at || null,
+              },
+            ]),
+          )
+        : undefined;
     return {
       accountId: a.account_id,
       displayName: am?.display_name || a.display_name || a.account_id,
@@ -491,6 +515,7 @@ export function projectV3AutoCastView(
       totalShares: Number(met?.total_shares || 0),
       totalRiseFans: Number(met?.total_rise_fans || 0),
       saveRatePct: views > 0 ? Math.round((collects / views) * 10_000) / 100 : 0,
+      ...(byPlatform && Object.keys(byPlatform).length > 0 ? { byPlatform } : {}),
     };
   });
 
@@ -584,10 +609,11 @@ export function projectV3AutoCastView(
 
   const topEpisodes: AutoCastTopEpisodeTrafficItem[] = (ov?.top_episodes || []).map((t, idx) => ({
     accountId: t.account_id,
+    ...(t.platform ? { platform: t.platform } : {}),
     seriesDisplayName: t.series_display_name,
     episode: String(idx + 1).padStart(2, "0"),
     title: t.title,
-    noteId: "",
+    noteId: typeof t.note_id === "string" ? t.note_id : "",
     views: Number(t.views || 0),
     likes: Number(t.likes || 0),
     collects: Number(t.collects || 0),
