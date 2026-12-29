@@ -285,12 +285,31 @@ export function buildLocalReviewSettingsPanelHtml(isOpen: boolean): string {
   `;
 }
 
+export function buildQuietGuardrailChipHtml(v3: AutoCastV3DashboardSnapshot | null | undefined): string {
+  if (!v3) return "";
+  const activeHolds = getActivePublishHolds(v3);
+  if (activeHolds.length === 0) return "";
+  const heldCount = resolveHeldLivePendingCount(v3);
+  const pausedVaultPending = Math.max(0, Number(v3.queue_depth?.paused_vault_pending ?? 0));
+  const isGlobalFreeze = activeHolds.some((h) => isGlobalEmptyScope(h.scope));
+  if (isGlobalFreeze || heldCount > 0 || pausedVaultPending > 0) return "";
+  const tipLines = activeHolds.map((h) => {
+    const desc = describeHoldForHumans(h);
+    return `${desc.title} · ${desc.impactPillText}`;
+  });
+  return `<span class="ac-arch-chip is-healthy tabular" data-ac-quiet-guardrail="1" title="${esc(tipLines.join(" | "))}">${esc(
+    tr(`护栏值守 · 0 拦截`, `Guardrails · 0 Held`),
+  )}</span>`;
+}
+
 export function buildPublishHoldsBannerHtml(v3: AutoCastV3DashboardSnapshot | null | undefined): string {
   if (!v3) return "";
   const activeHolds = getActivePublishHolds(v3);
   const heldCount = resolveHeldLivePendingCount(v3);
+  const pausedVaultPending = Math.max(0, Number(v3.queue_depth?.paused_vault_pending ?? 0));
+  const isGlobalFreezeScope = activeHolds.some((h) => isGlobalEmptyScope(h.scope));
+  if (!isGlobalFreezeScope && heldCount === 0 && pausedVaultPending === 0) return "";
   const pauseActive = isV3MaintenancePauseActive(v3);
-  if (activeHolds.length === 0 && heldCount === 0 && !pauseActive) return "";
 
   const totalLivePending = Math.max(
     0,

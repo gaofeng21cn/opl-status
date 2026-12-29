@@ -93,7 +93,7 @@ import {
   resolveRepairCategoryLabel,
 } from "./quarantine-panel.ts";
 import { buildPendingQueueDrilldownHtml, resolveEpisodePendingAction } from "./pending-queue-panel.ts";
-import { buildPublishHoldsBannerHtml, isV3MaintenancePauseActive } from "../autocast-holds-panel.ts";
+import { buildPublishHoldsBannerHtml, buildQuietGuardrailChipHtml, isV3MaintenancePauseActive } from "../autocast-holds-panel.ts";
 import { readLocalReviewConsoleBaseUrl, renderEpisodeReviewActionLinksHtml } from "../../shared/local-review-console.ts";
 
 export function buildAutoCastLiveFloorHtml(
@@ -149,6 +149,7 @@ export function buildAutoCastLiveFloorHtml(
           )}
           ${g.online ? infoTipHtml(tr("后台守护运行状态", "Auto-Resume Guardian"), guardianTipLines) : ""}
         </span>
+        __HEALTH_PILLS_SLOT__
         ${
           nextWinIso
             ? `<span class="ac-arch-chip is-healthy tabular">
@@ -1712,6 +1713,31 @@ export function buildAutoCastLiveFloorHtml(
     ? `${lf.v3Snapshot.conservation_check.aligned_count}/${lf.v3Snapshot.conservation_check.total_active}`
     : "";
   const activeAlertsCount = alertsList.filter((a) => a.level === "critical" || a.level === "warn").length;
+  const quarantinedTopCount = isV3Floor
+    ? Math.max(0, Number(lf.v3Snapshot?.conservation_check?.quarantined_count ?? 0))
+    : 0;
+  const quietGuardrailChipHtml = buildQuietGuardrailChipHtml(lf.v3Snapshot);
+  const topHealthPillsHtml = [
+    `<button type="button" class="ac-arch-chip ${activeAlertsCount > 0 ? "is-warn" : "is-healthy"} tabular" data-lf-jump="ac-lf-card-alerts">${esc(
+      activeAlertsCount > 0 ? tr(`${activeAlertsCount} 告警`, `${activeAlertsCount} Alerts`) : tr("0 告警", "0 Alerts"),
+    )}</button>`,
+    isV3Floor
+      ? `<button type="button" class="ac-arch-chip ${quarantinedTopCount > 0 ? "is-warn" : "is-healthy"} tabular" data-lf-jump="ac-lf-card-quarantine_repair">${esc(
+          quarantinedTopCount > 0 ? tr(`隔离 ${quarantinedTopCount}`, `Quarantined ${quarantinedTopCount}`) : tr("0 隔离", "0 Quarantined"),
+        )}</button>`
+      : "",
+    quietGuardrailChipHtml,
+  ]
+    .filter(Boolean)
+    .join("");
+  const pbSummary = lf.v3Snapshot?.premiere_buckets;
+  const premiereCardSummary =
+    pbSummary && typeof pbSummary.total === "number"
+      ? tr(
+          `${Number(pbSummary.auto_scheduled || 0)} 自动 · ${Number(pbSummary.cooldown_frozen || 0)} 冷静 · ${Number(pbSummary.awaiting_owner || 0)} 待拍板`,
+          `${Number(pbSummary.auto_scheduled || 0)} auto · ${Number(pbSummary.cooldown_frozen || 0)} cooldown · ${Number(pbSummary.awaiting_owner || 0)} review`,
+        )
+      : tr(`${totalPremCount} 集待发`, `${totalPremCount} queued`);
   const cardRegistry = new Map<FactoryCardId, FactoryDeckCardItem>();
   cardRegistry.set("alerts", {
     id: "alerts",
@@ -1721,6 +1747,7 @@ export function buildAutoCastLiveFloorHtml(
         ? tr(`${activeAlertsCount} 条待关注`, `${activeAlertsCount} active`)
         : tr("巡检正常", "Healthy"),
     bodyHtml: alertSectionHtml,
+    forceExpanded: activeAlertsCount > 0,
   });
   cardRegistry.set("workloads", {
     id: "workloads",
@@ -1805,7 +1832,7 @@ export function buildAutoCastLiveFloorHtml(
         ],
       ),
       bodyHtml: qRepairPanelHtml,
-      forceExpanded: Boolean(qr.in_flight || qr.exhausted_count > 0 || qrPend > 0),
+      forceExpanded: Boolean(qr.in_flight || qr.exhausted_count > 0 || qrPend > 0 || quarantinedTopCount > 0),
     });
   }
   if (pendingQueueSectionHtml) {
@@ -1814,13 +1841,18 @@ export function buildAutoCastLiveFloorHtml(
       title: tr("待处理与待同步队列明细", "Pending Queue Breakdown"),
       summary: "",
       bodyHtml: pendingQueueSectionHtml,
+      forceExpanded: Boolean(
+        state.livePendingActionFilter ||
+          state.livePendingExpanded ||
+          (state.livePendingSearch || "").trim(),
+      ),
     });
   }
   if (premiereScheduleHtml) {
     cardRegistry.set("premiere_schedule", {
       id: "premiere_schedule",
       title: tr("新片首发每日排期表", "Daily Premiere Schedule"),
-      summary: tr(`${totalPremCount} 集待发`, `${totalPremCount} queued`),
+      summary: premiereCardSummary,
       bodyHtml: premiereScheduleHtml,
     });
   }
@@ -1859,13 +1891,18 @@ export function buildAutoCastLiveFloorHtml(
 
   const orderedIds = resolveOrderedFactoryCardIds(state.factoryCardOrder);
   const collapsedSet = resolveCollapsedCardSet(state);
+  if (!Array.isArray(state.factoryCollapsedCards) && filteredRunning.length === 0 && !hasFilter) {
+    collapsedSet.add("running");
+  }
   const visibleCards = orderedIds
     .map((id) => cardRegistry.get(id))
     .filter((c): c is FactoryDeckCardItem => Boolean(c));
   const allCollapsedNow =
     visibleCards.length > 0 && visibleCards.every((c) => !c.forceExpanded && collapsedSet.has(c.id));
 
-  const renderedStripHtml = guardianStripHtml.replace(
+  const renderedStripHtml = guardianStripHtml
+    .replace("__HEALTH_PILLS_SLOT__", topHealthPillsHtml)
+    .replace(
     'data-lf-toggle-all-mode="collapse" aria-expanded="true">' + esc(tr("全部收起", "Collapse All")),
     allCollapsedNow
       ? 'data-lf-toggle-all-mode="expand" aria-expanded="false">' + esc(tr("全部展开", "Expand All"))

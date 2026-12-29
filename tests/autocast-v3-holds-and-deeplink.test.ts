@@ -532,4 +532,112 @@ describe("AutoCast V3.3 publish_holds projection & zero-privacy local review dee
     expect(root.innerHTML).toContain("Technical Rule Details (4)");
     setUiLocale("zh-CN");
   });
+
+  it("enforces SSOT zero-impact footprint: hides banner on 0-held canary rule, renders quiet chip, orders v3_plane first, and collapses L2 cards", () => {
+    const snap = buildBaseV3Snapshot({
+      held_live_pending_count: 0,
+      active_holds: [
+        {
+          hold_id: "hold-canary-zero-impact",
+          title: "多语重配保护",
+          reason: "仅作值守",
+          state: "canary",
+          scope: { lang_routes: ["en"] },
+          pause_production: false,
+          matched_episode_count: 10,
+          matched_live_pending_count: 0,
+        },
+      ],
+      queue_depth: {
+        vault_pending: 0,
+        paused_vault_pending: 0,
+        runnable_vault_pending: 0,
+        live_pending: 10,
+        held_live_pending_count: 0,
+        unblocked_live_pending: 10,
+        active_leases: 0,
+        quarantined: 0,
+      },
+      alerts: [],
+    });
+    const view = projectToAutoCastView(snap);
+    const root = makeMockRoot();
+    renderAutoCastPage(
+      root,
+      { generatedAt: "2026-12-29T03:00:00Z", autoCast: view },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    const html = root.innerHTML;
+    expect(html).not.toContain("ac-holds-banner-card");
+    expect(html).toContain('data-ac-quiet-guardrail="1"');
+    expect(html).toContain("护栏值守 · 0 拦截");
+    expect(html).toContain("0 告警");
+    expect(html).toContain("0 隔离");
+    // v3_plane must render before conveyor & nodes
+    expect(html.indexOf('id="ac-lf-card-v3_plane"')).toBeLessThan(html.indexOf('id="ac-lf-card-conveyor"'));
+    // Zero-alert & L2 drill-down cards collapsed by default
+    expect(html).toMatch(/id="ac-lf-card-alerts"[^>]*is-collapsed/);
+    expect(html).toMatch(/id="ac-lf-card-pending_queue"[^>]*is-collapsed/);
+    expect(html).toMatch(/id="ac-lf-card-workloads"[^>]*is-collapsed/);
+    // EN parity for new quiet chip and health pills
+    setUiLocale("en");
+    renderAutoCastPage(
+      root,
+      { generatedAt: "2026-12-29T03:00:00Z", autoCast: view },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(root.innerHTML).toContain("Guardrails · 0 Held");
+    setUiLocale("zh-CN");
+  });
+
+  it("shows holds banner when paused_vault_pending > 0 and force-expands alerts when warnings exist", () => {
+    const snap = buildBaseV3Snapshot({
+      held_live_pending_count: 0,
+      active_holds: [
+        {
+          hold_id: "hold-prod-wait",
+          title: "等待前序素材",
+          reason: "暂缓生产",
+          state: "active",
+          scope: { series_ids: ["demo_s01"] },
+          pause_production: true,
+          matched_episode_count: 4,
+          matched_live_pending_count: 0,
+        },
+      ],
+      queue_depth: {
+        vault_pending: 2,
+        paused_vault_pending: 2,
+        runnable_vault_pending: 0,
+        live_pending: 10,
+        held_live_pending_count: 0,
+        unblocked_live_pending: 10,
+        active_leases: 0,
+        quarantined: 0,
+      },
+      alerts: [
+        {
+          code: "sample_warn",
+          level: "warn",
+          title: "示例告警",
+          title_en: "Sample warning",
+          detail: "需要留意",
+          detail_en: "Needs attention",
+        },
+      ],
+    });
+    const view = projectToAutoCastView(snap);
+    const root = makeMockRoot();
+    renderAutoCastPage(
+      root,
+      { generatedAt: "2026-12-29T03:00:00Z", autoCast: view },
+      { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory" },
+      { onStateChange: () => {}, onTestAlert: async () => {} },
+    );
+    expect(root.innerHTML).toContain("ac-holds-banner-card");
+    expect(root.innerHTML).not.toMatch(/id="ac-lf-card-alerts"[^>]*is-collapsed/);
+  });
 });
