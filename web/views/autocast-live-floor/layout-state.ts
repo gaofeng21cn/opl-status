@@ -27,28 +27,34 @@ import type { AutoCastPageState, AutoCastRenderCallbacks } from "../autocast.ts"
 
 export const CJK_RE = /[\u4e00-\u9fff]/;
 export const DEFAULT_FINISHED_LIMIT = 6;
-export const FACTORY_ORDER_STORAGE_KEY = "opl-autocast-factory-order-v1";
-export const FACTORY_COLLAPSED_STORAGE_KEY = "opl-autocast-factory-collapsed-v1";
+export const FACTORY_ORDER_STORAGE_KEY = "opl-autocast-factory-order-v2";
+export const FACTORY_COLLAPSED_STORAGE_KEY = "opl-autocast-factory-collapsed-v2";
 export const DEFAULT_FACTORY_CARD_ORDER = [
   "alerts",
-  "workloads",
+  "v3_plane",
   "conveyor",
   "running",
   "nodes",
   "finished",
-  "v3_plane",
   "quarantine_repair",
   "pending_queue",
   "premiere_schedule",
   "inplace_schedule",
+  "workloads",
+  "pools",
   "preprod",
   "sub_engines",
-  "pools",
 ] as const;
 export const DEFAULT_FACTORY_COLLAPSED_CARDS = [
+  "alerts",
+  "quarantine_repair",
+  "pending_queue",
+  "premiere_schedule",
+  "inplace_schedule",
+  "workloads",
+  "pools",
   "preprod",
   "sub_engines",
-  "pools",
 ] as const;
 
 export type FactoryCardId = (typeof DEFAULT_FACTORY_CARD_ORDER)[number];

@@ -23,6 +23,8 @@ Worker（`src/worker.ts`）与 Node 服务（`src/node/server.ts`）均将 `/aut
 
 ## 4. V3.3 发布暂扣投影与零隐私本地审片深链契约
 
+> 工厂大屏（Live Floor）的完整三层信息架构、卡片默认顺序、折叠策略与“零影响即零主视觉占位”规范见 [docs/autocast-live-floor-ux-ssot.md](autocast-live-floor-ux-ssot.md)。
+
 ### 4.1 遥测摄入边界与桌面桥接插件
 
 云端只读大屏仅接收经脱敏与 Schema 校验的快照 JSON，**不保存任何本地挂载路径、私有主机名或本地访问令牌**。建议由桌面桥接应用的声明式服务插件（如 `OPL Fleet Bridge` 的 `opl.fleet.bridge.service_plugin.v1` 遥测插件）统一负责快照采集、脱敏校验与周期上报，避免多个独立后台进程双推冲突。
