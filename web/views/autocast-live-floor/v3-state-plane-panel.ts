@@ -62,7 +62,9 @@ export function buildV3StatePlanePanelHtml(
       const swapCar = Number(ab.swap_carousel || 0);
       const pubNew = Number(ab.publish_new || 0);
       const repub = Number(ab.republish_deleted || 0);
-      const pct = a.total_active > 0 ? Math.min(100, Math.round((a.aligned_count / a.total_active) * 100)) : 100;
+      const acctAssetReady = Math.max(0, Number(a.asset_ready_count ?? 0));
+      const publishableDenom = Math.max(0, a.total_active - acctAssetReady);
+      const pct = publishableDenom > 0 ? Math.min(100, Math.round((a.aligned_count / publishableDenom) * 100)) : 100;
       const isSel = activeAcctFilter === a.account_id;
 
       const cpol = v3.overview?.accounts_meta?.[a.account_id]?.cooldown_policy;
@@ -155,6 +157,7 @@ export function buildV3StatePlanePanelHtml(
         swapCopy > 0 ? `<span class="ac-lf-mini-pill is-copy tabular">${esc(tr(`换文案 ${swapCopy}`, `Copy ${swapCopy}`))}</span>` : "",
         swapCar > 0 ? `<span class="ac-lf-mini-pill is-swap tabular">${esc(tr(`换图文 ${swapCar}`, `Carousel ${swapCar}`))}</span>` : "",
         pubNew > 0 ? `<span class="ac-lf-mini-pill is-prem tabular">${esc(tr(`待首发 ${pubNew}`, `Premiere ${pubNew}`))}</span>` : "",
+        acctAssetReady > 0 ? `<span class="ac-lf-mini-pill is-done tabular">${esc(tr(`底片已封存 ${acctAssetReady}`, `Assets ${acctAssetReady}`))}</span>` : "",
         repub > 0 ? `<span class="ac-lf-mini-pill is-repub tabular">${esc(tr(`重发 ${repub}`, `Republish ${repub}`))}</span>` : "",
         buildPendingTags,
       ]
@@ -202,8 +205,8 @@ export function buildV3StatePlanePanelHtml(
             ${rtBadge}
           </div>
           <div class="ac-lf-v3-acct-metrics tabular">
-            <span><strong>${a.aligned_count}</strong> / ${a.total_active} ${esc(tr("已对齐", "aligned"))}</span>
-            <span class="ac-lf-v3-acct-sub">${esc(tr(`待制作 ${a.vault_pending_count} · 待同步 ${a.live_pending_count}`, `Build ${a.vault_pending_count} · Live ${a.live_pending_count}`))}</span>
+            <span><strong>${a.aligned_count}</strong> / ${publishableDenom} ${esc(tr("已对齐", "aligned"))}</span>
+            <span class="ac-lf-v3-acct-sub">${esc(tr(`待制作 ${a.vault_pending_count} · 待同步 ${a.live_pending_count}${acctAssetReady > 0 ? ` · 底片 ${acctAssetReady}` : ""}`, `Build ${a.vault_pending_count} · Live ${a.live_pending_count}${acctAssetReady > 0 ? ` · Assets ${acctAssetReady}` : ""}`))}</span>
           </div>
           <div class="ac-progress-track">
             <div class="ac-progress-seg ac-seg-verified" style="width:${pct}%"></div>
@@ -216,19 +219,53 @@ export function buildV3StatePlanePanelHtml(
     })
     .join("");
 
+  const totalAssetReady = Math.max(
+    0,
+    Number(
+      v3.conservation_check?.asset_ready_count ??
+        v3.queue_depth?.asset_ready_count ??
+        v3.queue_depth?.asset_ready ??
+        0,
+    ),
+  );
+  const assetReadyChip =
+    totalAssetReady > 0
+      ? `<span class="ac-arch-chip is-healthy tabular">${esc(
+          tr(`内部拼接底片 ${totalAssetReady} 已封存`, `${totalAssetReady} assembly assets ready`),
+        )}</span>`
+      : "";
+  const cstTodayStr = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
   const warmupChips = Object.entries(v3.warmup_status || {})
     .map(([aid, w]) => {
       const disp = resolveAccountDisplay(ac, v3, aid);
-      return `<span class="ac-arch-chip ${w.ready_for_d3_unlock ? "is-healthy" : "is-warn"} tabular">
+      const uState = w.unlock_state;
+      const coolThru = String(w.cooldown_publish_until || "").slice(5, 10);
+      const effDate = String(w.effective_unlock_date || w.target_unlock_date || "").slice(5, 10);
+      const rawTarget = String(w.target_unlock_date || "").slice(0, 10);
+      let badge = String(w.target_unlock_date || "D3");
+      let cls = w.ready_for_d3_unlock ? "is-healthy" : "is-warn";
+      if (uState === "cooldown_frozen") {
+        badge = coolThru ? tr(`冷静期至 ${coolThru}`, `cooldown thru ${coolThru}`) : tr("冷静期冻结", "cooldown");
+        cls = "is-warn";
+      } else if (uState === "unlocked" || (!uState && rawTarget && rawTarget <= cstTodayStr)) {
+        badge =
+          typeof w.daily_cap === "number" && w.daily_cap > 0
+            ? tr(`已解锁 · ${w.daily_cap}/日`, `open · ${w.daily_cap}/d`)
+            : tr("已解锁", "open");
+      } else if (uState === "warmup_locked" || effDate) {
+        badge = effDate ? tr(`${effDate} 解锁`, `opens ${effDate}`) : tr("养号静默", "warm-up");
+        cls = "is-warn";
+      }
+      return `<span class="ac-arch-chip ${cls} tabular">
         ${esc(
           tr(
-            `${disp.label} 首发储备 ${w.vault_sealed_ready}/${w.total_reserve} (${w.target_unlock_date || "D3"})`,
-            `${disp.label} Launch Reserve ${w.vault_sealed_ready}/${w.total_reserve} (${w.target_unlock_date || "D3"})`,
+            `${disp.label} 首发储备 ${w.vault_sealed_ready}/${w.total_reserve}（${badge}）`,
+            `${disp.label} Launch Reserve ${w.vault_sealed_ready}/${w.total_reserve} (${badge})`,
           ),
         )}
       </span>`;
     })
-    .join("");
+    .join("") + assetReadyChip;
 
   const vaultChip =
     v3.vault && typeof v3.vault.free_tib === "number"

@@ -1273,20 +1273,66 @@ export function buildLiveFloorWorkloadsAndStages(input: WorkloadsAndStagesInput)
       const ab = a.action_breakdown || {};
       return `${lbl.displayNameEn}: ${[Number(ab.swap_video || 0) > 0 ? `video ${ab.swap_video}` : "", Number(ab.swap_cover || 0) > 0 ? `cover ${ab.swap_cover}` : "", Number(ab.swap_copy || 0) > 0 ? `copy ${ab.swap_copy}` : "", Number(ab.swap_carousel || 0) > 0 ? `carousel ${ab.swap_carousel}` : "", Number(ab.republish_deleted || 0) > 0 ? `republish ${ab.republish_deleted}` : ""].filter(Boolean).join(" · ")}`;
     });
-  const premSubZh = accts
-    .filter((a) => Number(a.action_breakdown?.publish_new || 0) > 0)
-    .map((a) => {
-      const lbl = resolveV3AccountLabels(a.account_id, snap);
-      const warmup = snap.warmup_status?.[a.account_id];
-      return `${lbl.displayName}：${a.action_breakdown?.publish_new || 0} 集${warmup?.target_unlock_date ? `（${warmup.target_unlock_date.slice(5)} 解锁）` : ""}`;
-    });
-  const premSubEn = accts
-    .filter((a) => Number(a.action_breakdown?.publish_new || 0) > 0)
-    .map((a) => {
-      const lbl = resolveV3AccountLabels(a.account_id, snap);
-      const warmup = snap.warmup_status?.[a.account_id];
-      return `${lbl.displayNameEn}: ${a.action_breakdown?.publish_new || 0}${warmup?.target_unlock_date ? ` (opens ${warmup.target_unlock_date.slice(5)})` : ""}`;
-    });
+  const formatWarmupUnlockSuffix = (
+    warmup: NonNullable<AutoCastV3DashboardSnapshot["warmup_status"]>[string] | undefined,
+    lang: "zh" | "en",
+  ): string => {
+    if (!warmup) return "";
+    const state = warmup.unlock_state;
+    const effDate = String(warmup.effective_unlock_date || warmup.target_unlock_date || "").slice(5, 10);
+    const coolThru = String(warmup.cooldown_publish_until || "").slice(5, 10);
+    const cap = typeof warmup.daily_cap === "number" ? warmup.daily_cap : null;
+    const cstToday = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+    const rawTarget = String(warmup.target_unlock_date || "").slice(0, 10);
+    if (state === "cooldown_frozen") {
+      if (lang === "en") return coolThru ? ` (cooldown thru ${coolThru})` : " (cooldown)";
+      return coolThru && effDate ? `（冷静期至 ${coolThru}，${effDate} 解禁）` : "（冷静期冻结中）";
+    }
+    if (state === "warmup_locked" || (!state && rawTarget && rawTarget > cstToday)) {
+      if (lang === "en") return effDate ? ` (opens ${effDate})` : " (warming up)";
+      return effDate ? `（${effDate} 解锁）` : "（养号静默期）";
+    }
+    if (state === "unlocked" || (!state && rawTarget && rawTarget <= cstToday)) {
+      if (cap !== null && cap > 0) {
+        return lang === "en" ? ` (${cap}/d live)` : `（日限 ${cap} 篇首发中）`;
+      }
+      return lang === "en" ? " (unlocked)" : "（已解锁）";
+    }
+    return "";
+  };
+  const pb = snap.premiere_buckets;
+  const premBucketPrefixZh =
+    pb && pb.total > 0
+      ? [`自动排期 ${pb.auto_scheduled}`, pb.cooldown_frozen > 0 ? `冷静期 ${pb.cooldown_frozen}` : "", pb.awaiting_owner > 0 ? `待拍板 ${pb.awaiting_owner}` : "", pb.held > 0 ? `暂扣 ${pb.held}` : ""]
+          .filter(Boolean)
+          .join(" · ")
+      : "";
+  const premBucketPrefixEn =
+    pb && pb.total > 0
+      ? [`Auto ${pb.auto_scheduled}`, pb.cooldown_frozen > 0 ? `Cooldown ${pb.cooldown_frozen}` : "", pb.awaiting_owner > 0 ? `Review ${pb.awaiting_owner}` : "", pb.held > 0 ? `Held ${pb.held}` : ""]
+          .filter(Boolean)
+          .join(" · ")
+      : "";
+  const premSubZh = [
+    ...(premBucketPrefixZh ? [premBucketPrefixZh] : []),
+    ...accts
+      .filter((a) => Number(a.action_breakdown?.publish_new || 0) > 0)
+      .map((a) => {
+        const lbl = resolveV3AccountLabels(a.account_id, snap);
+        const warmup = snap.warmup_status?.[a.account_id];
+        return `${lbl.displayName}：${a.action_breakdown?.publish_new || 0} 集${formatWarmupUnlockSuffix(warmup, "zh")}`;
+      }),
+  ];
+  const premSubEn = [
+    ...(premBucketPrefixEn ? [premBucketPrefixEn] : []),
+    ...accts
+      .filter((a) => Number(a.action_breakdown?.publish_new || 0) > 0)
+      .map((a) => {
+        const lbl = resolveV3AccountLabels(a.account_id, snap);
+        const warmup = snap.warmup_status?.[a.account_id];
+        return `${lbl.displayNameEn}: ${a.action_breakdown?.publish_new || 0}${formatWarmupUnlockSuffix(warmup, "en")}`;
+      }),
+  ];
 
   const totalSeriesCount = accts.reduce((acc, a) => acc + Number(a.series_count || 0), 0) || (snap.overview?.series?.length ?? 0);
   const totalPlannedEps = accts.reduce((acc, a) => acc + Number(a.total_planned || 0), 0);
