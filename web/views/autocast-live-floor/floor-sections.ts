@@ -604,13 +604,67 @@ export function buildAutoCastLiveFloorHtml(
         )}
       </article>
 
+      ${(() => {
+        const pb = isV3Floor ? lf.v3Snapshot?.premiere_buckets : undefined;
+        const hasPb = Boolean(pb && Number(pb.total || 0) > 0);
+        const pbAuto = hasPb ? Math.max(0, Number(pb!.auto_scheduled || 0)) : 0;
+        const pbCool = hasPb ? Math.max(0, Number(pb!.cooldown_frozen || 0)) : 0;
+        const pbUnapp = hasPb ? Math.max(0, Number(pb!.awaiting_owner || 0)) : 0;
+        const pbHeld = hasPb ? Math.max(0, Number(pb!.held || 0)) : 0;
+        const pbBase = Math.max(1, pbAuto + pbCool + pbUnapp + pbHeld);
+        const pbAutoPct = Math.min(100, (pbAuto / pbBase) * 100);
+        const pbCoolPct = Math.min(Math.max(0, 100 - pbAutoPct), (pbCool / pbBase) * 100);
+        const pbUnappPct = Math.min(Math.max(0, 100 - pbAutoPct - pbCoolPct), (pbUnapp / pbBase) * 100);
+        const pbHeldPct = Math.min(Math.max(0, 100 - pbAutoPct - pbCoolPct - pbUnappPct), (pbHeld / pbBase) * 100);
+        const awaitingAccts = hasPb && pbUnapp > 0 && lf.v3Snapshot
+          ? Object.values(lf.v3Snapshot.accounts || {})
+              .filter((a) => Number(a.premiere_buckets?.awaiting_owner || 0) > 0)
+              .map((a) => `${resolveAccountDisplay(ac, lf.v3Snapshot!, a.account_id).label} ${a.premiere_buckets!.awaiting_owner}`)
+          : [];
+        const pbLegendItems = hasPb
+          ? [
+              pbAuto > 0
+                ? `<span class="ac-seg-legend-item" title="${esc(tr("每日配额自动排队发布", "Auto-queued within daily quota"))}"><i class="ac-seg-dot ac-seg-verified" aria-hidden="true"></i>${esc(tr(`自动 ${pbAuto}`, `${pbAuto} auto`))}</span>`
+                : "",
+              pbCool > 0
+                ? `<span class="ac-seg-legend-item" title="${esc(tr("账号处于冷静期冻结，解禁日自动恢复", "Paused during account cooldown; resumes automatically on unlock date"))}"><i class="ac-seg-dot ac-seg-outdated" aria-hidden="true"></i>${esc(tr(`冷静 ${pbCool}`, `${pbCool} cooldown`))}</span>`
+                : "",
+              pbUnapp > 0
+                ? `<span class="ac-seg-legend-item" title="${esc(tr("尚未放行（publish_approved=0），常见于新渠道未绑定账号或待人工 approve", "Not yet approved (publish_approved=0), typically pending channel binding or manual approve"))}"><i class="ac-seg-dot ac-seg-planned" aria-hidden="true"></i>${esc(tr(`未放行 ${pbUnapp}`, `${pbUnapp} unapproved`))}</span>`
+                : "",
+              pbHeld > 0
+                ? `<span class="ac-seg-legend-item" title="${esc(tr("命中活跃发布暂扣（Hold）", "Matched by an active publish Hold"))}"><i class="ac-seg-dot ac-seg-danger" aria-hidden="true"></i>${esc(tr(`暂扣 ${pbHeld}`, `${pbHeld} held`))}</span>`
+                : "",
+            ].filter(Boolean)
+          : [];
+        const pbAriaParts = [
+          pbAuto > 0 ? tr(`自动排期 ${pbAuto}`, `${pbAuto} auto`) : "",
+          pbCool > 0 ? tr(`冷静期 ${pbCool}`, `${pbCool} cooldown`) : "",
+          pbUnapp > 0 ? tr(`未放行 ${pbUnapp}`, `${pbUnapp} unapproved`) : "",
+          pbHeld > 0 ? tr(`暂扣 ${pbHeld}`, `${pbHeld} held`) : "",
+        ].filter(Boolean);
+        const pbAria = hasPb
+          ? tr(`待首发分桶：${pbAriaParts.join("，")}`, `Premiere buckets: ${pbAriaParts.join(", ")}`)
+          : "";
+        return `
       <article role="button" tabindex="0" class="ac-lf-work-card is-newpub ${activeCat === "new_publish" ? "is-selected" : ""}" data-lf-cat="new_publish" aria-pressed="${activeCat === "new_publish" ? "true" : "false"}">
         <div class="ac-kpi-head">
           <span class="ac-lf-title-with-tip">
             <span class="ac-lf-title-text">${esc(tr("4 · 新片排队首发", "4 · Premiere Queue"))}</span>
-            ${infoTipHtml(tr("每日自动首发规则", "Daily Auto-Premiere Rule"), [
+            ${infoTipHtml(tr("每日自动首发与分桶说明", "Daily Auto-Premiere & Bucket Guide"), [
               newPubWindowLabel,
               tr(`单账号每日上限 ${wl.newPublish.dailyQuotaPerAccount} 条（共 ${wl.newPublish.activeAccounts} 个活跃账号）`, `${wl.newPublish.dailyQuotaPerAccount}/day cap per account (${wl.newPublish.activeAccounts} active accounts)`),
+              hasPb ? tr("自动排期：已放行且无冻结，按每日配额自动首发", "Auto: approved and unfrozen, queued for daily rollout") : "",
+              hasPb ? tr("冷静期：账号冷静期冻结中，到期解禁日自动恢复", "Cooldown: paused until account cooldown unlock date") : "",
+              hasPb ? tr(
+                awaitingAccts.length > 0
+                  ? `未放行：publish_approved=0（多为新渠道未绑定账号或待人工 approve）；当前涉及：${awaitingAccts.join("、")}`
+                  : "未放行：publish_approved=0（多为新渠道未绑定账号或待人工 approve）",
+                awaitingAccts.length > 0
+                  ? `Unapproved: publish_approved=0 (typically pending channel binding or manual approve); currently: ${awaitingAccts.join(", ")}`
+                  : "Unapproved: publish_approved=0 (typically pending channel binding or manual approve)",
+              ) : "",
+              hasPb ? tr("暂扣：命中活跃发布暂扣（Hold），解除后自动回流", "Held: blocked by an active publish Hold until released") : "",
               headOfLine ? tr(`下一待发首条：${headOfLine}`, `Next #1 in line: ${headOfLine}`) : "",
             ])}
           </span>
@@ -625,16 +679,29 @@ export function buildAutoCastLiveFloorHtml(
             ${newPubEtaInnerHtml}
           </span>
         </div>
-        <div class="ac-progress-track">
+        ${
+          hasPb
+            ? `<div class="ac-progress-block">
+          <div class="ac-progress-track is-segmented" role="img" aria-label="${esc(pbAria)}">
+            ${pbAuto > 0 ? `<div class="ac-progress-seg ac-seg-verified" style="width:${pbAutoPct.toFixed(1)}%" title="${esc(tr(`自动排期 ${pbAuto} 篇 (${pbAutoPct.toFixed(1)}%)`, `Auto-scheduled: ${pbAuto} (${pbAutoPct.toFixed(1)}%)`))}"></div>` : ""}
+            ${pbCool > 0 ? `<div class="ac-progress-seg ac-seg-outdated ${pbCoolPct < 1.8 ? "is-min-visible" : ""}" style="width:${pbCoolPct.toFixed(1)}%" title="${esc(tr(`冷静期 ${pbCool} 篇 (${pbCoolPct.toFixed(1)}%)`, `Cooldown: ${pbCool} (${pbCoolPct.toFixed(1)}%)`))}"></div>` : ""}
+            ${pbUnapp > 0 ? `<div class="ac-progress-seg ac-seg-planned ${pbUnappPct < 1.8 ? "is-min-visible" : ""}" style="width:${pbUnappPct.toFixed(1)}%" title="${esc(tr(`未放行 ${pbUnapp} 篇 (${pbUnappPct.toFixed(1)}%)`, `Unapproved: ${pbUnapp} (${pbUnappPct.toFixed(1)}%)`))}"></div>` : ""}
+            ${pbHeld > 0 ? `<div class="ac-progress-seg ac-seg-danger ${pbHeldPct < 1.8 ? "is-min-visible" : ""}" style="width:${pbHeldPct.toFixed(1)}%" title="${esc(tr(`暂扣 ${pbHeld} 篇 (${pbHeldPct.toFixed(1)}%)`, `Held: ${pbHeld} (${pbHeldPct.toFixed(1)}%)`))}"></div>` : ""}
+          </div>
+          ${pbLegendItems.length > 0 ? `<div class="ac-progress-legend tabular">${pbLegendItems.join("")}</div>` : ""}
+        </div>`
+            : `<div class="ac-progress-track">
           <div class="ac-progress-seg ac-seg-local" style="width:${todayPubPct.toFixed(1)}%"></div>
-        </div>
+        </div>`
+        }
         ${renderSubItemsList(
           wl.newPublish.subItems,
           wl.newPublish.subItemsEn,
           [tr(`单号日配额：${wl.newPublish.dailyQuotaPerAccount} 条/天`, `Per-account cap: ${wl.newPublish.dailyQuotaPerAccount}/day`)],
           [`Per-account cap: ${wl.newPublish.dailyQuotaPerAccount}/day`],
         )}
-      </article>
+      </article>`;
+      })()}
     </section>
   `;
 
@@ -1733,10 +1800,20 @@ export function buildAutoCastLiveFloorHtml(
   const pbSummary = lf.v3Snapshot?.premiere_buckets;
   const premiereCardSummary =
     pbSummary && typeof pbSummary.total === "number"
-      ? tr(
-          `${Number(pbSummary.auto_scheduled || 0)} 自动 · ${Number(pbSummary.cooldown_frozen || 0)} 冷静 · ${Number(pbSummary.awaiting_owner || 0)} 待拍板`,
-          `${Number(pbSummary.auto_scheduled || 0)} auto · ${Number(pbSummary.cooldown_frozen || 0)} cooldown · ${Number(pbSummary.awaiting_owner || 0)} review`,
-        )
+      ? [
+          tr(`${Number(pbSummary.auto_scheduled || 0)} 自动`, `${Number(pbSummary.auto_scheduled || 0)} auto`),
+          Number(pbSummary.cooldown_frozen || 0) > 0
+            ? tr(`${Number(pbSummary.cooldown_frozen)} 冷静`, `${Number(pbSummary.cooldown_frozen)} cooldown`)
+            : "",
+          Number(pbSummary.awaiting_owner || 0) > 0
+            ? tr(`${Number(pbSummary.awaiting_owner)} 未放行`, `${Number(pbSummary.awaiting_owner)} unapproved`)
+            : "",
+          Number(pbSummary.held || 0) > 0
+            ? tr(`${Number(pbSummary.held)} 暂扣`, `${Number(pbSummary.held)} held`)
+            : "",
+        ]
+          .filter(Boolean)
+          .join(" · ")
       : tr(`${totalPremCount} 集待发`, `${totalPremCount} queued`);
   const cardRegistry = new Map<FactoryCardId, FactoryDeckCardItem>();
   cardRegistry.set("alerts", {

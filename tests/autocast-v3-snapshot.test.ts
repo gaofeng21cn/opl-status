@@ -333,6 +333,110 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(htmlZh).toContain("已解锁 · 5/日");
     expect(htmlZh).toContain("冷静期至 01-01");
     expect(htmlZh).toContain("底片已封存 10");
+    expect(htmlZh).toContain("未放行 65");
+    expect(htmlZh).not.toContain("待拍板");
+  });
+
+  it("renders all 3 accounts in Card 4 without slice(0,3) truncation and moves premiere_buckets to progress legend", () => {
+    const raw = buildSampleV3Snapshot() as any;
+    raw.accounts = {
+      "acct-alpha": {
+        ...raw.accounts["acct-alpha"],
+        account_id: "acct-alpha",
+        action_breakdown: { publish_new: 89 },
+        premiere_buckets: { total: 89, auto_scheduled: 0, cooldown_frozen: 71, awaiting_owner: 18, held: 0 },
+      },
+      "acct-beta": {
+        ...raw.accounts["acct-alpha"],
+        account_id: "acct-beta",
+        action_breakdown: { publish_new: 152 },
+        premiere_buckets: { total: 152, auto_scheduled: 152, cooldown_frozen: 0, awaiting_owner: 0, held: 0 },
+      },
+      "acct-gamma": {
+        ...raw.accounts["acct-alpha"],
+        account_id: "acct-gamma",
+        action_breakdown: { publish_new: 20 },
+        premiere_buckets: { total: 20, auto_scheduled: 20, cooldown_frozen: 0, awaiting_owner: 0, held: 0 },
+      },
+    };
+    raw.overview = {
+      accounts_meta: {
+        "acct-alpha": { display_name: "Alpha Med", display_name_en: "Alpha Med" },
+        "acct-beta": { display_name: "Beta Lab", display_name_en: "Beta Lab" },
+        "acct-gamma": { display_name: "Gamma Pro", display_name_en: "Gamma Pro" },
+      },
+    };
+    raw.premiere_buckets = { total: 261, auto_scheduled: 172, cooldown_frozen: 71, awaiting_owner: 18, held: 0 };
+    raw.warmup_status = {
+      "acct-alpha": {
+        total_reserve: 89,
+        vault_sealed_ready: 89,
+        ready_for_d3_unlock: true,
+        target_unlock_date: "2026-12-26",
+        cooldown_publish_until: "2027-01-01T23:59:59+08:00",
+        effective_unlock_date: "2027-01-02",
+        unlock_state: "cooldown_frozen",
+      },
+      "acct-gamma": {
+        total_reserve: 20,
+        vault_sealed_ready: 20,
+        ready_for_d3_unlock: true,
+        target_unlock_date: "2026-12-23",
+        daily_cap: 5,
+        unlock_state: "unlocked",
+      },
+    };
+    const norm = normalizeV3SnapshotToLiveFloor(raw, "2026-12-29T03:00:00Z")!;
+    const acView = { generatedAt: "2026-12-29T03:00:00Z", liveFloor: norm } as any;
+    const state = {
+      filter: "all",
+      search: "",
+      selectedEpisodeKey: null,
+      showPendingQueues: false,
+      notice: null,
+      liveSearch: "",
+      liveStatusFilter: "all",
+      liveAccountFilter: null,
+      liveScheduleTab: "in_place",
+      liveScheduleAccountFilter: null,
+      expandedScheduleDayKey: null,
+      liveAlertsEnabled: false,
+      liveTransport: "cloud_pulse" as const,
+    } as any;
+
+    setUiLocale("zh-CN");
+    const htmlZh = buildAutoCastLiveFloorHtml(acView, state);
+    const card4MatchZh = htmlZh.match(/<article[^>]*is-newpub[\s\S]*?<\/article>/);
+    expect(card4MatchZh).toBeTruthy();
+    const card4Zh = card4MatchZh![0];
+    expect(card4Zh).toContain("Alpha Med");
+    expect(card4Zh).toContain("Beta Lab");
+    expect(card4Zh).toContain("Gamma Pro");
+    expect(card4Zh).toContain("ac-progress-legend");
+    const legendZh = card4Zh.match(/<div class="ac-progress-legend[\s\S]*?<\/div>/)?.[0] || "";
+    expect(legendZh).toContain("自动 172");
+    expect(legendZh).toContain("冷静 71");
+    expect(legendZh).toContain("未放行 18");
+    expect(legendZh).not.toContain("暂扣 0");
+    expect(card4Zh).not.toContain("暂扣 0");
+    expect(card4Zh).not.toContain("待拍板");
+    expect(card4Zh).toContain("publish_approved=0");
+    expect(card4Zh).toContain("01-02 解禁");
+    expect(card4Zh).toContain("含 18 未放行");
+
+    setUiLocale("en");
+    const htmlEn = buildAutoCastLiveFloorHtml(acView, state);
+    const card4MatchEn = htmlEn.match(/<article[^>]*is-newpub[\s\S]*?<\/article>/);
+    expect(card4MatchEn).toBeTruthy();
+    const card4En = card4MatchEn![0];
+    expect(card4En).toContain("Alpha Med");
+    expect(card4En).toContain("Beta Lab");
+    expect(card4En).toContain("Gamma Pro");
+    expect(card4En).toContain("172 auto");
+    expect(card4En).toContain("71 cooldown");
+    expect(card4En).toContain("18 unapproved");
+    expect(card4En).not.toMatch(/[\u4e00-\u9fff]/);
+    setUiLocale("zh-CN");
   });
 
   it("purges legacy prod/pub zombie keys on V3 ingest, auto-recovers stale job_stalled deadman, and discovers pure-V3 nav summary", async () => {

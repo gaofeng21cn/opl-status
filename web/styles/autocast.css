@@ -1691,7 +1691,8 @@ a.ac-mode-tab {
   white-space: nowrap;
 }
 
-.ac-lf-work-card.is-newprod .ac-lf-sub-v {
+.ac-lf-work-card.is-newprod .ac-lf-sub-v,
+.ac-lf-work-card.is-newpub .ac-lf-sub-v {
   max-width: 68%;
 }
 
