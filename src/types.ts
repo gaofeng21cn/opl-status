@@ -1947,9 +1947,18 @@ export interface AutoCastV3PublishHold {
   released_at?: string | null;
 }
 
+export interface AutoCastV3PremiereBuckets {
+  total: number;
+  auto_scheduled: number;
+  cooldown_frozen: number;
+  awaiting_owner: number;
+  held: number;
+}
+
 export interface AutoCastV3ConservationCheck {
   total_active: number;
   aligned_count: number;
+  asset_ready_count?: number;
   vault_pending_count: number;
   live_pending_count: number;
   held_live_pending_count?: number;
@@ -1973,6 +1982,7 @@ export interface AutoCastV3AccountBreakdown {
   live_published_count?: number;
   unpublished_build_pending_count?: number;
   aligned_count: number;
+  asset_ready_count?: number;
   vault_pending_count: number;
   live_pending_count: number;
   held_live_pending_count?: number;
@@ -1980,6 +1990,7 @@ export interface AutoCastV3AccountBreakdown {
   blocked_compliance_count: number;
   conservation_ok: boolean;
   action_breakdown: Record<string, number>;
+  premiere_buckets?: AutoCastV3PremiereBuckets;
 }
 
 export interface AutoCastV3Health {
@@ -2508,6 +2519,7 @@ export interface AutoCastV3ViewModel {
   conservation?: {
     total_active: number;
     aligned: number;
+    asset_ready?: number;
     vault_pending: number;
     live_pending: number;
     held_live_pending?: number;
@@ -2547,10 +2559,13 @@ export interface AutoCastV3DashboardSnapshot {
   overview?: AutoCastV3Overview;
   edition_telemetry?: AutoCastV3EditionTelemetry | null;
   conservation_check: AutoCastV3ConservationCheck;
+  premiere_buckets?: AutoCastV3PremiereBuckets;
   queue_depth: {
     vault_pending: number;
     paused_vault_pending?: number;
     runnable_vault_pending?: number;
+    asset_ready_count?: number;
+    asset_ready?: number;
     live_pending: number;
     held_live_pending_count?: number;
     unblocked_live_pending?: number;
@@ -2635,6 +2650,9 @@ export interface AutoCastV3DashboardSnapshot {
     string,
     {
       target_unlock_date?: string;
+      cooldown_publish_until?: string | null;
+      effective_unlock_date?: string | null;
+      unlock_state?: "unlocked" | "cooldown_frozen" | "warmup_locked" | (string & {});
       daily_cap?: number;
       total_reserve: number;
       vault_sealed_ready: number;

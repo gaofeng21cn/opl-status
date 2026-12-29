@@ -259,7 +259,7 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(htmlZh).toContain("守恒恒等 · 60 对齐 + 15 待制作 + 25 待同步 + 0 隔离 = 100");
     expect(htmlZh).not.toContain("库待算");
     expect(htmlZh).toContain("吞吐 42 集/小时（近 60m 完成 18 · 回执 24）");
-    expect(htmlZh).toContain("首发储备 32/32 (2026-12-23)");
+    expect(htmlZh).toContain("首发储备 32/32（已解锁）");
     expect(htmlZh).toContain("全链路 8 个生产环节实时分布");
     expect(htmlZh).toContain("第一阶段 · 前期内容与素材筹备");
     expect(htmlZh).toContain("第二阶段 · 动画音画生产与平台交付");
@@ -274,12 +274,65 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(htmlEn).toContain("ac-lf-v3-conservation-card");
     expect(htmlEn).toContain("Conserved · 60 aligned + 15 build + 25 live + 0 quarantined = 100");
     expect(htmlEn).toContain("Throughput 42 ep/h (60m commits 18 · acks 24)");
-    expect(htmlEn).toContain("Launch Reserve 32/32 (2026-12-23)");
+    expect(htmlEn).toContain("Launch Reserve 32/32 (open)");
     expect(htmlEn).toContain("8-Stage End-to-End Pipeline Live Status");
     expect(htmlEn).toContain("Phase 1 · Pre-Production &amp; Assets");
     expect(htmlEn).toContain("Phase 2 · Animation Production &amp; Delivery");
     expect(htmlEn).not.toMatch(/[\u4e00-\u9fff]/);
     setUiLocale("zh-CN");
+  });
+
+  it("renders asset_ready count, premiere_buckets, and cooldown_frozen unlock state accurately", () => {
+    const raw = buildSampleV3Snapshot() as any;
+    raw.conservation_check.asset_ready_count = 267;
+    raw.queue_depth.asset_ready = 267;
+    raw.premiere_buckets = { total: 281, auto_scheduled: 175, cooldown_frozen: 37, awaiting_owner: 65, held: 4 };
+    raw.warmup_status = {
+      "acct-pro": {
+        total_reserve: 32,
+        vault_sealed_ready: 32,
+        ready_for_d3_unlock: true,
+        target_unlock_date: "2026-12-23",
+        daily_cap: 5,
+        unlock_state: "unlocked",
+      },
+      "acct-cool": {
+        total_reserve: 200,
+        vault_sealed_ready: 200,
+        ready_for_d3_unlock: true,
+        target_unlock_date: "2026-12-26",
+        cooldown_publish_until: "2027-01-01T23:59:59+08:00",
+        effective_unlock_date: "2027-01-02",
+        unlock_state: "cooldown_frozen",
+      },
+    };
+    raw.accounts["acct-alpha"].asset_ready_count = 10;
+    const norm = normalizeV3SnapshotToLiveFloor(raw, "2026-12-29T01:30:00Z")!;
+    const acView = {
+      generatedAt: "2026-12-29T01:30:00Z",
+      liveFloor: norm,
+    } as any;
+    const state = {
+      filter: "all",
+      search: "",
+      selectedEpisodeKey: null,
+      showPendingQueues: false,
+      notice: null,
+      liveSearch: "",
+      liveStatusFilter: "all",
+      liveAccountFilter: null,
+      liveScheduleTab: "in_place",
+      liveScheduleAccountFilter: null,
+      expandedScheduleDayKey: null,
+      liveAlertsEnabled: false,
+      liveTransport: "cloud_pulse" as const,
+    } as any;
+    setUiLocale("zh-CN");
+    const htmlZh = buildAutoCastLiveFloorHtml(acView, state);
+    expect(htmlZh).toContain("内部拼接底片 267 已封存");
+    expect(htmlZh).toContain("已解锁 · 5/日");
+    expect(htmlZh).toContain("冷静期至 01-01");
+    expect(htmlZh).toContain("底片已封存 10");
   });
 
   it("purges legacy prod/pub zombie keys on V3 ingest, auto-recovers stale job_stalled deadman, and discovers pure-V3 nav summary", async () => {
