@@ -210,7 +210,9 @@ export function buildSharedSpaceComputeDemoPayload(spaceName: string, slug: stri
         hostName: "共享网络卷",
         sharedKey: "nfs4:192.0.2.20:ai-primary",
         poolRole: "ai_primary",
-        guidance: "推荐写入：多模态影像、大模型权重与活跃 AI 工作区",
+        missionTag: "AI · 影像 · 大模型主池",
+        capacityState: "healthy",
+        guidance: "专池定位：多模态影像、大模型权重与活跃 AI 工作区；勿写入测序原始数据",
         readOnly: false,
       },
       {
@@ -223,7 +225,9 @@ export function buildSharedSpaceComputeDemoPayload(spaceName: string, slug: stri
         hostName: "共享网络卷",
         sharedKey: "dfs:192.0.2.21:bio-active",
         poolRole: "bio_active",
-        guidance: "高水位限写：仅限在研生信中间结果，严禁写入 Raw FASTQ",
+        missionTag: "生信 · 多组学主池",
+        capacityState: "critical",
+        guidance: "临界禁写（≥92%）：仅允许清理、压缩与归档迁出，勿跨区写入另一业务池",
         readOnly: false,
       },
       {

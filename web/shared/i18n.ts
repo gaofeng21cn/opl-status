@@ -191,8 +191,14 @@ const DYNAMIC_EXACT_MAP: Readonly<Record<string, string>> = {
   "课题组代码与实验结果每日冷备（示例）": "Daily Lab Code & Results Cold Backup (Sample)",
   "推荐写入：多模态影像、大模型权重与活跃 AI 工作区":
     "Recommended write target: multimodal imaging, LLM weights, and active AI workspaces",
+  "专池定位：多模态影像、大模型权重与活跃 AI 工作区；勿写入测序原始数据":
+    "Dedicated role: multimodal imaging, LLM weights, and active AI workspaces; do not store raw sequencing data",
   "高水位限写：仅限在研生信中间结果，严禁写入 Raw FASTQ":
     "High-watermark restricted: active bioinfo intermediates only; no Raw FASTQ writes",
+  "临界禁写（≥92%）：仅允许清理、压缩与归档迁出，勿跨区写入另一业务池":
+    "Critical (>=92%): cleanup, compression, and archive offload only; do not spill into another domain pool",
+  "AI · 影像 · 大模型主池": "AI · Imaging · Model Primary",
+  "生信 · 多组学主池": "Bioinformatics · Multi-Omics Primary",
   "全网只读挂载 (/pool/archive-z01) · Raw Data 与结题归档":
     "Cluster-wide read-only mount (/pool/archive-z01) · Raw Data & completed project archive",
   "全网只读挂载 (/pool/archive-z02) · Raw Data 与休眠留底":

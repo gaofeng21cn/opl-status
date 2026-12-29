@@ -374,8 +374,33 @@ describe("3-Axis Decoupling, Bilingual UI Localization, CLI Init & Zero-Disclosu
     expect(poolsHtmlZh).toContain("storage-pools-grid-writable");
     expect(poolsHtmlZh).toContain("storage-pools-grid-archive");
     expect(poolsHtmlZh).toContain("dg6:DEGRADED");
+    expect(poolsHtmlZh).toContain("临界禁写");
     expect(poolsHtmlZh).not.toContain("gpu-a100-01:gpu-a100-01:cache");
     expect(poolsHtmlZh).toContain("gpu-a100-01:cache");
+
+    // Four-tier decoupling: bio_active at 65.1% must render healthy (not high-watermark restricted)
+    const tieredSnap: HomeInfraStoredSnapshot = {
+      ...snap,
+      storageVolumes: [
+        { id: "v-ai", mount: "/pool/work-a", label: "Work Pool A", usedGib: 28000, totalGib: 100000, usedPct: 28.0, sharedKey: "s:a", poolRole: "ai_primary" },
+        { id: "v-bio-ok", mount: "/pool/bio-ok", label: "Bio Pool Healthy", usedGib: 65100, totalGib: 100000, usedPct: 65.1, sharedKey: "s:b1", poolRole: "bio_active" },
+        { id: "v-bio-el", mount: "/pool/bio-el", label: "Bio Pool Elevated", usedGib: 78000, totalGib: 100000, usedPct: 78.0, sharedKey: "s:b2", poolRole: "bio_active" },
+        { id: "v-bio-hw", mount: "/pool/bio-hw", label: "Bio Pool High", usedGib: 86000, totalGib: 100000, usedPct: 86.0, sharedKey: "s:b3", poolRole: "bio_active" },
+      ],
+    };
+    const tieredZh = renderStoragePoolsSection(tieredSnap, { isSharedCompute: true });
+    expect(tieredZh).toContain("正常可写");
+    expect(tieredZh).toContain("容量偏高");
+    expect(tieredZh).toContain("高水位限写");
+    expect(tieredZh.match(/正常可写/g)?.length).toBe(2);
+    expect(tieredZh).not.toContain("推荐写入");
+    setUiLocale("en");
+    const tieredEn = renderStoragePoolsSection(tieredSnap, { isSharedCompute: true });
+    expect(tieredEn).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(tieredEn).toContain("Writable · Healthy");
+    expect(tieredEn).toContain("Elevated · Plan Cleanup");
+    expect(tieredEn).toContain("High-Watermark Restricted");
+    setUiLocale("zh-CN");
 
     const usersHtmlZh = renderUserResourcesSection(snap, pageState, { isSharedCompute: true });
     expect(usersHtmlZh).toContain("user-vol-pills");
