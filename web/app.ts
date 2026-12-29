@@ -16,6 +16,13 @@ import { initThemeToggle } from "./shared/theme.ts";
 import { initTooltipController } from "./shared/tooltip.ts";
 import { buildTopbarNavHtml, NAV_LOCK_ICON_SVG } from "./shared/topbar-nav.ts";
 import { createStatusLoader } from "./shared/status-loader.ts";
+import {
+  loadAutoCastLiveAlertsEnabled,
+  loadCloudTopoCollapsed,
+  loadComputeFoldOpen,
+  loadHomeTabOrder,
+  persistCloudTopoCollapsed,
+} from "./shared/ui-storage.ts";
 import type { ActiveView, StatusResponse } from "./shared/types.ts";
 import type { createAlertsController } from "./views/alerts-config.ts";
 import type { AutoCastPageState } from "./views/autocast.ts";
@@ -200,44 +207,14 @@ let lastStatusFetchAt = 0;
 let viewRenderSeq = 0;
 const statusLoader = createStatusLoader();
 
-function readSavedTopoCollapsed(): boolean {
-  try {
-    return typeof localStorage !== "undefined" && localStorage.getItem("opl_status_cloud_topo_collapsed_v1") === "1";
-  } catch {
-    return false;
-  }
-}
-
 const expandedPanels = new Set<string>();
 const cloudTopoState: CloudTopologyState = {
   selectedNodeId: null,
   zoom: "fit",
-  collapsed: readSavedTopoCollapsed(),
+  collapsed: loadCloudTopoCollapsed(),
   inspectorOpen: false,
   fullscreen: false,
 };
-
-function readSavedTabOrder(): string[] {
-  try {
-    const raw = window.localStorage.getItem("opl_status_home_tab_order_v1");
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-function readSavedComputeFoldOpen(): boolean | undefined {
-  try {
-    const raw = window.localStorage.getItem("opl_status_compute_fold_open_v1");
-    if (raw === "1") return true;
-    if (raw === "0") return false;
-    return undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 function makeFreshInfraPageState(tabOrder: string[] = []): HomeInfraPageState {
   return {
@@ -251,7 +228,7 @@ function makeFreshInfraPageState(tabOrder: string[] = []): HomeInfraPageState {
     fullscreen: false,
     zoom: "fit",
     domainFilter: "all",
-    computeFoldOpen: readSavedComputeFoldOpen(),
+    computeFoldOpen: loadComputeFoldOpen(),
     showFriendDevices: false,
     showTenantAccess: false,
     newTokenPlaintext: null,
@@ -259,7 +236,7 @@ function makeFreshInfraPageState(tabOrder: string[] = []): HomeInfraPageState {
   };
 }
 
-const homeInfraState: HomeInfraPageState = makeFreshInfraPageState(readSavedTabOrder());
+const homeInfraState: HomeInfraPageState = makeFreshInfraPageState(loadHomeTabOrder());
 const sharedSpaceViews = new Map<string, HomeInfraView>();
 const sharedSpaceStates = new Map<string, HomeInfraPageState>();
 const sharedSpaceErrors = new Map<string, { status: number; message: string }>();
@@ -295,13 +272,7 @@ const autoCastState: AutoCastPageState = {
   selectedLiveEpisodeKey: null,
   liveScheduleAccountFilter: null,
   expandedScheduleDayKey: null,
-  liveAlertsEnabled: (() => {
-    try {
-      return typeof localStorage !== "undefined" && localStorage.getItem("opl-autocast-live-alerts") === "1";
-    } catch {
-      return false;
-    }
-  })(),
+  liveAlertsEnabled: loadAutoCastLiveAlertsEnabled(),
   factoryCardOrder: loadPersistedFactoryCardOrder(),
   factoryCollapsedCards: loadPersistedFactoryCollapsedCards(),
 };
@@ -1652,11 +1623,7 @@ function renderDashboard(data: StatusResponse, opts: { preserveWindowScroll?: bo
       dashboardNotice = next;
     },
     onRerender: () => {
-      try {
-        localStorage.setItem("opl_status_cloud_topo_collapsed_v1", cloudTopoState.collapsed ? "1" : "0");
-      } catch {
-        // Ignore storage errors
-      }
+      persistCloudTopoCollapsed(cloudTopoState.collapsed);
       if (currentData) renderDashboard(currentData, { preserveWindowScroll: true });
     },
     onReloadStatus: () => {

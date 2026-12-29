@@ -6,6 +6,7 @@ import {
 } from "../shared/blueprint-topology.ts";
 import { badgeClassForState, esc, fmtLocalTime, infraStateLabel } from "../shared/format.ts";
 import { localizeDynamicText, tr } from "../shared/i18n.ts";
+import { persistComputeFoldOpen, persistHomeTabOrder } from "../shared/ui-storage.ts";
 import { resolveSnapshotHosts } from "./compute-coordination.ts";
 import {
   buildHomeTopologyGraph,
@@ -268,8 +269,6 @@ function bindCommonTenantActions(
   });
 }
 
-const HOME_TAB_ORDER_STORAGE_KEY = "opl_status_home_tab_order_v1";
-
 export function applyTabOrder<T extends { id: string }>(tabs: T[], savedOrder: readonly string[]): T[] {
   if (!savedOrder || savedOrder.length === 0) return tabs;
   const byId = new Map(tabs.map((t) => [t.id, t]));
@@ -285,18 +284,6 @@ export function applyTabOrder<T extends { id: string }>(tabs: T[], savedOrder: r
     if (byId.has(t.id)) ordered.push(t);
   }
   return ordered;
-}
-
-function persistTabOrder(order: string[]): void {
-  try {
-    if (order.length === 0) {
-      window.localStorage.removeItem(HOME_TAB_ORDER_STORAGE_KEY);
-    } else {
-      window.localStorage.setItem(HOME_TAB_ORDER_STORAGE_KEY, JSON.stringify(order));
-    }
-  } catch {
-    // Ignore storage quota / privacy mode errors
-  }
 }
 
 function resolveEffectiveOrientation(state: HomeInfraPageState): TopoOrientation {
@@ -1281,7 +1268,7 @@ export function renderHomeInfraPage(
 
   document.getElementById("topo-tab-order-reset")?.addEventListener("click", () => {
     state.tabOrder = [];
-    persistTabOrder([]);
+    persistHomeTabOrder([]);
     callbacks.onStateChange();
   });
 
@@ -1293,7 +1280,7 @@ export function renderHomeInfraPage(
     const [movedItem] = order.splice(fromIdx, 1);
     order.splice(toIdx, 0, movedItem!);
     state.tabOrder = order;
-    persistTabOrder(order);
+    persistHomeTabOrder(order);
     callbacks.onStateChange();
   };
 
@@ -1340,7 +1327,7 @@ export function renderHomeInfraPage(
       const [movedItem] = order.splice(fromIdx, 1);
       order.splice(toIdx, 0, movedItem!);
       state.tabOrder = order;
-      persistTabOrder(order);
+      persistHomeTabOrder(order);
       callbacks.onStateChange();
     });
     itemEl.addEventListener("dragend", () => {
@@ -1451,11 +1438,7 @@ export function renderHomeInfraPage(
       const preFold = root.querySelector<HTMLDetailsElement>("#compute-topo-inventory-fold");
       if (preFold) preFold.open = true;
       state.computeFoldOpen = true;
-      try {
-        window.localStorage.setItem("opl_status_compute_fold_open_v1", "1");
-      } catch {
-        // Ignore storage errors
-      }
+      persistComputeFoldOpen(true);
       state.activeTab = tab;
       state.selectedNodeId = node;
       state.inspectorOpen = true;
@@ -1478,11 +1461,7 @@ export function renderHomeInfraPage(
   const secondaryFoldEl = root.querySelector<HTMLDetailsElement>("#compute-topo-inventory-fold");
   secondaryFoldEl?.addEventListener("toggle", () => {
     state.computeFoldOpen = secondaryFoldEl.open;
-    try {
-      window.localStorage.setItem("opl_status_compute_fold_open_v1", secondaryFoldEl.open ? "1" : "0");
-    } catch {
-      // Ignore storage errors
-    }
+    persistComputeFoldOpen(secondaryFoldEl.open);
   });
 
   root.querySelectorAll<HTMLButtonElement>("[data-coord-host-filter]").forEach((btn) => {
