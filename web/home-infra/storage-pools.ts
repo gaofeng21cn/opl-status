@@ -1,9 +1,47 @@
-import type { HomeInfraStorageVolume, HomeInfraStoredSnapshot } from "../../src/types.ts";
+import type { HomeInfraStorageCapacityState, HomeInfraStorageVolume, HomeInfraStoredSnapshot } from "../../src/types.ts";
 import { esc } from "../shared/format.ts";
 import { localizeDynamicText, tr } from "../shared/i18n.ts";
 import { renderDomainStalenessBadge, resolveSnapshotHosts } from "./compute-coordination.ts";
 
 export const ROOT_VOLUME_CN = "\u7cfb\u7edf\u6839\u76d8";
+const STORAGE_ELEVATED_PCT = 75;
+const STORAGE_HIGH_WATERMARK_PCT = 85;
+const STORAGE_CRITICAL_PCT = 92;
+const VALID_CAPACITY_STATES = new Set<HomeInfraStorageCapacityState>([
+  "healthy",
+  "elevated",
+  "high_watermark",
+  "critical",
+  "readonly",
+]);
+
+export function resolveStorageCapacityState(v: HomeInfraStorageVolume): HomeInfraStorageCapacityState {
+  const isReadOnly = Boolean(v.readOnly || v.poolRole === "cold_archive");
+  if (isReadOnly) return "readonly";
+  if (v.capacityState && VALID_CAPACITY_STATES.has(v.capacityState)) {
+    return v.capacityState;
+  }
+  const tagLower = String(v.healthTag ?? "").toLowerCase();
+  if (v.usedPct >= STORAGE_CRITICAL_PCT) return "critical";
+  if (
+    v.usedPct >= STORAGE_HIGH_WATERMARK_PCT ||
+    (Number(v.nearFullOsds) || 0) > 0 ||
+    tagLower.includes("nearfull") ||
+    tagLower.includes("near_full")
+  ) {
+    return "high_watermark";
+  }
+  if (v.usedPct >= STORAGE_ELEVATED_PCT) return "elevated";
+  return "healthy";
+}
+
+function defaultMissionTag(v: HomeInfraStorageVolume): string {
+  const explicit = String(v.missionTag ?? "").trim();
+  if (explicit) return localizeDynamicText(explicit);
+  if (v.poolRole === "ai_primary") return tr("AI · 影像主池", "AI · Imaging Primary");
+  if (v.poolRole === "bio_active") return tr("生信 · 多组学主池", "Bioinformatics Primary");
+  return tr("共享工作存储池", "Shared Workspace Pool");
+}
 
 export function fmtStorageGib(gib: number): string {
   if (!Number.isFinite(gib) || gib < 0) return "--";
@@ -84,8 +122,17 @@ export function renderStoragePoolsSection(
   const renderPoolCard = (v: HomeInfraStorageVolume): string => {
     const freeGib = Math.max(0, v.totalGib - v.usedGib);
     const isReadOnly = Boolean(v.readOnly || v.poolRole === "cold_archive");
-    const isHighActive = !isReadOnly && (v.poolRole === "bio_active" || v.usedPct >= 85);
-    const cardToneCls = v.poolRole === "ai_primary" ? "is-primary" : isHighActive ? "is-restricted" : "";
+    const capState = resolveStorageCapacityState(v);
+    const cardToneCls =
+      capState === "readonly"
+        ? ""
+        : capState === "critical"
+          ? "is-critical"
+          : capState === "high_watermark"
+            ? "is-restricted"
+            : capState === "elevated"
+              ? "is-elevated"
+              : "is-healthy";
 
     const hasStructuredTitle = Boolean(v.fullTitle || v.shortTitle || typeof v.healthTag === "string");
     const rawLabel = v.fullTitle || v.shortTitle || v.label || v.id;
@@ -100,26 +147,43 @@ export function renderStoragePoolsSection(
         : "";
 
     const roleBadgeHtml =
-      v.poolRole === "ai_primary"
-        ? `<span class="badge badge-ok">${esc(tr("AI 主池 · 推荐写入", "AI Primary · Write Recommended"))}</span>`
-        : isReadOnly
-          ? `<span class="badge badge-neutral">${esc(tr("只读冷归档", "Read-Only Cold Archive"))}</span>`
-          : isHighActive
-            ? `<span class="badge badge-warn">${esc(tr("活跃池 · 高水位限写", "Active Pool · High-Watermark Restricted"))}</span>`
-            : `<span class="badge badge-ok">${esc(tr("共享读写池", "Shared Read/Write"))}</span>`;
+      capState === "readonly"
+        ? `<span class="badge badge-neutral">${esc(tr("只读冷归档", "Read-Only Cold Archive"))}</span>`
+        : capState === "critical"
+          ? `<span class="badge badge-bad">${esc(tr("临界禁写", "Critical · Writes Frozen"))}</span>`
+          : capState === "high_watermark"
+            ? `<span class="badge badge-warn">${esc(tr("高水位限写", "High-Watermark Restricted"))}</span>`
+            : capState === "elevated"
+              ? `<span class="badge badge-warn">${esc(tr("容量偏高", "Elevated · Plan Cleanup"))}</span>`
+              : `<span class="badge badge-ok">${esc(tr("正常可写", "Writable · Healthy"))}</span>`;
 
     const freeHeadline = isReadOnly
       ? tr(`归档余量 ${fmtStorageGib(freeGib)}`, `Archive Free ${fmtStorageGib(freeGib)}`)
       : tr(`可写余量 ${fmtStorageGib(freeGib)}`, `Writable Free ${fmtStorageGib(freeGib)}`);
 
+    const missionSummary = v.missionSummary ? localizeDynamicText(v.missionSummary) : "";
     const defaultGuidance = isReadOnly
       ? tr("全网只读挂载归档卷，新数据请联系管理员统一归档入库", "Cluster-wide read-only archive; coordinate with admins for archival ingest")
-      : isHighActive
-        ? tr("容量接近上限，仅限在研活跃中间文件，大体积数据请写主工作池", "High watermark; active intermediate files only—write bulk datasets to primary pool")
-        : tr("多节点共享数据池，适合存放共享数据集与训练权重", "Shared multi-node dataset pool for datasets and model checkpoints");
+      : capState === "critical"
+        ? tr("临界禁写保护（≥92%）：冻结常规大体积写入，仅允许清理、压缩与归档迁出，直至水位回落至 85% 以下", "Critical protection (>=92%): bulk writes frozen; clean up, compress, or archive until below 85%")
+        : capState === "high_watermark"
+          ? tr("高水位限写（≥85%）：暂停本区非紧急大体积新数据导入，仅保留在研任务增量写出；请通过冷归档或无损压缩泄压，勿跨区写入另一业务池", "High-watermark restricted (>=85%): pause non-urgent bulk imports and offload via cold archive/compression; do not spill across pools")
+          : capState === "elevated"
+            ? tr("容量偏高（仍可正常写入）：建议推进本区冷数据归档与无损压缩，避免逼近 85% 限写线", "Elevated usage (still writable): plan archival and lossless compression to stay below 85%")
+            : missionSummary || tr("按本区课题归属正常使用，遵守单目录碎文件红线", "Dedicated workspace pool; follow project ownership and small-file guidelines");
 
     const guidanceText = v.guidance ? localizeDynamicText(v.guidance) : defaultGuidance;
-    const meterWarn = (!isReadOnly && v.usedPct >= 85) || v.usedPct >= 95 || Boolean(healthAlertTag);
+    const meterWarn =
+      capState === "critical" ||
+      capState === "high_watermark" ||
+      capState === "elevated" ||
+      (isReadOnly && v.usedPct >= 95) ||
+      Boolean(healthAlertTag);
+    const missionChipHtml = !isReadOnly
+      ? `<span class="badge badge-neutral">${esc(defaultMissionTag(v))}</span>`
+      : v.missionTag
+        ? `<span class="badge badge-neutral">${esc(localizeDynamicText(v.missionTag))}</span>`
+        : "";
 
     return `
       <article class="storage-pool-card ${cardToneCls}">
@@ -127,6 +191,7 @@ export function renderStoragePoolsSection(
           <div style="min-width:0">
             <strong>${esc(cleanTitle)}</strong>
             <div class="resource-id-sub mono" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              ${missionChipHtml}
               <span>${esc(v.mount)}</span>
               ${healthAlertTag ? `<span class="badge badge-warn mono">${esc(healthAlertTag)}</span>` : ""}
             </div>

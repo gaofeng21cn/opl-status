@@ -769,6 +769,13 @@ export interface HomeInfraGpuVital {
   owners?: string[];
 }
 
+export type HomeInfraStorageCapacityState =
+  | "healthy"
+  | "elevated"
+  | "high_watermark"
+  | "critical"
+  | "readonly";
+
 export interface HomeInfraStorageVolume {
   id: string;
   mount: string;
@@ -785,6 +792,10 @@ export interface HomeInfraStorageVolume {
   hostName?: string;
   sharedKey?: string;
   poolRole?: "ai_primary" | "bio_active" | "cold_archive" | "local_scratch";
+  missionTag?: string;
+  missionSummary?: string;
+  capacityState?: HomeInfraStorageCapacityState;
+  nearFullOsds?: number;
   guidance?: string;
   readOnly?: boolean;
 }
