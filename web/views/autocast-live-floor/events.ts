@@ -25,7 +25,13 @@ import { getUiLocale, tr } from "../../shared/i18n.ts";
 import type { AutoCastPageState, AutoCastRenderCallbacks } from "../autocast.ts";
 
 
-import { DEFAULT_FACTORY_CARD_ORDER, DEFAULT_FACTORY_COLLAPSED_CARDS, FACTORY_COLLAPSED_STORAGE_KEY, FACTORY_ORDER_STORAGE_KEY, persistFactoryLayout, announceDeckUpdate, resolveCollapsedCardSet, resolveOrderedFactoryCardIds } from "./layout-state.ts";
+import {
+  announceDeckUpdate,
+  clearPersistedFactoryLayout,
+  persistFactoryLayout,
+  resolveCollapsedCardSet,
+  resolveOrderedFactoryCardIds,
+} from "./layout-state.ts";
 
 export function bindAutoCastLiveFloorEvents(
   root: HTMLElement,
@@ -345,7 +351,13 @@ export function bindAutoCastLiveFloorEvents(
       const idx = cards.indexOf(card);
       if (idx === -1) return;
       moveCardInDeck(card, idx + dir, true);
-      btn.focus();
+      if (btn.disabled) {
+        const altBtn = card.querySelector<HTMLButtonElement>(`[data-lf-move-dir="${-dir}"]`);
+        const dragHandle = card.querySelector<HTMLButtonElement>("[data-lf-drag-handle]");
+        (altBtn && !altBtn.disabled ? altBtn : dragHandle)?.focus();
+      } else {
+        btn.focus();
+      }
     });
   });
 
@@ -361,17 +373,10 @@ export function bindAutoCastLiveFloorEvents(
   });
 
   root.querySelector<HTMLButtonElement>("#ac-lf-reset-layout-btn")?.addEventListener("click", () => {
-    state.factoryCardOrder = [...DEFAULT_FACTORY_CARD_ORDER];
-    state.factoryCollapsedCards = [...DEFAULT_FACTORY_COLLAPSED_CARDS];
+    state.factoryCardOrder = undefined;
+    state.factoryCollapsedCards = undefined;
     state.livePoolsExpanded = false;
-    try {
-      if (typeof localStorage !== "undefined") {
-        localStorage.removeItem(FACTORY_ORDER_STORAGE_KEY);
-        localStorage.removeItem(FACTORY_COLLAPSED_STORAGE_KEY);
-      }
-    } catch {
-      // Ignore storage errors
-    }
+    clearPersistedFactoryLayout();
     callbacks.onStateChange();
   });
 

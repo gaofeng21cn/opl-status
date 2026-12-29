@@ -19,6 +19,10 @@ import { createStatusLoader } from "./shared/status-loader.ts";
 import type { ActiveView, StatusResponse } from "./shared/types.ts";
 import type { createAlertsController } from "./views/alerts-config.ts";
 import type { AutoCastPageState } from "./views/autocast.ts";
+import {
+  loadPersistedFactoryCardOrder,
+  loadPersistedFactoryCollapsedCards,
+} from "./views/autocast-live-floor/layout-state.ts";
 import type { CloudTopologyState } from "./views/cloud-topology.ts";
 import { renderStatusDashboardView, type CloudTopologyModule } from "./views/status-dashboard.ts";
 
@@ -298,28 +302,8 @@ const autoCastState: AutoCastPageState = {
       return false;
     }
   })(),
-  factoryCardOrder: (() => {
-    try {
-      if (typeof localStorage === "undefined") return undefined;
-      const raw = localStorage.getItem("opl-autocast-factory-order-v1");
-      if (!raw) return undefined;
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) && parsed.every((x) => typeof x === "string") ? parsed : undefined;
-    } catch {
-      return undefined;
-    }
-  })(),
-  factoryCollapsedCards: (() => {
-    try {
-      if (typeof localStorage === "undefined") return undefined;
-      const raw = localStorage.getItem("opl-autocast-factory-collapsed-v1");
-      if (!raw) return undefined;
-      const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) && parsed.every((x) => typeof x === "string") ? parsed : undefined;
-    } catch {
-      return undefined;
-    }
-  })(),
+  factoryCardOrder: loadPersistedFactoryCardOrder(),
+  factoryCollapsedCards: loadPersistedFactoryCollapsedCards(),
 };
 
 const pageShell = document.querySelector<HTMLElement>(".page-shell");
