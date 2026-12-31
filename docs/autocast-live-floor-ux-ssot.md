@@ -74,3 +74,14 @@
 2. 存在 `held_live_pending_count > 0` 或 `paused_vault_pending > 0` 或全局冻结时：必须渲染 `.ac-holds-banner-card` 并清晰区分可发布集数与暂扣集数。
 3. `alerts` 在零告警态必须默认折叠；出现任意 `critical` / `warn` 时必须强制展开。
 4. `workloads` 必须在 `DEFAULT_FACTORY_CARD_ORDER` 中默认排在 `v3_plane` 之前且默认展开；`v3_plane` 必须在 `conveyor` 与 `nodes` 之前；其余 L2 下钻卡（`pending_queue`、`premiere_schedule`、`inplace_schedule`、`pools`、`preprod`、`sub_engines`）必须位于 `DEFAULT_FACTORY_COLLAPSED_CARDS`。
+
+---
+
+## 五、多平台分发识别与联动筛选契约
+
+1. **视觉标识单源化**：所有平台图标、语义色与名称统一来自 `web/views/autocast-live-floor/platform-ui.ts` 与 `tokens.css` 的 `--plat-*` 令牌（浅色 / 深色均满足 AA 对比度），禁止 emoji 与嵌套 `<button>`，激活态筛选项须带非色彩圆点指示（WCAG 1.4.1）。
+2. **数据聚合优先级**：优先读取快照根级 `by_platform` 与 `accounts.<id>.by_platform.<plat>`（含 `publish_new_count`、`swap_count` 与 `premiere_buckets`）；缺省时自动按单平台账号回退至账号级 `action_breakdown` 与 `premiere_buckets`，保证旧快照平滑兼容。
+3. **跨卡片联动与平台隔离**：
+   - 第 3 张卡片（原位换新）与第 4 张卡片（排期首发）只要存在对应平台分桶数据，就在顶部渲染紧凑平台分布/筛选芯片（确保单平台换新也能显式标明目标平台）；点击平台标签后同步联动 `pending_queue`、`premiere_schedule` 与 `inplace_schedule`。
+   - `v3_plane` 账号卡片内分平台子行只读展示各平台对齐/在制/待发计数；小红书冷静期标签仅绑定 `xiaohongshu` 行，绝不误挂到 `bilibili` 等独立排期平台。
+   - `premiere_schedule` 与 `inplace_schedule` 使用可横滚 `role="region" tabindex="0"` 黏性表头容器，并内置平台列与独立平台筛选工具条。

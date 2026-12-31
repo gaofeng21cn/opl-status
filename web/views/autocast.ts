@@ -52,12 +52,15 @@ export interface AutoCastPageState {
   liveStageFilter?: string | null;
   liveNodeFilter?: string | null;
   liveAccountFilter?: string | null;
+  livePlatformFilter?: string | null;
   livePendingActionFilter?: string | null;
   livePendingExpanded?: boolean;
   livePendingSearch?: string;
   expandedPendingSeriesKey?: string | null;
   selectedLiveEpisodeKey?: string | null;
   liveScheduleAccountFilter?: string | null;
+  liveSchedulePlatformFilter?: string | null;
+  liveInPlacePlatformFilter?: string | null;
   expandedScheduleDayKey?: string | null;
   liveAlertsEnabled?: boolean;
   showAllFinishedLiveEpisodes?: boolean;

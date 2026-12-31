@@ -981,9 +981,17 @@ export function buildLiveFloorSchedules(snap: AutoCastV3DashboardSnapshot): {
   const inPlaceSchedule: AutoCastLiveFloorInPlaceWave[] = (snap.schedules?.in_place || []).map((w, idx) => {
     const acctLbl = resolveV3AccountLabels(w.account_id, snap);
     const isCarousel = String(w.wave_id || "").toLowerCase().includes("carousel") || String(w.wave_title || "").includes("图文");
+    const waveIdLow = String(w.wave_id || "").toLowerCase();
+    const inferredPlat = w.platform
+      ? String(w.platform).trim().toLowerCase()
+      : waveIdLow.includes("bilibili") || String(w.wave_title || "").includes("B站")
+        ? "bilibili"
+        : "xiaohongshu";
     return {
       waveId: w.wave_id,
       order: idx + 1,
+      accountId: w.account_id,
+      platform: inferredPlat,
       accountLabel: w.account_label || acctLbl.displayName,
       accountLabelEn: w.account_label_en || acctLbl.displayNameEn,
       mediaLabel: isCarousel ? "图文" : "视频 / 封面",
@@ -1007,6 +1015,12 @@ export function buildLiveFloorSchedules(snap: AutoCastV3DashboardSnapshot): {
   });
   const premiereSchedule: AutoCastLiveFloorPremiereDay[] = (snap.schedules?.premiere || []).map((p) => {
     const acctLbl = resolveV3AccountLabels(p.account_id, snap);
+    const sHint = `${p.day_key || ""} ${p.series_summary || ""}`.toLowerCase();
+    const inferredPlat = p.platform
+      ? String(p.platform).trim().toLowerCase()
+      : sHint.includes("bilibili") || sHint.includes("b站")
+        ? "bilibili"
+        : "xiaohongshu";
     return {
       dayKey: p.day_key,
       isoDate: p.iso_date,
@@ -1014,13 +1028,14 @@ export function buildLiveFloorSchedules(snap: AutoCastV3DashboardSnapshot): {
       dateLabel: p.iso_date,
       dateLabelEn: p.iso_date,
       accountId: p.account_id,
+      platform: inferredPlat,
       accountLabel: p.account_label || acctLbl.displayName,
       accountLabelEn: p.account_label_en || acctLbl.displayNameEn,
       episodeCount: p.episode_count,
       cumulativeAfter: p.cumulative_after,
       accountTotalQueued: p.account_total_queued,
       seriesSummary: p.series_summary,
-      seriesSummaryEn: p.series_summary,
+      seriesSummaryEn: p.series_summary_en || p.series_summary,
       ...(Array.isArray(p.series_breakdown) && p.series_breakdown.length > 0
         ? { seriesBreakdown: p.series_breakdown, seriesBreakdownEn: p.series_breakdown }
         : {}),

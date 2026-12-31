@@ -29,6 +29,7 @@ import type { AutoCastPageState, AutoCastRenderCallbacks } from "../autocast.ts"
 
 import { infoTipHtml } from "./layout-state.ts";
 import { enSafe, formatAgoSec, formatStopwatchSec, getActionUiMeta, humanizeInternalTerms, resolveAccountDisplay } from "./format-helpers.ts";
+import { renderPlatformBadgeHtml, resolveXhsHoldLabel, sortPlatformIds } from "./platform-ui.ts";
 import { buildQuarantineRepairChipHtml } from "./quarantine-panel.ts";
 import { buildClusterComputeFenceSummaryHtml, parseEditionSemverTuple, compareEditionSemverTuple } from "./node-protocol-strip.ts";
 
@@ -194,6 +195,43 @@ export function buildV3StatePlanePanelHtml(
           : "",
       ];
 
+      const platRowsHtml = (() => {
+        const bp = a.by_platform;
+        if (!bp || typeof bp !== "object") return "";
+        const keys = sortPlatformIds(Object.keys(bp)).filter((pk) => {
+          const pv = bp[pk];
+          return pv && (Number(pv.total_active || 0) > 0 || Number(pv.live_pending_count || 0) > 0);
+        });
+        if (keys.length === 0) return "";
+        const wInfo = v3.warmup_status?.[a.account_id];
+        const xhsHoldLabel = resolveXhsHoldLabel(wInfo);
+        return `<div class="ac-lf-v3-acct-plats">${keys
+          .map((pk) => {
+            const pv = bp[pk]!;
+            const pLp = Number(pv.live_pending_count || 0);
+            const pPub = pv.publish_new_count ?? Number(pv.premiere_buckets?.total || 0);
+            const pSwap = pv.swap_count ?? (pLp > 0 && pPub === 0 ? pLp : Math.max(0, pLp - pPub));
+            const pAsset = Number(pv.asset_ready_count || 0);
+            const pStatParts: string[] = [];
+            if (pLp > 0) {
+              if (pPub > 0) pStatParts.push(tr(`首发 ${pPub}`, `Prem ${pPub}`));
+              if (pSwap > 0) pStatParts.push(tr(`换 ${pSwap}`, `Swap ${pSwap}`));
+              if (pPub === 0 && pSwap === 0) pStatParts.push(tr(`待同步 ${pLp}`, `Live ${pLp}`));
+            } else if (Number(pv.vault_pending_count || 0) > 0) {
+              pStatParts.push(tr(`待产 ${pv.vault_pending_count}`, `Build ${pv.vault_pending_count}`));
+            } else {
+              pStatParts.push(tr(`已对齐 ${pv.aligned_count}`, `${pv.aligned_count} aligned`));
+            }
+            if (pAsset > 0) pStatParts.push(tr(`底片 ${pAsset}`, `Assets ${pAsset}`));
+            const holdBadge =
+              pk === "xiaohongshu" && xhsHoldLabel
+                ? `<span class="ac-lf-plat-hold-tag">${esc(xhsHoldLabel)}</span>`
+                : "";
+            return `<div class="ac-lf-v3-acct-plat-row"><div class="ac-lf-v3-acct-plat-left">${renderPlatformBadgeHtml(pk, { compact: true, extraClass: "is-micro" })}${holdBadge}</div><span class="ac-lf-v3-acct-plat-nums">${esc(pStatParts.join(" · "))}</span></div>`;
+          })
+          .join("")}</div>`;
+      })();
+
       return `
         <button type="button" class="ac-lf-v3-acct-card ${isSel ? "is-selected" : ""} ${!a.conservation_ok ? "is-error" : ""}" data-lf-acct="${esc(a.account_id)}" aria-pressed="${isSel ? "true" : "false"}">
           <div class="ac-lf-v3-acct-head">
@@ -211,6 +249,7 @@ export function buildV3StatePlanePanelHtml(
           <div class="ac-progress-track">
             <div class="ac-progress-seg ac-seg-verified" style="width:${pct}%"></div>
           </div>
+          ${platRowsHtml}
           <div class="ac-lf-v3-acct-tags">
             ${actionTags || `<span class="ac-lf-mini-pill is-done">${esc(tr("全部对齐 ✓", "All aligned ✓"))}</span>`}
           </div>
@@ -351,10 +390,17 @@ export function buildV3StatePlanePanelHtml(
           <span class="ac-arch-chip ${v3.invariants_ok ? "is-healthy" : "is-error"} tabular">
             ${esc(
               v3.invariants_ok
-                ? tr(
-                    `守恒恒等 · ${cc.aligned_count} 对齐 + ${cc.vault_pending_count} 待制作 + ${cc.live_pending_count} 待同步 + ${cc.quarantined_count} 隔离 = ${cc.total_active}`,
-                    `Conserved · ${cc.aligned_count} aligned + ${cc.vault_pending_count} build + ${cc.live_pending_count} live + ${cc.quarantined_count} quarantined = ${cc.total_active}`,
-                  )
+                ? (() => {
+                    const compBl = Math.max(0, Number(cc.blocked_compliance_count || 0));
+                    const extraParts = [
+                      totalAssetReady > 0 ? tr(` + ${totalAssetReady} 底片`, ` + ${totalAssetReady} assets`) : "",
+                      compBl > 0 ? tr(` + ${compBl} 合规`, ` + ${compBl} compliance`) : "",
+                    ].join("");
+                    return tr(
+                      `守恒恒等 · ${cc.aligned_count} 对齐 + ${cc.vault_pending_count} 待制作 + ${cc.live_pending_count} 待同步 + ${cc.quarantined_count} 隔离${extraParts} = ${cc.total_active}`,
+                      `Conserved · ${cc.aligned_count} aligned + ${cc.vault_pending_count} build + ${cc.live_pending_count} live + ${cc.quarantined_count} quarantined${extraParts} = ${cc.total_active}`,
+                    );
+                  })()
                 : tr("守恒不变量异常！", "Invariant Drift!"),
             )}
           </span>

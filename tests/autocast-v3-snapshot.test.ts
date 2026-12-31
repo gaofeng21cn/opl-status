@@ -4813,4 +4813,355 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     }
     setUiLocale("zh-CN");
   });
+
+  it("renders multi-platform breakdown, independent cooldown tags, linked filters, legacy fallback, and CJK-free English", () => {
+    const nowIso = "2027-01-01T03:00:00Z";
+    const multiSnap: Record<string, unknown> = {
+      ...buildSampleV3Snapshot(),
+      generated_at: nowIso,
+      by_platform: {
+        xiaohongshu: {
+          total_active: 30,
+          aligned_count: 10,
+          asset_ready_count: 0,
+          vault_pending_count: 0,
+          live_pending_count: 20,
+          publish_new_count: 12,
+          swap_count: 8,
+          swap_video_count: 5,
+          swap_cover_count: 3,
+          quarantined_count: 0,
+          blocked_compliance_count: 0,
+          premiere_buckets: {
+            total: 12,
+            auto_scheduled: 4,
+            cooldown_frozen: 8,
+            awaiting_owner: 0,
+            held: 0,
+            platform_standby: 0,
+          },
+        },
+        bilibili: {
+          total_active: 14,
+          aligned_count: 4,
+          asset_ready_count: 6,
+          vault_pending_count: 0,
+          live_pending_count: 4,
+          publish_new_count: 4,
+          swap_count: 0,
+          quarantined_count: 0,
+          blocked_compliance_count: 0,
+          premiere_buckets: {
+            total: 4,
+            auto_scheduled: 4,
+            cooldown_frozen: 0,
+            awaiting_owner: 0,
+            held: 0,
+            platform_standby: 0,
+          },
+        },
+      },
+      premiere_buckets: {
+        total: 16,
+        auto_scheduled: 8,
+        cooldown_frozen: 8,
+        awaiting_owner: 0,
+        held: 0,
+        platform_standby: 0,
+      },
+      warmup_status: {
+        "acct-alpha": {
+          unlock_state: "cooldown_frozen",
+          cooldown_publish_until: "2027-01-05T00:00:00+08:00",
+        },
+      },
+      accounts: {
+        "acct-alpha": {
+          account_id: "acct-alpha",
+          display_name: "Alpha Studio",
+          display_name_en: "Alpha Studio",
+          total_active: 36,
+          aligned_count: 14,
+          asset_ready_count: 6,
+          vault_pending_count: 0,
+          live_pending_count: 16,
+          quarantined_count: 0,
+          blocked_compliance_count: 0,
+          conservation_ok: true,
+          action_breakdown: { none: 14, publish_new: 12, swap_video: 4 },
+          by_platform: {
+            xiaohongshu: {
+              total_active: 22,
+              aligned_count: 10,
+              vault_pending_count: 0,
+              live_pending_count: 12,
+              publish_new_count: 8,
+              swap_count: 4,
+              quarantined_count: 0,
+              blocked_compliance_count: 0,
+              premiere_buckets: {
+                total: 8,
+                auto_scheduled: 0,
+                cooldown_frozen: 8,
+                awaiting_owner: 0,
+                held: 0,
+              },
+            },
+            bilibili: {
+              total_active: 14,
+              aligned_count: 4,
+              asset_ready_count: 6,
+              vault_pending_count: 0,
+              live_pending_count: 4,
+              publish_new_count: 4,
+              swap_count: 0,
+              quarantined_count: 0,
+              blocked_compliance_count: 0,
+              premiere_buckets: {
+                total: 4,
+                auto_scheduled: 4,
+                cooldown_frozen: 0,
+                awaiting_owner: 0,
+                held: 0,
+              },
+            },
+          },
+        },
+        "acct-pro": {
+          account_id: "acct-pro",
+          display_name: "Beta Pro",
+          display_name_en: "Beta Pro",
+          total_active: 8,
+          aligned_count: 0,
+          vault_pending_count: 0,
+          live_pending_count: 8,
+          quarantined_count: 0,
+          blocked_compliance_count: 0,
+          conservation_ok: true,
+          action_breakdown: { publish_new: 4, swap_cover: 4 },
+          by_platform: {
+            xiaohongshu: {
+              total_active: 8,
+              aligned_count: 0,
+              vault_pending_count: 0,
+              live_pending_count: 8,
+              publish_new_count: 4,
+              swap_count: 4,
+              quarantined_count: 0,
+              blocked_compliance_count: 0,
+              premiere_buckets: {
+                total: 4,
+                auto_scheduled: 4,
+                cooldown_frozen: 0,
+                awaiting_owner: 0,
+                held: 0,
+              },
+            },
+          },
+        },
+      },
+      schedules: {
+        in_place: [
+          {
+            wave_id: "acct-alpha-in-place",
+            account_id: "acct-alpha",
+            platform: "xiaohongshu",
+            account_label: "Alpha Studio",
+            account_label_en: "Alpha Studio",
+            wave_title: "原位换片（视频 4）",
+            wave_title_en: "In-place swap (video 4)",
+            total: 14,
+            completed: 10,
+            ready_on_vault: 4,
+            remaining: 4,
+            status: "running",
+            eta_label: "约 1h",
+            eta_label_en: "~1h",
+          },
+          {
+            wave_id: "acct-alpha-bilibili-in-place",
+            account_id: "acct-alpha",
+            platform: "bilibili",
+            account_label: "Alpha Studio",
+            account_label_en: "Alpha Studio",
+            wave_title: "原位换片（视频 2）",
+            wave_title_en: "In-place swap (video 2)",
+            total: 6,
+            completed: 4,
+            ready_on_vault: 2,
+            remaining: 2,
+            status: "running",
+            eta_label: "约 0.5h",
+            eta_label_en: "~0.5h",
+          },
+        ],
+        premiere: [
+          {
+            day_key: "acct-alpha:bilibili:2027-01-01",
+            iso_date: "2027-01-01",
+            day_offset: 0,
+            account_id: "acct-alpha",
+            platform: "bilibili",
+            account_label: "Alpha Studio",
+            account_label_en: "Alpha Studio",
+            episode_count: 1,
+            cumulative_after: 1,
+            account_total_queued: 4,
+            series_summary: "长片系列 × 1 集",
+            series_summary_en: "Longform x 1",
+            first_episode_title: "Bili Ep 01",
+            last_episode_title: "Bili Ep 01",
+          },
+          {
+            day_key: "acct-pro:2027-01-01",
+            iso_date: "2027-01-01",
+            day_offset: 0,
+            account_id: "acct-pro",
+            platform: "xiaohongshu",
+            account_label: "Beta Pro",
+            account_label_en: "Beta Pro",
+            episode_count: 4,
+            cumulative_after: 4,
+            account_total_queued: 4,
+            series_summary: "图文系列 × 4 集",
+            series_summary_en: "Short series x 4",
+            first_episode_title: "XHS Ep 01",
+            last_episode_title: "XHS Ep 04",
+          },
+        ],
+      },
+      overview: {
+        accounts_meta: {
+          "acct-alpha": { display_name: "Alpha Studio", display_name_en: "Alpha Studio", primary_platform: "xiaohongshu" },
+          "acct-pro": { display_name: "Beta Pro", display_name_en: "Beta Pro", primary_platform: "xiaohongshu" },
+        },
+        series: [
+          {
+            account_id: "acct-alpha",
+            series_id: "s01_xhs",
+            target_platform: "xiaohongshu",
+            display_name: "XHS Series Alpha",
+            planned_count: 1,
+            sealed_count: 1,
+            live_verified_count: 0,
+            live_outdated_count: 0,
+            staged_pending_count: 1,
+            local_only_count: 0,
+            episodes: [{ id: "01", n: 1, t: "XHS First Ep", st: "staged_pending_publish", act: "publish_new" }],
+          },
+          {
+            account_id: "acct-alpha",
+            series_id: "bilibili-longform",
+            target_platform: "bilibili",
+            display_name: "Bili Longform Alpha",
+            planned_count: 1,
+            sealed_count: 1,
+            live_verified_count: 0,
+            live_outdated_count: 0,
+            staged_pending_count: 1,
+            local_only_count: 0,
+            episodes: [{ id: "bili_01", n: 1, t: "Bili Feature 01", st: "staged_pending_publish", act: "publish_new" }],
+          },
+        ],
+      },
+    };
+
+    const lf = normalizeV3SnapshotToLiveFloor(multiSnap as never, nowIso)!;
+    expect(lf.premiereSchedule?.map((p) => p.platform)).toEqual(["bilibili", "xiaohongshu"]);
+    expect(lf.inPlaceSchedule?.[0]?.platform).toBe("xiaohongshu");
+
+    const view = {
+      liveFloor: lf,
+      reconciledSeries: [
+        {
+          accountId: "acct-alpha",
+          seriesId: "s01_xhs",
+          targetPlatform: "xiaohongshu",
+          displayName: "XHS Series Alpha",
+          plannedCount: 1,
+          sealedCount: 1,
+          liveVerifiedCount: 0,
+          liveOutdatedCount: 0,
+          stagedPendingCount: 1,
+          localOnlyCount: 0,
+          episodes: [{ episodeId: "01", episodeNumber: 1, title: "XHS First Ep", stage: "staged_pending_publish", pendingAction: "publish_new" }],
+        },
+        {
+          accountId: "acct-alpha",
+          seriesId: "bilibili-longform",
+          targetPlatform: "bilibili",
+          displayName: "Bili Longform Alpha",
+          plannedCount: 1,
+          sealedCount: 1,
+          liveVerifiedCount: 0,
+          liveOutdatedCount: 0,
+          stagedPendingCount: 1,
+          localOnlyCount: 0,
+          episodes: [{ episodeId: "bili_01", episodeNumber: 1, title: "Bili Feature 01", stage: "staged_pending_publish", pendingAction: "publish_new" }],
+        },
+      ],
+    } as unknown as AutoCastView;
+
+    setUiLocale("zh-CN");
+    const zhHtml = buildAutoCastLiveFloorHtml(
+      view,
+      { view: "factory", liveAccountFilter: null } as unknown as Parameters<typeof buildAutoCastLiveFloorHtml>[1],
+    );
+    expect(zhHtml).toContain("data-lf-plat=\"xiaohongshu\"");
+    expect(zhHtml).toContain("data-lf-plat=\"bilibili\"");
+    expect(zhHtml).toContain("ac-lf-subitem-plat-row");
+    expect(zhHtml).toContain("ac-lf-v3-acct-plats");
+    expect(zhHtml).toContain("data-lf-sched-plat=\"bilibili\"");
+    expect(zhHtml).toContain("data-lf-inplace-plat=\"xiaohongshu\"");
+    expect(zhHtml).toContain("role=\"region\"");
+
+    // Cooldown pill MUST attach ONLY to Xiaohongshu row, NEVER to Bilibili row
+    const platRows = Array.from(zhHtml.matchAll(/<div class="ac-lf-v3-acct-plat-row">([\s\S]*?)<\/div>/g), (m) => m[1] || "");
+    const xhsRow = platRows.find((r) => r.includes("is-plat-xhs") && r.includes("冷静至"));
+    const biliRow = platRows.find((r) => r.includes("is-plat-bili"));
+    expect(xhsRow).toContain("冷静至 01-05");
+    expect(biliRow).toBeTruthy();
+    expect(biliRow).not.toContain("冷静至");
+
+    // Filtering by Bilibili shows only Bilibili series & schedules and auto-expands pending_queue
+    const filteredHtml = buildAutoCastLiveFloorHtml(
+      view,
+      {
+        view: "factory",
+        liveAccountFilter: null,
+        livePlatformFilter: "bilibili",
+        liveSchedulePlatformFilter: "bilibili",
+      } as unknown as Parameters<typeof buildAutoCastLiveFloorHtml>[1],
+    );
+    expect(filteredHtml).toContain("Bili Longform Alpha");
+    expect(filteredHtml).not.toContain("XHS Series Alpha");
+    expect(filteredHtml).toContain("长片系列 × 1 集");
+    expect(filteredHtml).not.toContain("图文系列 × 4 集");
+
+    // English locale parity: zero CJK in multi-platform UI badges/toolbars/summary
+    setUiLocale("en");
+    const enHtml = buildAutoCastLiveFloorHtml(
+      view,
+      { view: "factory", liveAccountFilter: null } as unknown as Parameters<typeof buildAutoCastLiveFloorHtml>[1],
+    );
+    const platChips = Array.from(enHtml.matchAll(/class="ac-plat-chip[^"]*"[^>]*>([\s\S]*?)<\/button>/g), (m) => m[1] || "");
+    expect(platChips.length).toBeGreaterThanOrEqual(2);
+    for (const chip of platChips) {
+      expect(/[\u4e00-\u9fff]/.test(chip)).toBe(false);
+    }
+    expect(enHtml).toContain("Longform x 1");
+    expect(enHtml).toContain(" | ");
+    expect(enHtml).not.toContain(" ｜ ");
+    setUiLocale("zh-CN");
+
+    // Legacy snapshot fallback without by_platform or platform on schedules
+    const legacySnap = buildSampleV3Snapshot();
+    const legacyLf = normalizeV3SnapshotToLiveFloor(legacySnap as never, nowIso)!;
+    expect(() =>
+      buildAutoCastLiveFloorHtml(
+        { liveFloor: legacyLf, reconciledSeries: [] } as unknown as AutoCastView,
+        { view: "factory", liveAccountFilter: null } as unknown as Parameters<typeof buildAutoCastLiveFloorHtml>[1],
+      ),
+    ).not.toThrow();
+  });
 });

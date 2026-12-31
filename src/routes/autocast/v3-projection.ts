@@ -396,6 +396,7 @@ export function projectV3AutoCastView(
       accountId: s.account_id,
       accountName: am?.display_name || s.account_id,
       accountNameEn: am?.display_name_en || am?.display_name || s.account_id,
+      targetPlatform: s.target_platform || (s.series_id === "bilibili-longform" ? "bilibili" : am?.primary_platform || "xiaohongshu"),
       engineId: s.engine_id || "opl-autocast",
       mediaKind: s.media_kind || "video",
       topicDomainId: s.topic_domain_id || "general_content",
