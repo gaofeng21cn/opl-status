@@ -1463,6 +1463,7 @@ export interface AutoCastReconciledSeries {
   accountId?: string;
   accountName?: string;
   accountNameEn?: string;
+  targetPlatform?: string;
   channelId?: string;
   engineId?: string;
   mediaKind?: AutoCastMediaKind;
@@ -1899,6 +1900,7 @@ export interface AutoCastLiveFloorPremiereDay {
   dateLabel: string;
   dateLabelEn?: string;
   accountId: string;
+  platform?: string;
   accountLabel: string;
   accountLabelEn?: string;
   episodeCount: number;
@@ -1917,6 +1919,8 @@ export interface AutoCastLiveFloorPremiereDay {
 export interface AutoCastLiveFloorInPlaceWave {
   waveId: string;
   order: number;
+  accountId?: string;
+  platform?: string;
   accountLabel: string;
   accountLabelEn?: string;
   mediaLabel: string;
@@ -1979,6 +1983,7 @@ export interface AutoCastV3PremiereBuckets {
   cooldown_frozen: number;
   awaiting_owner: number;
   held: number;
+  platform_standby?: number;
 }
 
 export interface AutoCastV3ConservationCheck {
@@ -1993,6 +1998,27 @@ export interface AutoCastV3ConservationCheck {
   sum_partitions: number;
   zero_duplicate_active_leases: boolean;
   ok: boolean;
+}
+
+export interface AutoCastV3PlatformBreakdown {
+  total_active: number;
+  aligned_count: number;
+  asset_ready_count?: number;
+  vault_pending_count: number;
+  live_pending_count: number;
+  publish_new_count?: number;
+  swap_count?: number;
+  swap_video_count?: number;
+  swap_cover_count?: number;
+  swap_copy_count?: number;
+  swap_carousel_count?: number;
+  republish_deleted_count?: number;
+  quarantined_count?: number;
+  blocked_compliance_count?: number;
+  blocked_edit_cap_review_count?: number;
+  blocked_takedown_review_count?: number;
+  today_new_publish_count?: number;
+  premiere_buckets?: AutoCastV3PremiereBuckets;
 }
 
 export interface AutoCastV3AccountBreakdown {
@@ -2015,6 +2041,7 @@ export interface AutoCastV3AccountBreakdown {
   quarantined_count: number;
   blocked_compliance_count: number;
   conservation_ok: boolean;
+  by_platform?: Record<string, AutoCastV3PlatformBreakdown>;
   action_breakdown: Record<string, number>;
   premiere_buckets?: AutoCastV3PremiereBuckets;
 }
@@ -2108,6 +2135,7 @@ export interface AutoCastV3Schedules {
   in_place?: Array<{
     wave_id: string;
     account_id: string;
+    platform?: string;
     account_label: string;
     account_label_en?: string;
     wave_title: string;
@@ -2125,12 +2153,14 @@ export interface AutoCastV3Schedules {
     iso_date: string;
     day_offset: number;
     account_id: string;
+    platform?: string;
     account_label: string;
     account_label_en?: string;
     episode_count: number;
     cumulative_after: number;
     account_total_queued: number;
     series_summary: string;
+    series_summary_en?: string;
     series_breakdown?: string[];
     first_episode_title: string;
     last_episode_title: string;
@@ -2140,6 +2170,7 @@ export interface AutoCastV3Schedules {
 export interface AutoCastV3OverviewSeriesItem {
   account_id: string;
   series_id: string;
+  target_platform?: string;
   display_name: string;
   edition_label?: string | null;
   edition_label_en?: string | null;
@@ -2601,6 +2632,7 @@ export interface AutoCastV3DashboardSnapshot {
   overview?: AutoCastV3Overview;
   edition_telemetry?: AutoCastV3EditionTelemetry | null;
   conservation_check: AutoCastV3ConservationCheck;
+  by_platform?: Record<string, AutoCastV3PlatformBreakdown>;
   premiere_buckets?: AutoCastV3PremiereBuckets;
   queue_depth: {
     vault_pending: number;

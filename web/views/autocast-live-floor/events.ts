@@ -120,6 +120,27 @@ export function bindAutoCastLiveFloorEvents(
     });
   });
 
+  root.querySelectorAll<HTMLButtonElement>("[data-lf-plat]").forEach((btn) => {
+    btn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (isInfoBtnTarget(ev)) return;
+      const plat = btn.dataset.lfPlat || "";
+      const next = !plat || state.livePlatformFilter === plat ? null : plat;
+      state.livePlatformFilter = next;
+      state.liveSchedulePlatformFilter = next;
+      state.liveInPlacePlatformFilter = next;
+      callbacks.onStateChange();
+    });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-lf-inplace-plat]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const plat = btn.dataset.lfInplacePlat || "";
+      state.liveInPlacePlatformFilter = !plat || state.liveInPlacePlatformFilter === plat ? null : plat;
+      callbacks.onStateChange();
+    });
+  });
+
   root.querySelectorAll<HTMLButtonElement>("[data-lf-pend-act]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const act = btn.dataset.lfPendAct || "";
@@ -161,6 +182,9 @@ export function bindAutoCastLiveFloorEvents(
     state.liveStageFilter = null;
     state.liveNodeFilter = null;
     state.liveAccountFilter = null;
+    state.livePlatformFilter = null;
+    state.liveSchedulePlatformFilter = null;
+    state.liveInPlacePlatformFilter = null;
     state.livePendingActionFilter = null;
     state.livePendingSearch = "";
     state.liveRepairFilter = null;
@@ -501,6 +525,14 @@ export function bindAutoCastLiveFloorEvents(
     btn.addEventListener("click", () => {
       const acct = btn.dataset.lfSchedAcct || "";
       state.liveScheduleAccountFilter = acct || null;
+      callbacks.onStateChange();
+    });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-lf-sched-plat]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const plat = btn.dataset.lfSchedPlat || "";
+      state.liveSchedulePlatformFilter = !plat || state.liveSchedulePlatformFilter === plat ? null : plat;
       callbacks.onStateChange();
     });
   });

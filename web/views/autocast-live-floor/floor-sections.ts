@@ -93,6 +93,17 @@ import {
   resolveRepairCategoryLabel,
 } from "./quarantine-panel.ts";
 import { buildPendingQueueDrilldownHtml, resolveEpisodePendingAction } from "./pending-queue-panel.ts";
+import {
+  collectPlatformBreakdownByPlatform,
+  formatPlatformBucketTooltip,
+  getPlatformUiMeta,
+  inferSchedulePlatform,
+  normalizePlatformId,
+  renderPlatformBadgeHtml,
+  renderPlatformFilterChipHtml,
+  resolveXhsHoldLabel,
+  sortPlatformIds,
+} from "./platform-ui.ts";
 import { buildPublishHoldsBannerHtml, buildQuietGuardrailChipHtml, isV3MaintenancePauseActive } from "../autocast-holds-panel.ts";
 import { readLocalReviewConsoleBaseUrl, renderEpisodeReviewActionLinksHtml } from "../../shared/local-review-console.ts";
 
@@ -516,8 +527,11 @@ export function buildAutoCastLiveFloorHtml(
           <div class="ac-progress-seg ac-seg-verified" style="width:${remakePct.toFixed(1)}%"></div>
           <div class="ac-progress-seg ac-seg-danger ${remakeQuarantinedPct < 1.8 ? "is-min-visible" : ""}" style="width:${remakeQuarantinedPct.toFixed(1)}%" title="${esc(tr(`隔离异常 ${remakeQuarantined} 集`, `Quarantined: ${remakeQuarantined}`))}"></div>
         </div>`
-            : `<div class="ac-progress-track">
-          <div class="ac-progress-seg ac-seg-verified" style="width:${remakePct.toFixed(1)}%"></div>
+            : `<div class="ac-progress-block">
+          <div class="ac-progress-track">
+            <div class="ac-progress-seg ac-seg-verified" style="width:${remakePct.toFixed(1)}%"></div>
+          </div>
+          <div class="ac-progress-legend tabular"><span class="ac-seg-legend-item"><i class="ac-seg-dot ac-seg-verified" aria-hidden="true"></i>${esc(wl.remake.remaining === 0 ? tr("母版 100% 就绪", "100% vaulted") : tr(`已完成 ${remakePct.toFixed(0)}%`, `${remakePct.toFixed(0)}% vaulted`))}</span></div>
         </div>`
         }
         ${renderSubItemsList(
@@ -589,10 +603,30 @@ export function buildAutoCastLiveFloorHtml(
         <div class="ac-lf-eta-row">
           <span class="ac-lf-eta-pill" data-tip-body="${esc(inplaceEtaFull)}">${esc(compactEtaText(inplaceEtaFull))}</span>
         </div>
-        <div class="ac-progress-track">
-          <div class="ac-progress-seg ac-seg-verified" style="width:${inplacePct.toFixed(1)}%"></div>
-          <div class="ac-progress-seg ac-seg-outdated" style="width:${inplaceReadyPct.toFixed(1)}%"></div>
+        <div class="ac-progress-block">
+          <div class="ac-progress-track">
+            <div class="ac-progress-seg ac-seg-verified" style="width:${inplacePct.toFixed(1)}%"></div>
+            <div class="ac-progress-seg ac-seg-outdated" style="width:${inplaceReadyPct.toFixed(1)}%"></div>
+          </div>
+          <div class="ac-progress-legend tabular">
+            <span class="ac-seg-legend-item"><i class="ac-seg-dot ac-seg-verified" aria-hidden="true"></i>${esc(tr(`已换 ${wl.inPlaceUpdate.completed}`, `${wl.inPlaceUpdate.completed} swapped`))}</span>
+            ${wl.inPlaceUpdate.readyOnVault > 0 ? `<span class="ac-seg-legend-item"><i class="ac-seg-dot ac-seg-outdated" aria-hidden="true"></i>${esc(tr(`待换 ${wl.inPlaceUpdate.readyOnVault}`, `${wl.inPlaceUpdate.readyOnVault} ready`))}</span>` : ""}
+          </div>
         </div>
+        <div class="ac-lf-work-card-foot">
+        ${(() => {
+          const pRows = collectPlatformBreakdownByPlatform(lf.v3Snapshot).filter((m) => m.swapCount > 0);
+          if (pRows.length === 0) return "";
+          const activeP = state.livePlatformFilter ? normalizePlatformId(state.livePlatformFilter) : null;
+          return `<div class="ac-lf-plat-strip" role="group" aria-label="${esc(tr("按平台筛选换新任务", "Filter swaps by platform"))}">${pRows
+            .map((m) =>
+              renderPlatformFilterChipHtml(m.platformId, m.swapCount, activeP === m.platformId, {
+                attrName: "data-lf-plat",
+                title: tr(`${getPlatformUiMeta(m.platformId).label} 待换新 ${m.swapCount} 篇`, `${getPlatformUiMeta(m.platformId).label} ${m.swapCount} pending swaps`),
+              }),
+            )
+            .join("")}</div>`;
+        })()}
         ${renderSubItemsList(
           wl.inPlaceUpdate.subItems,
           wl.inPlaceUpdate.subItemsEn,
@@ -602,6 +636,7 @@ export function buildAutoCastLiveFloorHtml(
           ],
           [`Ready on NAS: ${wl.inPlaceUpdate.readyOnVault}`, `Remaining: ${wl.inPlaceUpdate.remaining}`],
         )}
+        </div>
       </article>
 
       ${(() => {
@@ -646,6 +681,67 @@ export function buildAutoCastLiveFloorHtml(
         const pbAria = hasPb
           ? tr(`待首发分桶：${pbAriaParts.join("，")}`, `Premiere buckets: ${pbAriaParts.join(", ")}`)
           : "";
+        const premPlatformTotals = collectPlatformBreakdownByPlatform(lf.v3Snapshot).filter(
+          (m) => m.publishNewCount > 0,
+        );
+        const activePremPlat = state.livePlatformFilter ? normalizePlatformId(state.livePlatformFilter) : null;
+        const premPlatStripHtml =
+          premPlatformTotals.length > 0
+            ? `<div class="ac-lf-plat-strip" role="group" aria-label="${esc(tr("按平台筛选待首发任务", "Filter premieres by platform"))}">${premPlatformTotals
+                .map((m) =>
+                  renderPlatformFilterChipHtml(m.platformId, m.publishNewCount, activePremPlat === m.platformId, {
+                    attrName: "data-lf-plat",
+                    title: formatPlatformBucketTooltip(m),
+                  }),
+                )
+                .join("")}</div>`
+            : "";
+        const premMultiPlatSubItemsHtml = (() => {
+          if (!isV3Floor || !lf.v3Snapshot?.accounts) return "";
+          const acctsWithPub = Object.values(lf.v3Snapshot.accounts).filter(
+            (a) => Number(a.action_breakdown?.publish_new || 0) > 0,
+          );
+          const hasAnyMulti = acctsWithPub.some(
+            (a) => Object.keys(a.by_platform || {}).filter((pk) => Number(a.by_platform?.[pk]?.publish_new_count ?? a.by_platform?.[pk]?.premiere_buckets?.total ?? 0) > 0).length >= 2,
+          );
+          if (!hasAnyMulti) return "";
+          return `<div class="ac-lf-subitems">${acctsWithPub
+            .map((a) => {
+              const disp = resolveAccountDisplay(ac, lf.v3Snapshot!, a.account_id);
+              const bp = a.by_platform || {};
+              const wInfo = lf.v3Snapshot!.warmup_status?.[a.account_id];
+              const xhsHoldLabel = resolveXhsHoldLabel(wInfo);
+              const platIds = sortPlatformIds(Object.keys(bp)).filter((pk) => {
+                const pv = bp[pk];
+                return pv && Number(pv.publish_new_count ?? pv.premiere_buckets?.total ?? 0) > 0;
+              });
+              if (platIds.length === 0) {
+                const cnt = Number(a.action_breakdown?.publish_new || 0);
+                return `<div class="ac-lf-subitem-plat-row"><span class="ac-lf-subitem-plat-name">${esc(disp.label)}</span><span class="tabular">${esc(tr(`${cnt} 集`, `${cnt} eps`))}</span></div>`;
+              }
+              const pills = platIds
+                .map((pk) => {
+                  const pv = bp[pk]!;
+                  const cnt = Number(pv.publish_new_count ?? pv.premiere_buckets?.total ?? 0);
+                  const unapp = Number(pv.premiere_buckets?.awaiting_owner || 0);
+                  const isCool = pk === "xiaohongshu" && Boolean(xhsHoldLabel);
+                  const tipParts = [
+                    tr(`${getPlatformUiMeta(pk).label} 待首发 ${cnt} 集`, `${getPlatformUiMeta(pk).label} ${cnt} queued`),
+                    isCool ? xhsHoldLabel : "",
+                    unapp > 0 ? tr(`未放行 ${unapp}`, `${unapp} unapproved`) : "",
+                  ].filter(Boolean);
+                  return renderPlatformBadgeHtml(pk, {
+                    count: cnt,
+                    compact: true,
+                    extraClass: `is-micro${isCool ? " is-micro-warn" : ""}`,
+                    title: tipParts.join(" · "),
+                  });
+                })
+                .join("");
+              return `<div class="ac-lf-subitem-plat-row"><span class="ac-lf-subitem-plat-name">${esc(disp.label)}</span><span class="ac-lf-subitem-plat-pills">${pills}</span></div>`;
+            })
+            .join("")}</div>`;
+        })();
         return `
       <article role="button" tabindex="0" class="ac-lf-work-card is-newpub ${activeCat === "new_publish" ? "is-selected" : ""}" data-lf-cat="new_publish" aria-pressed="${activeCat === "new_publish" ? "true" : "false"}">
         <div class="ac-kpi-head">
@@ -694,12 +790,15 @@ export function buildAutoCastLiveFloorHtml(
           <div class="ac-progress-seg ac-seg-local" style="width:${todayPubPct.toFixed(1)}%"></div>
         </div>`
         }
-        ${renderSubItemsList(
+        <div class="ac-lf-work-card-foot">
+        ${premPlatStripHtml}
+        ${premMultiPlatSubItemsHtml || renderSubItemsList(
           wl.newPublish.subItems,
           wl.newPublish.subItemsEn,
           [tr(`单号日配额：${wl.newPublish.dailyQuotaPerAccount} 条/天`, `Per-account cap: ${wl.newPublish.dailyQuotaPerAccount}/day`)],
           [`Per-account cap: ${wl.newPublish.dailyQuotaPerAccount}/day`],
         )}
+        </div>
       </article>`;
       })()}
     </section>
@@ -709,8 +808,9 @@ export function buildAutoCastLiveFloorHtml(
   const activeStage = state.liveStageFilter || null;
   const activeNode = state.liveNodeFilter || null;
   const activeAcct = state.liveAccountFilter || null;
+  const activePlat = state.livePlatformFilter ? normalizePlatformId(state.livePlatformFilter) : null;
   const activePendAct = state.livePendingActionFilter || null;
-  const hasFilter = Boolean(activeCat || activeStage || activeNode || activeAcct || activePendAct);
+  const hasFilter = Boolean(activeCat || activeStage || activeNode || activeAcct || activePlat || activePendAct);
   const stageCount = Math.max(1, lf.stages.length);
   const preprodStages = lf.stages.filter((s) => s.phase === "preprod");
   const prodStages = lf.stages.filter((s) => s.phase === "production");
@@ -949,6 +1049,7 @@ export function buildAutoCastLiveFloorHtml(
         <div class="ac-scope-tags">
           <strong>${esc(tr("当前只看：", "Filtering by:"))}</strong>
           ${activeAcctLabel ? `<span class="badge badge-ok">${esc(activeAcctLabel)}</span>` : ""}
+          ${activePlat ? renderPlatformBadgeHtml(activePlat, { compact: false }) : ""}
           ${activeCat ? `<span class="badge badge-ok">${esc(categoryMeta(activeCat as AutoCastLiveFloorCategory).label)}</span>` : ""}
           ${activeStage ? `<span class="badge badge-ok">${esc(friendlyStageName(activeStage, null, null, lf.stages))}</span>` : ""}
           ${activePendAct ? `<span class="badge badge-ok">${esc(getActionUiMeta(activePendAct).label)}</span>` : ""}
@@ -1480,17 +1581,21 @@ export function buildAutoCastLiveFloorHtml(
     </section>
   `;
 
-  // Dual Schedule Section: Premiere Daily-50 Schedule (Including Today's Active Batch!) + In-Place Waves
+  // Dual Schedule Section: Premiere Daily Schedule (Platform-Separated!) + In-Place Waves
   const premRows: AutoCastLiveFloorPremiereDay[] = lf.premiereSchedule ?? [];
   const inplaceWaves: AutoCastLiveFloorInPlaceWave[] = lf.inPlaceSchedule ?? [];
   const schedAcctFilter = state.liveScheduleAccountFilter || "";
-  const filteredPremRows = schedAcctFilter
-    ? premRows.filter((r) => r.accountId === schedAcctFilter)
-    : premRows;
+  const schedPlatFilter = state.liveSchedulePlatformFilter
+    ? normalizePlatformId(state.liveSchedulePlatformFilter)
+    : "";
+  const premPlatCounts = new Map<string, number>();
   const schedAcctGroups = new Map<string, { id: string; label: string; count: number }>();
   let totalPremCount = 0;
   for (const r of premRows) {
+    const rPlat = inferSchedulePlatform(r.platform, `${r.dayKey} ${r.seriesSummary}`);
+    premPlatCounts.set(rPlat, (premPlatCounts.get(rPlat) || 0) + r.episodeCount);
     totalPremCount += r.episodeCount;
+    if (schedPlatFilter && rPlat !== schedPlatFilter) continue;
     const prev = schedAcctGroups.get(r.accountId);
     const lbl = enSafe(r.accountLabel, r.accountLabelEn, resolveAccountDisplay(ac, lf.v3Snapshot, r.accountId).label);
     if (prev) {
@@ -1499,8 +1604,29 @@ export function buildAutoCastLiveFloorHtml(
       schedAcctGroups.set(r.accountId, { id: r.accountId, label: lbl, count: r.episodeCount });
     }
   }
+  const filteredPremRows = premRows.filter((r) => {
+    const rPlat = inferSchedulePlatform(r.platform, `${r.dayKey} ${r.seriesSummary}`);
+    if (schedPlatFilter && rPlat !== schedPlatFilter) return false;
+    if (schedAcctFilter && r.accountId !== schedAcctFilter) return false;
+    return true;
+  });
+  const orderedPremPlats = sortPlatformIds(premPlatCounts.keys());
+  const schedPlatButtonsHtml =
+    orderedPremPlats.length >= 2 || schedPlatFilter
+      ? `<div class="ac-lf-toolbar-group" role="group" aria-label="${esc(tr("按发布平台筛选排期", "Filter schedule by platform"))}">
+          <button type="button" class="btn btn-sm ${schedPlatFilter === "" ? "is-active-filter" : ""}" data-lf-sched-plat="">${esc(tr(`全平台 (${totalPremCount} 集)`, `All (${totalPremCount} eps)`))}</button>
+          ${orderedPremPlats
+            .map((pid) =>
+              renderPlatformFilterChipHtml(pid, premPlatCounts.get(pid) || 0, schedPlatFilter === pid, {
+                attrName: "data-lf-sched-plat",
+              }),
+            )
+            .join("")}
+        </div>`
+      : "";
+  const schedAcctTotal = [...schedAcctGroups.values()].reduce((acc, g) => acc + g.count, 0);
   const schedFilterButtonsHtml = [
-    `<button type="button" class="btn btn-sm ${schedAcctFilter === "" ? "is-active-filter" : ""}" data-lf-sched-acct="">${esc(tr(`全部 (${totalPremCount})`, `All (${totalPremCount})`))}</button>`,
+    `<button type="button" class="btn btn-sm ${schedAcctFilter === "" ? "is-active-filter" : ""}" data-lf-sched-acct="">${esc(tr(`全部账号 (${schedAcctTotal})`, `All Accts (${schedAcctTotal})`))}</button>`,
     ...[...schedAcctGroups.values()].map(
       (g) =>
         `<button type="button" class="btn btn-sm ${schedAcctFilter === g.id ? "is-active-filter" : ""}" data-lf-sched-acct="${esc(g.id)}">${esc(g.label)} (${g.count})</button>`,
@@ -1514,31 +1640,35 @@ export function buildAutoCastLiveFloorHtml(
       <section class="section-card ac-lf-section" aria-label="${esc(tr("新片首发每日排期表", "Daily Premiere Schedule Table"))}">
         <div class="ac-lf-sched-head" style="margin-bottom:10px">
           <h2 style="margin:0;display:inline-flex;align-items:center;gap:6px">
-            <span>${esc(tr(`新片首发每日排期表（共 ${totalPremCount} 集）`, `New Episode Premiere Daily Schedule (${totalPremCount} Queued)`))}</span>
-            ${infoTipHtml(tr("自动首发排期说明", "Daily-50 Premiere Schedule"), [
-              tr("若当日 50 条配额尚未发满，首行实时列出今日剩余待续发剧集；其余储备按每账号每日 50 条上限排入明晚起 00:06 自动连发日程。", "When today's 50-episode cap is still active, row 1 lists today's remaining batch; subsequent batches roll out automatically at 00:06:30 CST daily."),
+            <span>${esc(tr(`新片首发每日排期表（窗口 ${totalPremCount} 集）`, `New Episode Premiere Daily Schedule (${totalPremCount} eps window)`))}</span>
+            ${infoTipHtml(tr("分平台独立排期说明", "Per-Platform Premiere Schedule"), [
+              tr("小红书与 B 站等平台各自读取独立日更配额与冷静期（小红书冷静期不影响 B 站每日 1 支定时日更），绝不混排。", "Each platform uses its own daily quota and cooldown window independently (e.g. Bilibili 1/day never shares RedNote cooldowns)."),
               tr("点击任意一行可展开当天完整系列清单。", "Click any row to expand the full series breakdown for that day."),
             ])}
           </h2>
-          <div class="ac-lf-sched-toolbar" role="tablist" aria-label="${esc(tr("按账号筛选排期", "Filter schedule by account"))}">
-            ${schedFilterButtonsHtml}
+          <div class="ac-lf-toolbar-controls">
+            ${schedPlatButtonsHtml}
+            <div class="ac-lf-toolbar-group ac-lf-sched-toolbar" role="group" aria-label="${esc(tr("按账号筛选排期", "Filter schedule by account"))}">
+              ${schedFilterButtonsHtml}
+            </div>
           </div>
         </div>
-        <div class="ac-table-wrap">
+        <div class="ac-table-wrap" tabindex="0" role="region" aria-label="${esc(tr("新片首发每日排期表", "Daily Premiere Schedule Table"))}">
           <table class="ac-table">
             <thead>
               <tr>
                 <th>${esc(tr("发布日期", "Date & Window"))}</th>
-                <th>${esc(tr("账号", "Account"))}</th>
+                <th>${esc(tr("平台 / 账号", "Platform / Account"))}</th>
                 <th>${esc(tr("当日 / 累计", "Batch / Cumulative"))}</th>
                 <th>${esc(tr("涵盖系列（点击展开）", "Series Included (Click to Expand)"))}</th>
-                <th>${esc(tr("首末剧集", "First & Last Episode"))}</th>
+                <th style="text-align:left">${esc(tr("首末剧集", "First & Last Episode"))}</th>
               </tr>
             </thead>
             <tbody>
               ${filteredPremRows
                 .map((row) => {
                   const isExp = state.expandedScheduleDayKey === row.dayKey;
+                  const rPlat = inferSchedulePlatform(row.platform, `${row.dayKey} ${row.seriesSummary}`);
                   const dLabel = enSafe(row.dateLabel, row.dateLabelEn, row.isoDate);
                   const aLabel = enSafe(row.accountLabel, row.accountLabelEn, row.accountId);
                   const sSum = compactDisplayTitle(enSafe(row.seriesSummary, row.seriesSummaryEn, ""));
@@ -1562,7 +1692,12 @@ export function buildAutoCastLiveFloorHtml(
                           <strong>${esc(dLabel)}</strong>
                         </div>
                       </td>
-                      <td style="white-space:nowrap"><span class="ac-mini-tag">${esc(aLabel)}</span></td>
+                      <td style="white-space:nowrap">
+                        <div class="ac-lf-sched-acct-cell">
+                          ${renderPlatformBadgeHtml(rPlat, { compact: true, extraClass: "is-micro" })}
+                          <span class="ac-mini-tag">${esc(aLabel)}</span>
+                        </div>
+                      </td>
                       <td style="min-width:140px">
                         <div class="tabular" style="font-size:12px;font-weight:700">${esc(
                           isTodayActive
@@ -1574,9 +1709,9 @@ export function buildAutoCastLiveFloorHtml(
                         </div>
                       </td>
                       <td>
-                        <div class="ac-lf-clamp-1" style="max-width:380px" data-tip-body="${esc(sSum)}">${esc(sSum)}</div>
+                        <div class="ac-lf-clamp-2" style="max-width:480px" data-tip-body="${esc(sSum)}" title="${esc(sSum)}">${esc(sSum)}</div>
                       </td>
-                      <td>
+                      <td style="text-align:left">
                         <div class="ac-lf-sched-ep-pair">
                           <div class="ac-kpi-sub ac-lf-clamp-1" data-tip-body="${esc(fEp)}"><strong>${esc(tr("首：", "1st: "))}</strong>${esc(fEp)}</div>
                           ${row.episodeCount > 1 ? `<div class="ac-kpi-sub ac-lf-clamp-1" data-tip-body="${esc(lEp)}"><strong>${esc(tr("末：", "Last: "))}</strong>${esc(lEp)}</div>` : ""}
@@ -1594,6 +1729,32 @@ export function buildAutoCastLiveFloorHtml(
       `
       : "";
 
+  const inplacePlatFilter = state.liveInPlacePlatformFilter
+    ? normalizePlatformId(state.liveInPlacePlatformFilter)
+    : "";
+  const inplacePlatCounts = new Map<string, number>();
+  for (const w of inplaceWaves) {
+    const wp = inferSchedulePlatform(w.platform, `${w.waveId} ${w.waveTitle}`);
+    inplacePlatCounts.set(wp, (inplacePlatCounts.get(wp) || 0) + 1);
+  }
+  const orderedInplacePlats = sortPlatformIds(inplacePlatCounts.keys());
+  const filteredInplaceWaves = inplacePlatFilter
+    ? inplaceWaves.filter((w) => inferSchedulePlatform(w.platform, `${w.waveId} ${w.waveTitle}`) === inplacePlatFilter)
+    : inplaceWaves;
+  const inplacePlatToolbarHtml =
+    orderedInplacePlats.length >= 2 || inplacePlatFilter
+      ? `<div class="ac-lf-toolbar-group" role="group" aria-label="${esc(tr("按发布平台筛选换新波次", "Filter swap waves by platform"))}">
+          <button type="button" class="btn btn-sm ${inplacePlatFilter === "" ? "is-active-filter" : ""}" data-lf-inplace-plat="">${esc(tr(`全平台 (${inplaceWaves.length})`, `All (${inplaceWaves.length})`))}</button>
+          ${orderedInplacePlats
+            .map((pid) =>
+              renderPlatformFilterChipHtml(pid, inplacePlatCounts.get(pid) || 0, inplacePlatFilter === pid, {
+                attrName: "data-lf-inplace-plat",
+              }),
+            )
+            .join("")}
+        </div>`
+      : "";
+
   const inPlaceScheduleHtml =
     inplaceWaves.length > 0
       ? `
@@ -1606,25 +1767,29 @@ export function buildAutoCastLiveFloorHtml(
               tr("遵循「全部已发视频优先换完 → 历史图文接力」顺序自动推进。", "Executes All-Videos-First replacement before draining sealed carousels."),
             ])}
           </h2>
-          <div class="ac-lf-inline-legend">
-            <span><i class="ac-legend-dot ac-seg-verified"></i>${esc(tr("已换完", "Swapped"))}</span>
-            <span><i class="ac-legend-dot ac-seg-ready"></i>${esc(tr("NAS 就绪待换", "Ready on NAS"))}</span>
+          <div class="ac-lf-toolbar-controls">
+            ${inplacePlatToolbarHtml}
+            <div class="ac-lf-inline-legend">
+              <span><i class="ac-legend-dot ac-seg-verified"></i>${esc(tr("已换完", "Swapped"))}</span>
+              <span><i class="ac-legend-dot ac-seg-ready"></i>${esc(tr("NAS 就绪待换", "Ready on NAS"))}</span>
+            </div>
           </div>
         </div>
-        <div class="ac-table-wrap">
+        <div class="ac-table-wrap" tabindex="0" role="region" aria-label="${esc(tr("已发旧帖原位换新排期表", "In-Place Note Replacement Schedule Table"))}">
           <table class="ac-table">
             <thead>
               <tr>
                 <th>${esc(tr("换新波次", "Replacement Wave"))}</th>
-                <th>${esc(tr("账号 / 形态", "Account / Media"))}</th>
+                <th>${esc(tr("平台 / 账号 / 形态", "Platform / Account / Media"))}</th>
                 <th>${esc(tr("已换 + 就绪 / 总数", "Swapped + Ready / Total"))}</th>
                 <th>${esc(tr("状态", "Status"))}</th>
                 <th>${esc(tr("预计完成 / 工作站", "Est. Finish / Workstation"))}</th>
               </tr>
             </thead>
             <tbody>
-              ${inplaceWaves
+              ${filteredInplaceWaves
                 .map((w) => {
+                  const wPlat = inferSchedulePlatform(w.platform, `${w.waveId} ${w.waveTitle}`);
                   const wTitle = enSafe(w.waveTitle, w.waveTitleEn, w.waveId);
                   const wTitleShort = wTitle
                     .replace(/\s*\uff08[^)\uff09]*\uff09/g, "")
@@ -1664,8 +1829,11 @@ export function buildAutoCastLiveFloorHtml(
                         ${wSum ? `<div class="ac-kpi-sub ac-lf-clamp-1 ac-lf-wave-sub" style="margin-top:2px" data-tip-body="${esc(wSum)}">${esc(wSum)}</div>` : ""}
                       </td>
                       <td style="white-space:nowrap">
-                        <span class="ac-mini-tag">${esc(aLab)}</span>
-                        <span class="ac-mini-tag is-workshop" style="margin-left:4px">${esc(mLab)}</span>
+                        <div class="ac-lf-sched-acct-cell">
+                          ${renderPlatformBadgeHtml(wPlat, { compact: true, extraClass: "is-micro" })}
+                          <span class="ac-mini-tag">${esc(aLab)}</span>
+                          <span class="ac-mini-tag is-workshop">${esc(mLab)}</span>
+                        </div>
                       </td>
                       <td style="min-width:155px;white-space:nowrap">
                         <div class="tabular" style="font-size:12px;font-weight:600">
@@ -1798,7 +1966,10 @@ export function buildAutoCastLiveFloorHtml(
     .filter(Boolean)
     .join("");
   const pbSummary = lf.v3Snapshot?.premiere_buckets;
-  const premiereCardSummary =
+  const premPlatSummaryParts = collectPlatformBreakdownByPlatform(lf.v3Snapshot)
+    .filter((m) => m.publishNewCount > 0)
+    .map((m) => `${getPlatformUiMeta(m.platformId).shortLabel} ${m.publishNewCount}`);
+  const premBucketSummaryText =
     pbSummary && typeof pbSummary.total === "number"
       ? [
           tr(`${Number(pbSummary.auto_scheduled || 0)} 自动`, `${Number(pbSummary.auto_scheduled || 0)} auto`),
@@ -1815,6 +1986,10 @@ export function buildAutoCastLiveFloorHtml(
           .filter(Boolean)
           .join(" · ")
       : tr(`${totalPremCount} 集待发`, `${totalPremCount} queued`);
+  const premiereCardSummary =
+    premPlatSummaryParts.length > 0
+      ? `${premBucketSummaryText}${tr(" ｜ ", " | ")}${premPlatSummaryParts.join(" · ")}`
+      : premBucketSummaryText;
   const cardRegistry = new Map<FactoryCardId, FactoryDeckCardItem>();
   cardRegistry.set("alerts", {
     id: "alerts",
@@ -1920,6 +2095,7 @@ export function buildAutoCastLiveFloorHtml(
       bodyHtml: pendingQueueSectionHtml,
       forceExpanded: Boolean(
         state.livePendingActionFilter ||
+          state.livePlatformFilter ||
           state.livePendingExpanded ||
           (state.livePendingSearch || "").trim(),
       ),

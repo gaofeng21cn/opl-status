@@ -14,6 +14,14 @@ import type { AutoCastPageState } from "../autocast.ts";
 
 import { enSafe, getActionUiMeta, resolveAccountDisplay } from "./format-helpers.ts";
 import { infoTipHtml } from "./layout-state.ts";
+import {
+  getPlatformUiMeta,
+  inferSeriesPlatform,
+  normalizePlatformId,
+  renderPlatformBadgeHtml,
+  renderPlatformFilterChipHtml,
+  sortPlatformIds,
+} from "./platform-ui.ts";
 
 const PUBLISH_ACTIONS_SET = new Set([
   "publish_new",
@@ -34,6 +42,7 @@ export function resolveEpisodePendingAction(ep: AutoCastReconciledEpisode, serie
 
 interface PendingEpisodeRow {
   seriesKey: string;
+  legacySeriesKey: string;
   seriesId: string;
   seriesName: string;
   editionLabel: string | null;
@@ -42,6 +51,7 @@ interface PendingEpisodeRow {
   scheduledPremiereDate: string | null;
   accountId: string;
   accountLabel: string;
+  targetPlatform: string;
   episode: AutoCastReconciledEpisode;
   canonicalEpisodeKey: string;
   actionKey: string;
@@ -58,6 +68,7 @@ export function buildPendingQueueDrilldownHtml(
   if (allSeries.length === 0) return "";
 
   const activeAcct = state.liveAccountFilter || null;
+  const activePlat = state.livePlatformFilter ? normalizePlatformId(state.livePlatformFilter) : null;
   const activeAct = state.livePendingActionFilter || null;
   const searchRaw = (state.livePendingSearch || "").trim();
   const searchLower = searchRaw.toLowerCase();
@@ -65,15 +76,41 @@ export function buildPendingQueueDrilldownHtml(
 
   const rows: PendingEpisodeRow[] = [];
   const countsByAction = new Map<string, number>();
+  const countsByPlatform = new Map<string, number>();
   let totalHeldPublishCount = 0;
   let totalReleasablePublishCount = 0;
+
+  const platformsByLegacyKey = new Map<string, Set<string>>();
+  for (const s of allSeries) {
+    const aid = s.accountId || "default";
+    const lk = `${aid}::${s.seriesId}`;
+    const pid = inferSeriesPlatform(
+      s.targetPlatform,
+      s.seriesId,
+      v3?.overview?.accounts_meta?.[aid]?.primary_platform,
+    );
+    let set = platformsByLegacyKey.get(lk);
+    if (!set) {
+      set = new Set();
+      platformsByLegacyKey.set(lk, set);
+    }
+    set.add(pid);
+  }
 
   for (const s of allSeries) {
     const aid = s.accountId || "default";
     if (activeAcct && aid !== activeAcct) continue;
     const acctDisp = resolveAccountDisplay(ac, v3, aid).label;
+    const platId = inferSeriesPlatform(
+      s.targetPlatform,
+      s.seriesId,
+      v3?.overview?.accounts_meta?.[aid]?.primary_platform,
+    );
+    const platMeta = getPlatformUiMeta(platId);
     for (const ep of s.episodes || []) {
       if (ep.stage === "live_verified") continue;
+      countsByPlatform.set(platId, (countsByPlatform.get(platId) || 0) + 1);
+      if (activePlat && platId !== activePlat) continue;
       const actKey = resolveEpisodePendingAction(ep, s.mediaKind);
       countsByAction.set(actKey, (countsByAction.get(actKey) || 0) + 1);
       if (PUBLISH_ACTIONS_SET.has(actKey)) {
@@ -86,13 +123,16 @@ export function buildPendingQueueDrilldownHtml(
         continue;
       }
       if (searchLower) {
-        const hay = `${s.displayName} ${s.editionLabel || ""} ${s.editionLabelEn || ""} ${s.firstPublishedAt || ""} ${s.scheduledPremiereDate || ""} ${ep.title} ${acctDisp} ${ep.noteId || ""} ${(ep.holdIds || []).join(" ")}`.toLowerCase();
+        const hay = `${s.displayName} ${platId} ${platMeta.label} ${s.editionLabel || ""} ${s.editionLabelEn || ""} ${s.firstPublishedAt || ""} ${s.scheduledPremiereDate || ""} ${ep.title} ${acctDisp} ${ep.noteId || ""} ${(ep.holdIds || []).join(" ")}`.toLowerCase();
         if (!hay.includes(searchLower)) continue;
       }
       const meta = getActionUiMeta(actKey);
       const canonicalEpisodeKey = ep.episodeKey || `${aid}:${s.seriesId}:${ep.episodeId}`;
+      const legacySeriesKey = `${aid}::${s.seriesId}`;
+      const hasPlatCollision = (platformsByLegacyKey.get(legacySeriesKey)?.size || 0) > 1;
       rows.push({
-        seriesKey: `${aid}::${s.seriesId}`,
+        seriesKey: hasPlatCollision ? `${aid}::${platId}::${s.seriesId}` : legacySeriesKey,
+        legacySeriesKey,
         seriesId: s.seriesId,
         seriesName: s.displayName || s.seriesId,
         editionLabel: s.editionLabel || null,
@@ -101,6 +141,7 @@ export function buildPendingQueueDrilldownHtml(
         scheduledPremiereDate: s.scheduledPremiereDate || null,
         accountId: aid,
         accountLabel: acctDisp,
+        targetPlatform: platId,
         episode: ep,
         canonicalEpisodeKey,
         actionKey: actKey,
@@ -110,13 +151,15 @@ export function buildPendingQueueDrilldownHtml(
     }
   }
 
+  const totalAllPlatforms = [...countsByPlatform.values()].reduce((acc, n) => acc + n, 0);
   const totalUnfiltered = [...countsByAction.values()].reduce((acc, n) => acc + n, 0);
-  if (totalUnfiltered === 0 && !activeAct && !searchRaw) return "";
+  if (totalAllPlatforms === 0 && !activeAct && !activePlat && !searchRaw) return "";
 
   const groupsMap = new Map<
     string,
     {
       seriesKey: string;
+      legacySeriesKey: string;
       seriesName: string;
       editionLabel: string | null;
       editionLabelEn: string | null;
@@ -124,6 +167,7 @@ export function buildPendingQueueDrilldownHtml(
       scheduledPremiereDate: string | null;
       accountId: string;
       accountLabel: string;
+      targetPlatform: string;
       items: PendingEpisodeRow[];
       actCounts: Map<string, number>;
       heldItemsCount: number;
@@ -134,6 +178,7 @@ export function buildPendingQueueDrilldownHtml(
     if (!g) {
       g = {
         seriesKey: r.seriesKey,
+        legacySeriesKey: r.legacySeriesKey,
         seriesName: r.seriesName,
         editionLabel: r.editionLabel,
         editionLabelEn: r.editionLabelEn,
@@ -141,6 +186,7 @@ export function buildPendingQueueDrilldownHtml(
         scheduledPremiereDate: r.scheduledPremiereDate,
         accountId: r.accountId,
         accountLabel: r.accountLabel,
+        targetPlatform: r.targetPlatform,
         items: [],
         actCounts: new Map(),
         heldItemsCount: 0,
@@ -189,11 +235,25 @@ export function buildPendingQueueDrilldownHtml(
     }),
   ].join("");
 
+  const orderedPlatforms = sortPlatformIds(countsByPlatform.keys());
+  const platformBarHtml =
+    orderedPlatforms.length >= 2 || activePlat
+      ? `<div class="ac-lf-queue-plat-bar" role="group" aria-label="${esc(tr("按发布平台筛选", "Filter by publish platform"))}">
+          <span class="ac-lf-queue-plat-label">${esc(tr("发布平台", "Platform"))}</span>
+          <button type="button" class="ac-lf-q-pill ${!activePlat ? "is-active" : ""}" data-lf-plat="">${esc(tr(`全部 (${totalAllPlatforms})`, `All (${totalAllPlatforms})`))}</button>
+          ${orderedPlatforms
+            .map((pid) => renderPlatformFilterChipHtml(pid, countsByPlatform.get(pid) || 0, activePlat === pid, { attrName: "data-lf-plat" }))
+            .join("")}
+        </div>`
+      : "";
+
   const groupsHtml =
     visibleGroups.length > 0
       ? visibleGroups
           .map((g) => {
-            const isExp = state.expandedPendingSeriesKey === g.seriesKey;
+            const isExp =
+              state.expandedPendingSeriesKey === g.seriesKey ||
+              state.expandedPendingSeriesKey === g.legacySeriesKey;
             const heldGroupPill =
               g.heldItemsCount > 0
                 ? `<span class="ac-lf-mini-pill is-hold tabular">${esc(tr(`暂扣 ${g.heldItemsCount}`, `Held ${g.heldItemsCount}`))}</span>`
@@ -252,6 +312,7 @@ export function buildPendingQueueDrilldownHtml(
               <div class="ac-lf-queue-series-wrap ${isExp ? "is-expanded" : ""}">
                 <button type="button" class="ac-lf-queue-series-row" data-lf-pend-series="${esc(g.seriesKey)}" aria-expanded="${isExp ? "true" : "false"}">
                   <div class="ac-lf-queue-series-main">
+                    ${renderPlatformBadgeHtml(g.targetPlatform, { compact: true, extraClass: "is-micro" })}
                     <span class="ac-mini-tag">${esc(g.accountLabel)}</span>
                     ${editionTxt ? `<span class="ac-lf-edition-tag">${esc(editionTxt)}</span>` : ""}
                     <strong class="ac-lf-queue-series-name">${esc(g.seriesName)}</strong>
@@ -286,6 +347,7 @@ export function buildPendingQueueDrilldownHtml(
           <input type="search" id="ac-lf-pending-search" class="ac-lf-queue-search" placeholder="${esc(tr("搜专题名 / 版本 / 首发日期 / 笔记 ID…", "Search series / edition / date / note ID…"))}" value="${esc(searchRaw)}" aria-label="${esc(tr("筛选待处理队列", "Filter pending queue"))}" />
         </div>
       </div>
+      ${platformBarHtml}
       <div class="ac-lf-queue-toolbar" role="group" aria-label="${esc(tr("按待执行动作筛选", "Filter by pending action"))}">
         ${filterPillsHtml}
       </div>

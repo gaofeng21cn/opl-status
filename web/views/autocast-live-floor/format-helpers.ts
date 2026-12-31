@@ -156,6 +156,16 @@ export function getActionUiMeta(key: string): { label: string; cls: string } {
       return { label: tr("原位换图文", "Carousel Swap"), cls: "is-act-swap" };
     case "republish_deleted":
       return { label: tr("重发修复", "Republish Repair"), cls: "is-act-repub" };
+    case "asset_ready":
+      return { label: tr("底片已封存", "Asset Ready"), cls: "is-act-build" };
+    case "blocked_compliance":
+      return { label: tr("合规拦截", "Compliance Hold"), cls: "is-act-repub" };
+    case "blocked_edit_cap_review":
+      return { label: tr("修改上限复核", "Edit-Cap Review"), cls: "is-act-repub" };
+    case "blocked_takedown_review":
+      return { label: tr("下架复核", "Takedown Review"), cls: "is-act-repub" };
+    case "quarantined":
+      return { label: tr("异常隔离", "Quarantined"), cls: "is-act-repub" };
     default:
       return { label: humanizeInternalTerms(key), cls: "is-act-build" };
   }
@@ -172,7 +182,11 @@ export function humanizeInternalTerms(text: string): string {
     .replace(/\bswap_cover\b/gi, tr("原位换封面", "In-Place Cover Swap"))
     .replace(/\bswap_copy\b/gi, tr("原位换文案", "In-Place Copy Sync"))
     .replace(/\bswap_carousel\b/gi, tr("原位换图文", "In-Place Carousel Swap"))
-    .replace(/\brepublish_deleted\b/gi, tr("重发修复", "Republish Repair"));
+    .replace(/\brepublish_deleted\b/gi, tr("重发修复", "Republish Repair"))
+    .replace(/\basset_ready\b/gi, tr("底片已封存", "Asset Ready"))
+    .replace(/\bblocked_compliance\b/gi, tr("合规拦截", "Compliance Hold"))
+    .replace(/\bblocked_edit_cap_review\b/gi, tr("修改上限复核", "Edit-Cap Review"))
+    .replace(/\bblocked_takedown_review\b/gi, tr("下架复核", "Takedown Review"));
 }
 
 export function resolveAccountDisplay(
