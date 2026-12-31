@@ -1,6 +1,6 @@
 # OPL Status Documentation Index (`docs/README.md`)
 
-Architecture, telemetry contracts, permission matrix, and AutoCast live factory floor specifications for `opl-status` (`status.medopl.com`).
+Architecture, telemetry contracts, permission matrix, and AutoCast live factory floor specifications for `opl-status`.
 
 | Document | Scope |
 | :--- | :--- |
