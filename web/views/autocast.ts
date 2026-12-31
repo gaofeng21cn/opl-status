@@ -657,8 +657,7 @@ export function renderAutoCastPage(
                   : "ac-mode-badge";
             const badgeHtml = badgeText ? `<span class="${badgeCls}">${esc(badgeText)}</span>` : "";
             return `${dividerHtml}<button type="button" role="tab" class="ac-mode-tab${extraCls} ${isActive ? "is-active" : ""}" data-ac-view-mode="${esc(pl.id)}" aria-selected="${isActive ? "true" : "false"}">
-              ${liveDot}
-              <span>${esc(resolvePluginLabel(pl))}</span>
+              <span class="ac-mode-tab-label">${liveDot}<span>${esc(resolvePluginLabel(pl))}</span></span>
               ${badgeHtml}
             </button>`;
           })

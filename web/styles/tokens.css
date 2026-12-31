@@ -109,6 +109,8 @@
   --plat-gen-border: #c7d2fe;
 
   --shadow-card: var(--opl-shadow-card);
+  --ac-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.88);
+  --ac-card-shadow-elevated: inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 22px -12px rgba(15, 23, 42, 0.11);
   --radius-card: 14px;
   --radius-control: 8px;
   --focus-ring: color-mix(in srgb, var(--bp-accent) 45%, transparent);
@@ -160,6 +162,8 @@ html {
     --plat-gen-ink: #c7d2fe;
     --plat-gen-bg: rgba(99, 102, 241, 0.14);
     --plat-gen-border: rgba(129, 140, 248, 0.36);
+    --ac-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.065);
+    --ac-card-shadow-elevated: inset 0 1px 0 rgba(255, 255, 255, 0.065), 0 2px 6px rgba(0, 0, 0, 0.28), 0 14px 30px -14px rgba(0, 0, 0, 0.56);
   }
 }
 
@@ -206,6 +210,8 @@ html[data-theme="dark"],
   --plat-gen-ink: #c7d2fe;
   --plat-gen-bg: rgba(99, 102, 241, 0.14);
   --plat-gen-border: rgba(129, 140, 248, 0.36);
+  --ac-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.065);
+  --ac-card-shadow-elevated: inset 0 1px 0 rgba(255, 255, 255, 0.065), 0 2px 6px rgba(0, 0, 0, 0.28), 0 14px 30px -14px rgba(0, 0, 0, 0.56);
   scrollbar-color: #323846 var(--bg-page-dark);
 }
 
@@ -252,6 +258,8 @@ html[data-theme="light"],
   --plat-gen-ink: #4338ca;
   --plat-gen-bg: #eef2ff;
   --plat-gen-border: #c7d2fe;
+  --ac-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.88);
+  --ac-card-shadow-elevated: inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 22px -12px rgba(15, 23, 42, 0.11);
   scrollbar-color: #9ca3af var(--bg-page-light);
 }
 

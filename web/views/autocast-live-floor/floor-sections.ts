@@ -523,9 +523,12 @@ export function buildAutoCastLiveFloorHtml(
         </div>
         ${
           remakeQuarantined > 0
-            ? `<div class="ac-progress-track is-segmented">
-          <div class="ac-progress-seg ac-seg-verified" style="width:${remakePct.toFixed(1)}%"></div>
-          <div class="ac-progress-seg ac-seg-danger ${remakeQuarantinedPct < 1.8 ? "is-min-visible" : ""}" style="width:${remakeQuarantinedPct.toFixed(1)}%" title="${esc(tr(`隔离异常 ${remakeQuarantined} 集`, `Quarantined: ${remakeQuarantined}`))}"></div>
+            ? `<div class="ac-progress-block">
+          <div class="ac-progress-track is-segmented">
+            <div class="ac-progress-seg ac-seg-verified" style="width:${remakePct.toFixed(1)}%"></div>
+            <div class="ac-progress-seg ac-seg-danger ${remakeQuarantinedPct < 1.8 ? "is-min-visible" : ""}" style="width:${remakeQuarantinedPct.toFixed(1)}%" title="${esc(tr(`隔离异常 ${remakeQuarantined} 集`, `Quarantined: ${remakeQuarantined}`))}"></div>
+          </div>
+          <div class="ac-progress-legend tabular"><span class="ac-seg-legend-item"><i class="ac-seg-dot ac-seg-verified" aria-hidden="true"></i>${esc(tr(`已完成 ${remakePct.toFixed(0)}%`, `${remakePct.toFixed(0)}% vaulted`))}</span><span class="ac-seg-legend-item"><i class="ac-seg-dot ac-seg-danger" aria-hidden="true"></i>${esc(tr(`隔离 ${remakeQuarantined}`, `${remakeQuarantined} quarantined`))}</span></div>
         </div>`
             : `<div class="ac-progress-block">
           <div class="ac-progress-track">
@@ -534,12 +537,14 @@ export function buildAutoCastLiveFloorHtml(
           <div class="ac-progress-legend tabular"><span class="ac-seg-legend-item"><i class="ac-seg-dot ac-seg-verified" aria-hidden="true"></i>${esc(wl.remake.remaining === 0 ? tr("母版 100% 就绪", "100% vaulted") : tr(`已完成 ${remakePct.toFixed(0)}%`, `${remakePct.toFixed(0)}% vaulted`))}</span></div>
         </div>`
         }
+        <div class="ac-lf-work-card-foot">
         ${renderSubItemsList(
           wl.remake.subItems,
           wl.remake.subItemsEn,
           [tr(`重做完工进度：${wl.remake.completed} / ${wl.remake.total} 集`, `Completed: ${wl.remake.completed} / ${wl.remake.total}`)],
           [`Completed: ${wl.remake.completed} / ${wl.remake.total}`],
         )}
+        </div>
       </article>
 
       <article role="button" tabindex="0" class="ac-lf-work-card is-newprod ${activeCat === "new_prod" ? "is-selected" : ""}" data-lf-cat="new_prod" aria-pressed="${activeCat === "new_prod" ? "true" : "false"}">
@@ -568,10 +573,13 @@ export function buildAutoCastLiveFloorHtml(
           </div>
           ${npLegendItems.length > 0 ? `<div class="ac-progress-legend tabular">${npLegendItems.join("")}</div>` : ""}
         </div>`
-            : `<div class="ac-progress-track">
-          <div class="ac-progress-seg ac-seg-staged" style="width:${newProdPct.toFixed(1)}%"></div>
+            : `<div class="ac-progress-block">
+          <div class="ac-progress-track">
+            <div class="ac-progress-seg ac-seg-staged" style="width:${newProdPct.toFixed(1)}%"></div>
+          </div>
         </div>`
         }
+        <div class="ac-lf-work-card-foot">
         ${renderSubItemsList(
           !isV3Floor && wl.newProd.subItems && wl.newProd.subItems.length === 2
             ? [...wl.newProd.subItems, tr(`下一波待排产储备：${wl.newProd.remaining} 篇`, `Next-wave staged reserve: ${wl.newProd.remaining} items`)]
@@ -586,6 +594,7 @@ export function buildAutoCastLiveFloorHtml(
           ],
           [`Completed: ${wl.newProd.completed}`, `Planned total: ${wl.newProd.total}`, `Remaining: ${wl.newProd.remaining}`],
         )}
+        </div>
       </article>
 
       <article role="button" tabindex="0" class="ac-lf-work-card is-inplace ${activeCat === "in_place_update" ? "is-selected" : ""}" data-lf-cat="in_place_update" aria-pressed="${activeCat === "in_place_update" ? "true" : "false"}">
@@ -786,8 +795,10 @@ export function buildAutoCastLiveFloorHtml(
           </div>
           ${pbLegendItems.length > 0 ? `<div class="ac-progress-legend tabular">${pbLegendItems.join("")}</div>` : ""}
         </div>`
-            : `<div class="ac-progress-track">
-          <div class="ac-progress-seg ac-seg-local" style="width:${todayPubPct.toFixed(1)}%"></div>
+            : `<div class="ac-progress-block">
+          <div class="ac-progress-track">
+            <div class="ac-progress-seg ac-seg-local" style="width:${todayPubPct.toFixed(1)}%"></div>
+          </div>
         </div>`
         }
         <div class="ac-lf-work-card-foot">
@@ -1458,10 +1469,17 @@ export function buildAutoCastLiveFloorHtml(
                   `
                   : acctRuntimeList.length > 0
                     ? ""
-                    : `<div class="ac-lf-slot-idle-note">${esc(
-                      !n.online
-                        ? tr("节能休眠待命（有批次自动唤醒）", "Power-saving standby (auto-wakes on batch)")
-                        : voiceBusyCnt > 0 && n.busySlots > 0
+                    : !n.online
+                      ? `<div class="ac-lf-node-standby-bay">
+                          <div class="ac-lf-node-standby-caps tabular">
+                            <span class="ac-lf-node-standby-chip">${esc(tr(`24fps 渲染工位 × ${n.totalSlots}`, `24fps Render × ${n.totalSlots}`))}</span>
+                            ${hasDualVoiceEngine ? `<span class="ac-lf-node-standby-chip">${esc(tr(`AI 配音分片 × ${voiceTotCnt}`, `AI Voice × ${voiceTotCnt}`))}</span>` : ""}
+                            <span class="ac-lf-node-standby-chip is-wake">${esc(tr("按需自动唤醒", "Auto-Wake Ready"))}</span>
+                          </div>
+                          <div class="ac-lf-slot-idle-note">${esc(tr("节能休眠待命（有批次自动唤醒）", "Power-saving standby (auto-wakes on batch)"))}</div>
+                        </div>`
+                      : `<div class="ac-lf-slot-idle-note">${esc(
+                        voiceBusyCnt > 0 && n.busySlots > 0
                           ? tr(`渲染 ${n.busySlots}/${n.totalSlots} · 配音 ${voiceBusyCnt}/${voiceTotCnt || voiceBusyCnt} 实时运行中`, `Render ${n.busySlots}/${n.totalSlots} · Voice ${voiceBusyCnt}/${voiceTotCnt || voiceBusyCnt} actively running`)
                           : voiceBusyCnt > 0
                             ? tr(`AI 配音分片 ${voiceBusyCnt}/${voiceTotCnt || voiceBusyCnt} 实时运行中${typeof n.gpuUtilPct === "number" ? `（GPU ${n.gpuUtilPct.toFixed(0)}%）` : ""}`, `AI Voice shard ${voiceBusyCnt}/${voiceTotCnt || voiceBusyCnt} active${typeof n.gpuUtilPct === "number" ? ` (GPU ${n.gpuUtilPct.toFixed(0)}%)` : ""}`)
@@ -1470,7 +1488,7 @@ export function buildAutoCastLiveFloorHtml(
                               : typeof n.gpuUtilPct === "number" && n.gpuUtilPct >= 20
                                 ? tr(`GPU 负载 ${n.gpuUtilPct.toFixed(0)}% · 后台任务运行中`, `GPU ${n.gpuUtilPct.toFixed(0)}% · Background job active`)
                                 : tr(`全部 ${n.totalSlots} 个工位在线待命`, `All ${n.totalSlots} slots online & ready`),
-                    )}</div>`;
+                      )}</div>`;
 
               const nodeBadgesHtml =
                 n.nodeId === "PUB-03"
@@ -1557,7 +1575,12 @@ export function buildAutoCastLiveFloorHtml(
         </h2>
         ${
           canToggleFinished
-            ? `<button type="button" id="ac-lf-toggle-finished-btn" class="btn btn-sm">${esc(
+            ? `<span class="ac-lf-deck-subnote tabular">${esc(
+                tr(
+                  `默认展示最近 ${visibleFinished.length} / ${filteredFinished.length} 集入库母版 · 点击单集可查看审计与审片交接`,
+                  `Showing latest ${visibleFinished.length} of ${filteredFinished.length} vaulted masters · click any row to inspect`,
+                ),
+              )}</span><button type="button" id="ac-lf-toggle-finished-btn" class="btn btn-sm">${esc(
                 showAllFinished
                   ? tr(`收起至最近 ${DEFAULT_FINISHED_LIMIT} 集`, `Show Latest ${DEFAULT_FINISHED_LIMIT}`)
                   : tr(`展开全部 ${filteredFinished.length} 集`, `Show All ${filteredFinished.length}`),
@@ -1768,7 +1791,15 @@ export function buildAutoCastLiveFloorHtml(
             ])}
           </h2>
           <div class="ac-lf-toolbar-controls">
-            ${inplacePlatToolbarHtml}
+            ${
+              inplacePlatToolbarHtml ||
+              `<span class="ac-lf-deck-subnote">${esc(
+                tr(
+                  "完整保留原笔记链接与历史互动数据，按全视频优先策略原位替换高清定版",
+                  "Preserves existing note URLs & engagement; swaps upgraded masters video-first",
+                ),
+              )}</span>`
+            }
             <div class="ac-lf-inline-legend">
               <span><i class="ac-legend-dot ac-seg-verified"></i>${esc(tr("已换完", "Swapped"))}</span>
               <span><i class="ac-legend-dot ac-seg-ready"></i>${esc(tr("NAS 就绪待换", "Ready on NAS"))}</span>
@@ -2088,10 +2119,27 @@ export function buildAutoCastLiveFloorHtml(
     });
   }
   if (pendingQueueSectionHtml) {
+    let pendingEpTotal = 0;
+    let pendingSeriesTotal = 0;
+    for (const sr of ac.reconciledSeries || []) {
+      if (activeAcct && (sr.accountId || "default") !== activeAcct) continue;
+      let srCnt = 0;
+      for (const ep of sr.episodes || []) {
+        if (ep.stage !== "live_verified") srCnt += 1;
+      }
+      if (srCnt > 0) {
+        pendingEpTotal += srCnt;
+        pendingSeriesTotal += 1;
+      }
+    }
+    const pendingDeckSummary =
+      pendingEpTotal > 0
+        ? tr(`${pendingEpTotal} 集 · ${pendingSeriesTotal} 专题`, `${pendingEpTotal} items · ${pendingSeriesTotal} series`)
+        : "";
     cardRegistry.set("pending_queue", {
       id: "pending_queue",
       title: tr("待处理与待同步队列明细", "Pending Queue Breakdown"),
-      summary: "",
+      summary: pendingDeckSummary,
       bodyHtml: pendingQueueSectionHtml,
       forceExpanded: Boolean(
         state.livePendingActionFilter ||

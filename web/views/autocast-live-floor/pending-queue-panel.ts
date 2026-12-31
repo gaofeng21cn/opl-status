@@ -343,11 +343,13 @@ export function buildPendingQueueDrilldownHtml(
             ),
           ])}
         </h2>
+      </div>
+      <div class="ac-lf-queue-top-bar">
+        ${platformBarHtml}
         <div class="ac-lf-queue-search-wrap">
           <input type="search" id="ac-lf-pending-search" class="ac-lf-queue-search" placeholder="${esc(tr("搜专题名 / 版本 / 首发日期 / 笔记 ID…", "Search series / edition / date / note ID…"))}" value="${esc(searchRaw)}" aria-label="${esc(tr("筛选待处理队列", "Filter pending queue"))}" />
         </div>
       </div>
-      ${platformBarHtml}
       <div class="ac-lf-queue-toolbar" role="group" aria-label="${esc(tr("按待执行动作筛选", "Filter by pending action"))}">
         ${filterPillsHtml}
       </div>

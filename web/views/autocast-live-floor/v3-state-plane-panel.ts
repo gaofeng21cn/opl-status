@@ -196,13 +196,14 @@ export function buildV3StatePlanePanelHtml(
       ];
 
       const platRowsHtml = (() => {
+        const emptySlot = `<div class="ac-lf-v3-acct-plats is-empty" aria-hidden="true"></div>`;
         const bp = a.by_platform;
-        if (!bp || typeof bp !== "object") return "";
+        if (!bp || typeof bp !== "object") return emptySlot;
         const keys = sortPlatformIds(Object.keys(bp)).filter((pk) => {
           const pv = bp[pk];
           return pv && (Number(pv.total_active || 0) > 0 || Number(pv.live_pending_count || 0) > 0);
         });
-        if (keys.length === 0) return "";
+        if (keys.length === 0) return emptySlot;
         const wInfo = v3.warmup_status?.[a.account_id];
         const xhsHoldLabel = resolveXhsHoldLabel(wInfo);
         return `<div class="ac-lf-v3-acct-plats">${keys
@@ -770,6 +771,12 @@ export function buildV3SubEngineEditionPanelHtml(
             ],
           )}
         </div>
+        <span class="ac-lf-deck-subnote">${esc(
+          tr(
+            "按独立代码子引擎 SemVer 水位精准路由最小代价工序，杜绝整片盲目重配音",
+            "Per-engine SemVer watermarks route minimal-cost upgrades without blind TTS re-voicing",
+          ),
+        )}</span>
         <div class="ac-lf-edition-kpis">
           <span class="ac-arch-chip ${atHead === tot ? "is-healthy" : "is-info"} tabular">${esc(tr(`${headCode} 达标 ${atHead}/${tot} (${headPct}%)`, `${headCode} Ready ${atHead}/${tot} (${headPct}%)`))}</span>
           <span class="ac-arch-chip ${atTarget === tot ? "is-healthy" : "is-warn"} tabular">${esc(tr(`基线 ${targetCode}+ ${atTarget}/${tot}`, `Floor ${targetCode}+ ${atTarget}/${tot}`))}</span>
