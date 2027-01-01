@@ -40,8 +40,8 @@ export function classifyGpuCardState(
   const vu = typeof g.vramUsedMib === "number" ? g.vramUsedMib : 0;
   const vt = typeof g.vramTotalMib === "number" ? g.vramTotalMib : 0;
   const vpct = vt > 0 ? (vu / vt) * 100 : 0;
-  if (util < 15 && vpct < 15) return "free";
   if (util <= 5 && (vpct >= 15 || vu >= 2048)) return "hold";
+  if (util < 15 && vpct < 15) return "free";
   return "active";
 }
 

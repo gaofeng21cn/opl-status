@@ -5,7 +5,7 @@ import {
 } from "../../alerts/dispatcher.ts";
 import { getHomeInfraOwnerEmail } from "../../auth/oidc.ts";
 import { INSTANCE_CONFIG } from "../../catalog.ts";
-import { invalidateStatusCache } from "../../storage.ts";
+import { invalidateStatusCache, normalizeTelemetryCollectedAt } from "../../storage.ts";
 import {
   authenticateTenantIngestRequest,
   deleteTenantVaultEntry,
@@ -82,6 +82,11 @@ import {
 
 const VAULT_PROD_KEY = "autocast:prod";
 import { DEFAULT_AUTOCAST_STALE_MINUTES } from "./constants.ts";
+
+function nonNegFinite(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
 
 export function computeSecondsSince(iso: string | null | undefined, nowMs: number): number | null {
   if (!iso) return null;
@@ -329,19 +334,19 @@ export function projectV3AutoCastView(
             Number(a.action_breakdown?.swap_carousel || 0),
           0,
         );
-  const liveTotalEpisodes =
-    vmCons?.live_published !== undefined
-      ? Number(vmCons.live_published)
+  const rawFunnelLive =
+    vmCons?.live_published !== undefined && Number.isFinite(Number(vmCons.live_published))
+      ? nonNegFinite(vmCons.live_published)
       : acctEntries.reduce(
           (acc, a) =>
             acc +
-            Number(
+            nonNegFinite(
               a.live_published_count ??
-                a.aligned_count +
-                  Number(a.action_breakdown?.swap_video || 0) +
-                  Number(a.action_breakdown?.swap_cover || 0) +
-                  Number(a.action_breakdown?.swap_copy || 0) +
-                  Number(a.action_breakdown?.swap_carousel || 0),
+                nonNegFinite(a.aligned_count) +
+                  nonNegFinite(a.action_breakdown?.swap_video) +
+                  nonNegFinite(a.action_breakdown?.swap_cover) +
+                  nonNegFinite(a.action_breakdown?.swap_copy) +
+                  nonNegFinite(a.action_breakdown?.swap_carousel),
             ),
           0,
         );
@@ -438,39 +443,46 @@ export function projectV3AutoCastView(
     const met = am?.metrics;
     const acctSealed = Math.max(0, a.vault_ready_count ?? a.total_active - a.vault_pending_count - Number(a.quarantined_count || 0));
     const swapCnt =
-      Number(a.action_breakdown?.swap_video || 0) +
-      Number(a.action_breakdown?.swap_cover || 0) +
-      Number(a.action_breakdown?.swap_copy || 0) +
-      Number(a.action_breakdown?.swap_carousel || 0);
-    const pubNewCnt = Number(a.action_breakdown?.publish_new || 0);
-    const livePub = Math.max(
-      Number(met?.account_inventory_total || 0),
-      Number(a.live_published_count || 0),
-      a.aligned_count + swapCnt,
-    );
+      nonNegFinite(a.action_breakdown?.swap_video) +
+      nonNegFinite(a.action_breakdown?.swap_cover) +
+      nonNegFinite(a.action_breakdown?.swap_copy) +
+      nonNegFinite(a.action_breakdown?.swap_carousel);
+    const pubNewCnt = nonNegFinite(a.action_breakdown?.publish_new);
     const warmupSilent = a.warmup_daily_cap === 0;
-    const views = Number(met?.total_views || 0);
-    const collects = Number(met?.total_collects || 0);
+    const views = nonNegFinite(met?.total_views);
+    const collects = nonNegFinite(met?.total_collects);
     const rawByPlat = met?.by_platform;
+    let byPlatformInventorySum = 0;
     const byPlatform =
       rawByPlat && typeof rawByPlat === "object"
         ? Object.fromEntries(
-            Object.entries(rawByPlat).map(([pk, pv]) => [
-              pk,
-              {
-                totalViews: Number(pv?.total_views || 0),
-                totalCollects: Number(pv?.total_collects || 0),
-                totalLikes: Number(pv?.total_likes || 0),
-                totalComments: Number(pv?.total_comments || 0),
-                totalShares: Number(pv?.total_shares || 0),
-                totalRiseFans: Number(pv?.total_rise_fans || 0),
-                accountInventoryTotal: Number(pv?.account_inventory_total || 0),
-                ...(typeof pv?.follower === "number" ? { follower: pv.follower } : {}),
-                refreshedAt: pv?.refreshed_at || null,
-              },
-            ]),
+            Object.entries(rawByPlat).map(([pk, pv]) => {
+              const platInv = nonNegFinite(pv?.account_inventory_total);
+              byPlatformInventorySum += platInv;
+              return [
+                pk,
+                {
+                  totalViews: nonNegFinite(pv?.total_views),
+                  totalCollects: nonNegFinite(pv?.total_collects),
+                  totalLikes: nonNegFinite(pv?.total_likes),
+                  totalComments: nonNegFinite(pv?.total_comments),
+                  totalShares: nonNegFinite(pv?.total_shares),
+                  totalRiseFans: nonNegFinite(pv?.total_rise_fans),
+                  accountInventoryTotal: platInv,
+                  ...(typeof pv?.follower === "number" && Number.isFinite(pv.follower) ? { follower: pv.follower } : {}),
+                  refreshedAt: pv?.refreshed_at || null,
+                },
+              ];
+            }),
           )
         : undefined;
+    // INV-S03-23: Floor account inventory against by-platform sum and aligned+swap to prevent card inversion.
+    const livePub = Math.max(
+      nonNegFinite(met?.account_inventory_total),
+      nonNegFinite(a.live_published_count),
+      nonNegFinite(a.aligned_count) + swapCnt,
+      byPlatformInventorySum,
+    );
     return {
       accountId: a.account_id,
       displayName: am?.display_name || a.display_name || a.account_id,
@@ -519,6 +531,9 @@ export function projectV3AutoCastView(
       ...(byPlatform && Object.keys(byPlatform).length > 0 ? { byPlatform } : {}),
     };
   });
+
+  const sumAccountInventory = accounts.reduce((acc, acct) => acc + nonNegFinite(acct.accountInventoryTotal), 0);
+  const liveTotalEpisodes = Math.max(rawFunnelLive, sumAccountInventory);
 
   const workshops: AutoCastWorkshopInfo[] = (ov?.matrix_meta?.workshops || []).map((ws) => ({
     workshopId: ws.workshop_id,
@@ -630,10 +645,25 @@ export function projectV3AutoCastView(
   );
   const onlineComputeNodes = computeNodes.filter((n) => n.status === "online");
   const capComputeNodes = onlineComputeNodes.length > 0 ? onlineComputeNodes : computeNodes;
-  const pubNode = v3Nodes.find((n) => String(n.node_id || "").toUpperCase() === "PUB-03" || String(n.role || "").toLowerCase().includes("publisher"));
+  const pubNodes = v3Nodes.filter(
+    (n) => String(n.node_id || "").toUpperCase() === "PUB-03" || String(n.role || "").toLowerCase().includes("publisher"),
+  );
+  const pubNode = pubNodes.find((n) => String(n.node_id || "").toUpperCase() === "PUB-03") ?? pubNodes[0];
   const hubNode = v3Nodes.find((n) => String(n.role || "").toLowerCase().includes("state-hub")) || v3Nodes.find((n) => typeof (n.slots as Record<string, unknown> | undefined)?.host_disk_free_gib === "number");
   const hubSlots = (hubNode?.slots || {}) as Record<string, unknown>;
   const pubSlots = (pubNode?.slots || {}) as Record<string, unknown>;
+  // INV-S10-13: Aggregate pending outbox counts across all publisher nodes.
+  // If a node explicitly reports xhs_outbox_pending, sum xhs_outbox_pending + bili_outbox_pending;
+  // otherwise use max(outbox_pending, bili_outbox_pending) per node to avoid double-counting legacy Hubs
+  // (where ops_scheduler.rs:3545 writes outbox_pending = max(xhs, bili)) while still summing across distinct nodes.
+  const totalOutboxPending = pubNodes.reduce((acc, n) => {
+    const sl = (n.slots || {}) as Record<string, unknown>;
+    const hasExplicitXhs = sl.xhs_outbox_pending !== undefined && sl.xhs_outbox_pending !== null;
+    const nodePending = hasExplicitXhs
+      ? nonNegFinite(sl.xhs_outbox_pending) + nonNegFinite(sl.bili_outbox_pending)
+      : Math.max(nonNegFinite(sl.outbox_pending), nonNegFinite(sl.bili_outbox_pending));
+    return acc + nodePending;
+  }, 0);
   const busyRenderSlots = onlineComputeNodes.reduce((acc, n) => acc + Number((n.slots as Record<string, unknown> | undefined)?.render_busy || 0), 0);
   const totalRenderSlots = capComputeNodes.reduce((acc, n) => acc + Number((n.slots as Record<string, unknown> | undefined)?.render_total || 0), 0);
   const busyVoiceSlots = onlineComputeNodes.reduce((acc, n) => acc + Number((n.slots as Record<string, unknown> | undefined)?.tts_busy || 0), 0);
@@ -641,7 +671,10 @@ export function projectV3AutoCastView(
   const onlineComputeCount = onlineComputeNodes.length;
   const qaScores = (v3.recent_events || []).map((e) => e.qa_score).filter((x): x is number => typeof x === "number" && x > 0);
   const qaAvg = qaScores.length > 0 ? Math.round((qaScores.reduce((a, b) => a + b, 0) / qaScores.length) * 10) / 10 : null;
-  const pubActiveTasks = Array.isArray(pubSlots.active_tasks) ? (pubSlots.active_tasks as Array<Record<string, unknown>>) : [];
+  const pubActiveTasks = pubNodes.flatMap((n) => {
+    const sl = (n.slots || {}) as Record<string, unknown>;
+    return Array.isArray(sl.active_tasks) ? (sl.active_tasks as Array<Record<string, unknown>>) : [];
+  });
   const pubRecent = (v3.recent_events || [])
     .filter((e) => e.event_type === "published_ack")
     .slice(0, 4)
@@ -680,7 +713,7 @@ export function projectV3AutoCastView(
       online: vmFleet ? Boolean(vmFleet.publisher_online) : Boolean(v3.activity?.publisher_online),
       state: runnerState,
       activeTasksCount: pubActiveTasks.length,
-      outboxPending: Number(pubSlots.outbox_pending || 0),
+      outboxPending: totalOutboxPending,
       publishedLastHour: Number(v3.throughput?.published_acks || 0),
       currentItem: pubActiveTasks[0] ? String(pubActiveTasks[0].episode_title || "") : null,
       batchLabel: null,
@@ -741,7 +774,12 @@ export function normalizeV3SnapshotToLiveFloor(
     return null;
   }
   const snap = raw as unknown as AutoCastV3DashboardSnapshot & { collectorHost?: string; collectedAt?: string };
-  const collectedAtIso = (typeof snap.collectedAt === "string" && snap.collectedAt.trim()) || snap.generated_at || nowIso;
+  const rawCollectedAt = (typeof snap.collectedAt === "string" && snap.collectedAt.trim()) || snap.generated_at || nowIso;
+  const nowParsedMs = Date.parse(nowIso);
+  const collectedAtIso = normalizeTelemetryCollectedAt(
+    rawCollectedAt,
+    Number.isFinite(nowParsedMs) ? nowParsedMs : Date.now(),
+  ).iso;
   const vm = snap.view_model && snap.view_model.version >= 1 ? snap.view_model : undefined;
   const cc = snap.conservation_check;
   const accts = Object.values(snap.accounts || {});

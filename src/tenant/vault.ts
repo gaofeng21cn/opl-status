@@ -25,13 +25,18 @@ const VAULT_READ_CACHE_MAX_ENTRIES = 256;
 const TOKEN_LAST_USED_WRITE_INTERVAL_MS = 240_000;
 
 const derivedAesKeyCache = new Map<string, Promise<CryptoKey>>();
-const tenantVaultMemFallback = new WeakMap<D1Database, Map<string, { value: unknown; expiresAtMs: number }>>();
+const tenantVaultMemFallback = new WeakMap<
+  D1Database,
+  Map<string, { value: unknown; expiresAtMs: number; version?: string }>
+>();
 const tenantVaultReadCache = new WeakMap<
   D1Database,
   Map<string, { value: unknown; cachedUntilMs: number; rowExpiresAt: string }>
 >();
 
-function getTenantMemMap(db: D1Database): Map<string, { value: unknown; expiresAtMs: number }> {
+function getTenantMemMap(
+  db: D1Database,
+): Map<string, { value: unknown; expiresAtMs: number; version?: string }> {
   let map = tenantVaultMemFallback.get(db);
   if (!map) {
     map = new Map();
@@ -104,6 +109,10 @@ function deriveTenantAesKey(env: Env, usage: "encrypt" | "decrypt"): Promise<Cry
 }
 
 function buildVaultAad(version: "v1" | "v2", tenantSub: string, entryKey: string): Uint8Array<ArrayBuffer> {
+  return new TextEncoder().encode(JSON.stringify([version, tenantSub, entryKey]));
+}
+
+function buildLegacyVaultAad(version: "v1" | "v2", tenantSub: string, entryKey: string): Uint8Array<ArrayBuffer> {
   return new TextEncoder().encode(`${version}:${tenantSub}:${entryKey}`);
 }
 
@@ -174,11 +183,27 @@ export async function openTenantJson<T>(
     if (iv.byteLength !== 12) return null;
     const ct = base64UrlDecode(ctB64);
     const key = await deriveTenantAesKey(env, "decrypt");
-    const plainBuf = await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv, additionalData: buildVaultAad(version, tenantSub, entryKey) },
-      key,
-      ct,
-    );
+    const primaryAad = buildVaultAad(version, tenantSub, entryKey);
+    let plainBuf: ArrayBuffer;
+    try {
+      plainBuf = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv, additionalData: primaryAad },
+        key,
+        ct,
+      );
+    } catch (primaryErr) {
+      // Backward-compatible one-shot fallback for ciphertexts sealed with the legacy colon-delimited AAD.
+      const legacyAad = buildLegacyVaultAad(version, tenantSub, entryKey);
+      const sameAad =
+        primaryAad.byteLength === legacyAad.byteLength &&
+        primaryAad.every((b, idx) => b === legacyAad[idx]);
+      if (sameAad) throw primaryErr;
+      plainBuf = await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv, additionalData: legacyAad },
+        key,
+        ct,
+      );
+    }
     const plainBytes =
       version === "v2" ? await gunzipBytes(new Uint8Array(plainBuf)) : new Uint8Array(plainBuf);
     return JSON.parse(new TextDecoder().decode(plainBytes)) as T;
@@ -270,13 +295,157 @@ export async function setTenantVaultEntry(
     )
       .bind(tenantSub, entryKey, ciphertext, nowIso, expiresAt)
       .run();
-    commitToMemoryCaches();
+    getTenantMemMap(env.DB).set(memKey, { value, expiresAtMs, version: ciphertext });
+    const readCache = getTenantReadCacheMap(env.DB);
+    if (readCache.size >= VAULT_READ_CACHE_MAX_ENTRIES && !readCache.has(memKey)) {
+      const oldestKey = readCache.keys().next().value;
+      if (oldestKey) readCache.delete(oldestKey);
+    }
+    readCache.set(memKey, {
+      value,
+      cachedUntilMs: nowMs + VAULT_READ_CACHE_TTL_MS,
+      rowExpiresAt: expiresAt,
+    });
     return "d1";
   } catch (err) {
     if (!isD1QuotaError(err)) throw err;
     commitToMemoryCaches();
+    getTenantMemMap(env.DB).set(memKey, { value, expiresAtMs, version: ciphertext });
     return "memory_fallback";
   }
+}
+
+export async function getTenantVaultEntryWithVersion<T>(
+  env: Env,
+  tenantSub: string,
+  entryKey: string,
+  nowIso = new Date().toISOString(),
+): Promise<{ value: T; version: string } | null> {
+  const memKey = `${tenantSub}::${entryKey}`;
+  const nowMs = Date.parse(nowIso) || Date.now();
+  try {
+    const row = await env.DB.prepare(
+      `SELECT ciphertext, expires_at FROM tenant_vault_entries WHERE tenant_sub = ?1 AND entry_key = ?2`,
+    )
+      .bind(tenantSub, entryKey)
+      .first<{ ciphertext: string; expires_at: string }>();
+    if (!row || row.expires_at <= nowIso) {
+      getTenantReadCacheMap(env.DB).delete(memKey);
+      return null;
+    }
+    const opened = await openTenantJson<T>(env, tenantSub, entryKey, row.ciphertext);
+    if (opened === null) return null;
+    return { value: opened, version: row.ciphertext };
+  } catch (err) {
+    if (!isD1QuotaError(err)) throw err;
+    const fb = getTenantMemMap(env.DB).get(memKey);
+    if (!fb || fb.expiresAtMs <= nowMs) return null;
+    return { value: fb.value as T, version: fb.version ?? "mem:0" };
+  }
+}
+
+export async function setTenantVaultEntryIfVersion(
+  env: Env,
+  tenantSub: string,
+  entryKey: string,
+  expectedVersion: string | null,
+  value: unknown,
+  ttlSeconds: number,
+  nowMs = Date.now(),
+): Promise<{ ok: boolean; storageMode: "d1" | "memory_fallback"; version?: string }> {
+  const nowIso = new Date(nowMs).toISOString();
+  const expiresAtMs = nowMs + ttlSeconds * 1000;
+  const expiresAt = new Date(expiresAtMs).toISOString();
+  const memKey = `${tenantSub}::${entryKey}`;
+  const ciphertext = await sealTenantJson(env, tenantSub, entryKey, value);
+  const readCache = getTenantReadCacheMap(env.DB);
+  const updateCaches = (): void => {
+    getTenantMemMap(env.DB).set(memKey, { value, expiresAtMs, version: ciphertext });
+    if (readCache.size >= VAULT_READ_CACHE_MAX_ENTRIES && !readCache.has(memKey)) {
+      const oldestKey = readCache.keys().next().value;
+      if (oldestKey) readCache.delete(oldestKey);
+    }
+    readCache.set(memKey, {
+      value,
+      cachedUntilMs: nowMs + VAULT_READ_CACHE_TTL_MS,
+      rowExpiresAt: expiresAt,
+    });
+  };
+
+  try {
+    let res: D1Result;
+    if (expectedVersion === null) {
+      res = await env.DB.prepare(
+        `INSERT INTO tenant_vault_entries (tenant_sub, entry_key, ciphertext, updated_at, expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(tenant_sub, entry_key) DO UPDATE SET
+           ciphertext = excluded.ciphertext,
+           updated_at = excluded.updated_at,
+           expires_at = excluded.expires_at
+         WHERE tenant_vault_entries.expires_at <= ?4`,
+      )
+        .bind(tenantSub, entryKey, ciphertext, nowIso, expiresAt)
+        .run();
+    } else {
+      res = await env.DB.prepare(
+        `UPDATE tenant_vault_entries
+         SET ciphertext = ?3, updated_at = ?4, expires_at = ?5
+         WHERE tenant_sub = ?1 AND entry_key = ?2 AND ciphertext = ?6`,
+      )
+        .bind(tenantSub, entryKey, ciphertext, nowIso, expiresAt, expectedVersion)
+        .run();
+    }
+    if (Number(res.meta?.changes ?? 0) === 0) {
+      readCache.delete(memKey);
+      return { ok: false, storageMode: "d1" };
+    }
+    updateCaches();
+    return { ok: true, storageMode: "d1", version: ciphertext };
+  } catch (err) {
+    if (!isD1QuotaError(err)) throw err;
+    const memMap = getTenantMemMap(env.DB);
+    const fb = memMap.get(memKey);
+    const liveFb = fb && fb.expiresAtMs > nowMs ? fb : undefined;
+    const curVer = liveFb ? (liveFb.version ?? "mem:0") : null;
+    if (curVer !== expectedVersion) {
+      readCache.delete(memKey);
+      return { ok: false, storageMode: "memory_fallback" };
+    }
+    updateCaches();
+    return { ok: true, storageMode: "memory_fallback", version: ciphertext };
+  }
+}
+
+export async function updateTenantVaultEntryWithCas<T>(
+  env: Env,
+  tenantSub: string,
+  entryKey: string,
+  ttlSeconds: number,
+  nowMs: number,
+  updater: (current: T | null) => T | null,
+  maxAttempts = 8,
+): Promise<{ committed: boolean; value: T | null; attempts: number }> {
+  const nowIso = new Date(nowMs).toISOString();
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const snap = await getTenantVaultEntryWithVersion<T>(env, tenantSub, entryKey, nowIso);
+    const next = updater(snap ? snap.value : null);
+    if (next === null) {
+      return { committed: false, value: snap?.value ?? null, attempts: attempt };
+    }
+    const res = await setTenantVaultEntryIfVersion(
+      env,
+      tenantSub,
+      entryKey,
+      snap?.version ?? null,
+      next,
+      ttlSeconds,
+      nowMs,
+    );
+    if (res.ok) {
+      return { committed: true, value: next, attempts: attempt };
+    }
+  }
+  return { committed: false, value: null, attempts: maxAttempts };
 }
 
 export async function deleteTenantVaultEntry(

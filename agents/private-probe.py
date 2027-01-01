@@ -642,10 +642,10 @@ def read_ai_accelerators(mem_total_mib, mem_avail_mib, pid_to_user):
                 vpct_v = (vu_v / vt_v * 100.0) if vt_v > 0 else 0.0
                 if is_service_node:
                     g["state"] = "service"
-                elif util_v < 15.0 and vpct_v < 15.0:
-                    g["state"] = "free"
                 elif util_v <= 5.0 and (vpct_v >= 15.0 or vu_v >= 2048.0):
                     g["state"] = "hold"
+                elif util_v < 15.0 and vpct_v < 15.0:
+                    g["state"] = "free"
                 else:
                     g["state"] = "active"
                 owners_map = per_gpu_user_mib.get(g_idx, {})
