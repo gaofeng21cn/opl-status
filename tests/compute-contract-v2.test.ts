@@ -348,6 +348,42 @@ mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 mod.ping_or_tcp_ms = lambda *a, **k: 0.4
 mod.tcp_rtt_ms = lambda *a, **k: 8.5
+mod.read_host_vitals = lambda *a, **k: {
+    "cpuCount": 8,
+    "cpuPct": 22.5,
+    "load1": 1.2,
+    "load5": 1.1,
+    "load15": 1.0,
+    "memTotalMib": 32768.0,
+    "memAvailMib": 22937.6,
+    "diskUsedPct": 42.0,
+    "tempC": None,
+    "uptimeSec": 86400,
+    "gpus": [],
+    "humanUsers": [],
+    "homesByUser": {},
+    "userProcStats": {},
+    "userAiStats": {},
+}
+mod.collect_storage_volumes = lambda hostname, *a, **k: (
+    [{
+        "id": "vol-test-root",
+        "mount": "/",
+        "label": "系统根盘",
+        "shortTitle": "系统根盘",
+        "fullTitle": "系统根盘 (500 GiB)",
+        "capacityLabel": "500 GiB",
+        "healthTag": "",
+        "onlineNodes": 1,
+        "totalNodes": 1,
+        "usedGib": 210.0,
+        "totalGib": 500.0,
+        "usedPct": 42.0,
+        "hostName": hostname,
+    }],
+    {},
+    False,
+)
 payload = mod.build_payload()
 os.environ["PROBE_CGROUP_STATE_FILE"] = ${JSON.stringify(stateFile)}
 mod.ROOT_FS = Path(${JSON.stringify(tmpDir)})
