@@ -135,7 +135,7 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     const norm = normalizeV3SnapshotToLiveFloor(raw, "2026-12-22T07:00:05Z");
     expect(norm).not.toBeNull();
     expect(norm?.schema).toBe("opl.autocast.dashboard_snapshot.v3");
-    expect(norm?.collectorHost).toBe("OPL-V3-STATE-HUB");
+    expect(norm?.collectorHost).toBe("OPL-V4-STATE-HUB");
     expect(norm?.guardian.online).toBe(true);
     expect(norm?.workloads.remake.total).toBe(100);
     expect(norm?.workloads.remake.remaining).toBe(15);
@@ -542,8 +542,8 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
       generated_at: nowIso,
       health: {
         state: "operational",
-        headline: "V3 状态中枢运行平稳 · 近 60 分钟落盘 18 / 发布回执 24（42 集/小时）",
-        headline_en: "V3 State Hub healthy · 18 commits / 24 publish acks in 60m (42 ep/h)",
+        headline: "V4 状态中枢运行平稳 · 近 60 分钟落盘 18 / 发布回执 24（42 集/小时）",
+        headline_en: "V4 State Hub healthy · 18 commits / 24 publish acks in 60m (42 ep/h)",
         subheadline: "守恒恒等 60/100 已对齐 · 待制作 15 · 平台待同步 25 · 隔离 0",
         subheadline_en: "Conserved 60/100 aligned · Vault pending 15 · Live pending 25 · Quarantined 0",
         reasons: [],
@@ -699,8 +699,8 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
       ...buildSampleV3Snapshot(),
       health: {
         state: "operational",
-        headline: "V3 状态中枢运行平稳 · 近 60 分钟落盘 18 / 发布回执 24（42 集/小时）",
-        headline_en: "V3 State Hub healthy · 18 commits / 24 publish acks in 60m (42 ep/h)",
+        headline: "V4 状态中枢运行平稳 · 近 60 分钟落盘 18 / 发布回执 24（42 集/小时）",
+        headline_en: "V4 State Hub healthy · 18 commits / 24 publish acks in 60m (42 ep/h)",
         subheadline: "守恒恒等 60/100 已对齐 · 待制作 15 · 平台待同步 25 · 隔离 0",
         subheadline_en: "Conserved 60/100 aligned · Vault pending 15 · Live pending 25 · Quarantined 0",
         reasons: [],
@@ -711,8 +711,8 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     const acView: AutoCastView = {
       ownerEmail: "owner@example.com",
       overallState: "operational",
-      headline: "V3 状态中枢运行平稳 · 近 60 分钟落盘 18 / 发布回执 24（42 集/小时）",
-      headlineEn: "V3 State Hub healthy · 18 commits / 24 publish acks in 60m (42 ep/h)",
+      headline: "V4 状态中枢运行平稳 · 近 60 分钟落盘 18 / 发布回执 24（42 集/小时）",
+      headlineEn: "V4 State Hub healthy · 18 commits / 24 publish acks in 60m (42 ep/h)",
       subheadline: "守恒恒等 60/100 已对齐 · 待制作 15 · 平台待同步 25 · 隔离 0",
       subheadlineEn: "Conserved 60/100 aligned · Vault pending 15 · Live pending 25 · Quarantined 0",
       staleRunningMinutes: 20,
@@ -756,10 +756,10 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
       { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "overview" },
       { onStateChange: () => {}, onTestAlert: async () => {} },
     );
-    expect(root.innerHTML).toContain("V3 状态中枢：12s 前");
+    expect(root.innerHTML).toContain("V4 状态中枢：12s 前");
     expect(root.innerHTML).not.toContain("发布工位：");
     expect(root.innerHTML).not.toContain("生产车间：");
-    expect(root.innerHTML).toContain("V3 守恒恒等 · 60/100 已对齐");
+    expect(root.innerHTML).toContain("V4 守恒恒等 · 60/100 已对齐");
     expect(root.innerHTML).not.toContain("ac-alert-card");
 
     renderAutoCastPage(
@@ -768,7 +768,7 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
       { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory" },
       { onStateChange: () => {}, onTestAlert: async () => {} },
     );
-    expect(root.innerHTML).toContain("V3 状态中枢在线");
+    expect(root.innerHTML).toContain("V4 状态中枢在线");
     expect(root.innerHTML).not.toContain("自动续跑守护 · 1");
 
     setUiLocale("en");
@@ -778,7 +778,7 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
       { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "overview" },
       { onStateChange: () => {}, onTestAlert: async () => {} },
     );
-    expect(root.innerHTML).toContain("V3 State Hub: 12s ago");
+    expect(root.innerHTML).toContain("V4 State Hub: 12s ago");
     expect(root.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
     renderAutoCastPage(
       root,
@@ -786,7 +786,7 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
       { filter: "delivered", search: "", selectedEpisodeKey: null, showPendingQueues: false, notice: "", viewMode: "factory" },
       { onStateChange: () => {}, onTestAlert: async () => {} },
     );
-    expect(root.innerHTML).toContain("V3 State Hub Online");
+    expect(root.innerHTML).toContain("V4 State Hub Online");
     expect(root.innerHTML).not.toMatch(/[\u4e00-\u9fff]/);
     setUiLocale("zh-CN");
   });
@@ -810,8 +810,8 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
       generated_at: nowIso,
       health: {
         state: "operational",
-        headline: "V3 状态中枢运行平稳 · 近 60 分钟落盘 18 / 发布回执 24（42 集/小时）",
-        headline_en: "V3 State Hub healthy · 18 commits / 24 publish acks in 60m (42 ep/h)",
+        headline: "V4 状态中枢运行平稳 · 近 60 分钟落盘 18 / 发布回执 24（42 集/小时）",
+        headline_en: "V4 State Hub healthy · 18 commits / 24 publish acks in 60m (42 ep/h)",
         subheadline: "守恒恒等 60/100 已对齐 · 待制作 15 · 平台待同步 25 · 隔离 0",
         subheadline_en: "Conserved 60/100 aligned · Vault pending 15 · Live pending 25 · Quarantined 0",
         reasons: [],
@@ -2666,7 +2666,7 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
         healthState === "operational"
           ? {
               state: "operational",
-              headline: "V3 状态中枢运行平稳",
+              headline: "V4 状态中枢运行平稳",
               headline_en: "V3 healthy",
               subheadline: "守恒恒等 60/100 已对齐",
               subheadline_en: "Conserved 60/100 aligned",

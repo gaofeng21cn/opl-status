@@ -748,9 +748,9 @@ export async function persistAutoCastLiveFloorSnapshot(
       try {
         recoveryAlertRes = await sendOwnerOnlyHomeInfraAlert(env, target.tenantEmail, {
           kind: "recovered",
-          subject: "[恢复] 内容矩阵 V3 状态中枢恢复正常 - OPL Status",
+          subject: "[恢复] 内容矩阵 V4 状态中枢恢复正常 - OPL Status",
           title: "内容矩阵产线告警解除",
-          summary: `V3 状态中枢已恢复正常（${health.headline}）。`,
+          summary: `V4 状态中枢已恢复正常（${health.headline}）。`,
           details: [
             `原告警起点：${curDeadman.alertSince ?? "未知"}`,
             `恢复时间：${nowIso}`,
@@ -827,7 +827,7 @@ export async function persistAutoCastLiveFloorSnapshot(
                 at: nowIso,
                 kind: "recovered",
                 status: recoveryAlertRes.status,
-                summary: "V3 状态中枢恢复正常，旧告警已清除",
+                summary: "V4 状态中枢恢复正常，旧告警已清除",
                 detail: recoveryAlertRes.detail,
               }),
             },
