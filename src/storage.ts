@@ -110,6 +110,34 @@ export function invalidateStatusCache(db: D1Database): void {
   statusCacheByDb.delete(db);
 }
 
+export const MAX_TELEMETRY_FUTURE_SKEW_MS = 300_000;
+
+export function normalizeTelemetryCollectedAt(
+  rawCollectedAt: unknown,
+  nowMs: number,
+): { iso: string; tsMs: number; clamped: boolean; invalid: boolean } {
+  const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const nowIso = new Date(safeNowMs).toISOString();
+  if (rawCollectedAt === undefined || rawCollectedAt === null) {
+    return { iso: nowIso, tsMs: safeNowMs, clamped: false, invalid: false };
+  }
+  if (typeof rawCollectedAt !== "string") {
+    return { iso: nowIso, tsMs: safeNowMs, clamped: true, invalid: true };
+  }
+  const trimmed = rawCollectedAt.trim();
+  if (!trimmed) {
+    return { iso: nowIso, tsMs: safeNowMs, clamped: false, invalid: false };
+  }
+  const parsed = Date.parse(trimmed);
+  if (!Number.isFinite(parsed)) {
+    return { iso: nowIso, tsMs: safeNowMs, clamped: true, invalid: true };
+  }
+  if (parsed > safeNowMs + MAX_TELEMETRY_FUTURE_SKEW_MS) {
+    return { iso: nowIso, tsMs: safeNowMs, clamped: true, invalid: false };
+  }
+  return { iso: new Date(parsed).toISOString(), tsMs: parsed, clamped: false, invalid: false };
+}
+
 export function dayUtcOf(isoTs: string): string {
   return isoTs.slice(0, 10);
 }
@@ -139,8 +167,8 @@ export async function recordChecksAndIncidents(
   const [latestRes, openIncRes] = await Promise.all([
     db.prepare(`SELECT service_id, ok FROM service_latest`).all<{ service_id: string; ok: number }>(),
     db
-      .prepare(`SELECT id, service_id, fail_streak FROM incidents WHERE status = 'open' ORDER BY id DESC`)
-      .all<{ id: number; service_id: string; fail_streak: number }>(),
+      .prepare(`SELECT id, service_id, severity, fail_streak FROM incidents WHERE status = 'open' ORDER BY id DESC`)
+      .all<{ id: number; service_id: string; severity: string; fail_streak: number }>(),
   ]);
 
   const prevOkByService = new Map<string, number>();
@@ -148,13 +176,14 @@ export async function recordChecksAndIncidents(
     prevOkByService.set(row.service_id, row.ok);
   }
 
-  const openIncidentsByService = new Map<string, Array<{ id: number; fail_streak: number }>>();
+  const openIncidentsByService = new Map<string, Array<{ id: number; severity: "major" | "minor"; fail_streak: number }>>();
   for (const row of openIncRes.results ?? []) {
+    const severity: "major" | "minor" = row.severity === "major" ? "major" : "minor";
     const bucket = openIncidentsByService.get(row.service_id);
     if (bucket) {
-      bucket.push({ id: row.id, fail_streak: row.fail_streak });
+      bucket.push({ id: row.id, severity, fail_streak: row.fail_streak });
     } else {
-      openIncidentsByService.set(row.service_id, [{ id: row.id, fail_streak: row.fail_streak }]);
+      openIncidentsByService.set(row.service_id, [{ id: row.id, severity, fail_streak: row.fail_streak }]);
     }
   }
 
@@ -233,6 +262,35 @@ export async function recordChecksAndIncidents(
       if (activeIncident) {
         activeIncident.fail_streak += 1;
         updatedStreaksByService.set(rec.serviceId, activeIncident.fail_streak);
+        // INV-S03-21: Escalate an active minor incident to major as soon as a probe reports outage.
+        if (activeIncident.severity === "minor" && rec.state === "outage") {
+          const detailCode = rec.statusCode > 0 ? `HTTP ${rec.statusCode}` : "连接异常或超时";
+          activeIncident.severity = "major";
+          incidentStatements.push(
+            db
+              .prepare(
+                `UPDATE incidents SET severity = 'major', summary = ?1
+                 WHERE service_id = ?2 AND status = 'open'`,
+              )
+              .bind(
+                `故障由降级升级为中断（${detailCode}），系统正在持续观测。`,
+                rec.serviceId,
+              ),
+          );
+          transitions.push({
+            eventType: "incident_open",
+            serviceId: rec.serviceId,
+            serviceName: svc.name,
+            tier: svc.tier,
+            region: svc.region,
+            visibility: svc.visibility,
+            severity: "major",
+            statusCode: rec.statusCode,
+            latencyMs: rec.latencyMs,
+            summary: `故障由降级升级为中断（${detailCode}），已升级为 major 故障事件。`,
+            occurredAt: rec.checkedAt,
+          });
+        }
         // Coalesce any legacy duplicate open rows for the same service so at most 1 open incident remains
         if (openBucket && openBucket.length > 1 && activeIncident.id > 0) {
           incidentStatements.push(
@@ -246,8 +304,8 @@ export async function recordChecksAndIncidents(
           openIncidentsByService.set(rec.serviceId, [activeIncident]);
         }
       } else if (prevOk === 0) {
-        openIncidentsByService.set(rec.serviceId, [{ id: -1, fail_streak: 2 }]);
-        const severity = rec.state === "outage" ? "major" : "minor";
+        const severity: "major" | "minor" = rec.state === "outage" ? "major" : "minor";
+        openIncidentsByService.set(rec.serviceId, [{ id: -1, severity, fail_streak: 2 }]);
         const detailCode = rec.statusCode > 0 ? `HTTP ${rec.statusCode}` : "连接异常或超时";
         incidentStatements.push(
           db
@@ -280,6 +338,7 @@ export async function recordChecksAndIncidents(
         });
       }
     } else if (activeIncident && prevOk === 1) {
+      const openedSeverity = activeIncident.severity;
       updatedStreaksByService.delete(rec.serviceId);
       openIncidentsByService.delete(rec.serviceId);
       incidentStatements.push(
@@ -294,7 +353,8 @@ export async function recordChecksAndIncidents(
         tier: svc.tier,
         region: svc.region,
         visibility: svc.visibility,
-        severity: "minor",
+        severity: openedSeverity,
+        openedSeverity,
         statusCode: rec.statusCode,
         latencyMs: rec.latencyMs,
         summary: "连续 2 次探测通过，服务已恢复正常。",

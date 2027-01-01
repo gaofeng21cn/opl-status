@@ -564,7 +564,7 @@ export function mergeCanonicalV3Nodes(nodes: AutoCastV3DashboardSnapshot["nodes"
         mergedSlots[k] = { ...(pv as Record<string, unknown>), ...(v as Record<string, unknown>) };
       } else if (k === "render_ok" || k === "tts_ok") {
         mergedSlots[k] = Boolean(pv || v);
-      } else if (["render_busy", "render_total", "tts_busy", "tts_total", "publish_busy", "publish_profiles", "outbox_pending"].includes(k)) {
+      } else if (["render_busy", "render_total", "tts_busy", "tts_total", "publish_busy", "publish_profiles", "outbox_pending", "xhs_outbox_pending", "bili_outbox_pending"].includes(k)) {
         mergedSlots[k] = Math.max(Number(pv || 0), Number(v || 0));
       } else {
         mergedSlots[k] = v;

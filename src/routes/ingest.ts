@@ -1,7 +1,7 @@
 import { dispatchIncidentTransitions, upsertPushBindTarget } from "../alerts/dispatcher.ts";
 import { normalizeConfiguredHostId, SERVICES } from "../catalog.ts";
 import { processHostNetworkTelemetry } from "../collectors/host-network.ts";
-import { recordChecksAndIncidents, upsertHostSnapshot } from "../storage.ts";
+import { normalizeTelemetryCollectedAt, recordChecksAndIncidents, upsertHostSnapshot } from "../storage.ts";
 import type { Env, HostTelemetryPayload, ServiceCheckRecord } from "../types.ts";
 import { jsonResponse, parsePushDeviceCredentials, requireBearerToken } from "./http.ts";
 import { purgePublicStatusCaches } from "./status.ts";
@@ -83,8 +83,20 @@ export async function handleIngestHost(request: Request, env: Env, ctx?: Executi
     return jsonResponse({ error: "missing_required_fields" }, 400);
   }
 
-  const nowIso = new Date().toISOString();
-  const res = await ingestNormalizedHostPayload(body, env, nowIso, ctx);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const collectedCheck = normalizeTelemetryCollectedAt(body.collectedAt, nowMs);
+  if (collectedCheck.invalid) {
+    return jsonResponse({ error: "invalid_collected_at" }, 400);
+  }
+  if (collectedCheck.clamped) {
+    return jsonResponse({ error: "future_collected_at" }, 400);
+  }
+  const normalizedBody: HostTelemetryPayload = {
+    ...body,
+    collectedAt: collectedCheck.iso,
+  };
+  const res = await ingestNormalizedHostPayload(normalizedBody, env, nowIso, ctx);
   return jsonResponse({ ok: true, hostId: res.hostId, receivedAt: res.receivedAt });
 }
 

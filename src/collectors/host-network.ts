@@ -4,7 +4,12 @@ import {
   evaluateDlPrewarmAlertTransition,
   type DlPrewarmAlertState,
 } from "./http-probes.ts";
-import { getKvCache, setKvCache } from "../storage.ts";
+import {
+  getKvCache,
+  MAX_TELEMETRY_FUTURE_SKEW_MS,
+  normalizeTelemetryCollectedAt,
+  setKvCache,
+} from "../storage.ts";
 import type { HostNetworkMetrics, HostTelemetryPayload, IncidentTransition, RegionId } from "../types.ts";
 
 const TRAFFIC_STATE_TTL_SEC = 90 * 86_400;
@@ -114,12 +119,13 @@ export async function processHostNetworkTelemetry(
   }
 
   const cacheKey = `host:traffic:v1:${hostId}`;
-  const collectedIso = payload.collectedAt || nowIso;
-  const parsedCurMs = Date.parse(collectedIso);
-  const curMs = Number.isFinite(parsedCurMs) ? parsedCurMs : Date.parse(nowIso);
+  const parsedNowMs = Date.parse(nowIso);
+  const nowMs = Number.isFinite(parsedNowMs) ? parsedNowMs : Date.now();
+  const normCollected = normalizeTelemetryCollectedAt(payload.collectedAt, nowMs);
+  const collectedIso = normCollected.iso;
+  const curMs = normCollected.tsMs;
   const dayUtc = new Date(curMs).toISOString().slice(0, 10);
   const monthUtc = dayUtc.slice(0, 7);
-  const nowMs = Date.parse(nowIso);
 
   const prev = await getKvCache<HostTrafficState>(db, cacheKey, nowIso);
   const baseRxBytes = prev && prev.dayUtc === dayUtc ? prev.dayRxBytes : 0;
@@ -143,14 +149,16 @@ export async function processHostNetworkTelemetry(
 
   if (prev) {
     const prevMs = Date.parse(prev.lastCollectedAt);
-    const dtSec = Number.isFinite(prevMs) ? (curMs - prevMs) / 1000 : -1;
+    // Self-heal watermarks corrupted by legacy NaN or far-future (>+300s) collectedAt values.
+    const prevPoisoned = !Number.isFinite(prevMs) || prevMs > nowMs + MAX_TELEMETRY_FUTURE_SKEW_MS;
+    const dtSec = prevPoisoned ? 0 : (curMs - prevMs) / 1000;
 
-    if (dtSec <= 0) {
+    if (!prevPoisoned && dtSec <= 0) {
       shouldAdvanceCounters = false;
       rxMbps = prev.lastRxMbps;
       txMbps = prev.lastTxMbps;
       tcpRetransPct = prev.lastTcpRetransPct;
-    } else {
+    } else if (!prevPoisoned) {
       const dRx = counterDelta(rawNet.rxBytes, prev.lastRxBytes);
       const dTx = counterDelta(rawNet.txBytes, prev.lastTxBytes);
       dayRxBytes += dRx;
@@ -500,6 +508,7 @@ export async function processHostNetworkTelemetry(
   const hasAnyHostAlert = Object.keys(mergedAlerts).length > 0;
   const enrichedPayload: HostTelemetryPayload = {
     ...payload,
+    collectedAt: collectedIso,
     verdict: hasAnyHostAlert ? "ALERT" : payload.verdict || "OK",
     host: {
       ...payload.host,
