@@ -385,7 +385,7 @@ async function evaluateSingleTenantAutoCastDeadman(
                   summary:
                     cur.reason === "version_fence_lagging"
                       ? "在线算力节点版本栅栏已恢复对齐或进入休眠"
-                      : "V3 状态中枢遥测与健康态已恢复正常",
+                      : "V4 状态中枢遥测与健康态已恢复正常",
                   detail: health.subheadline,
                 }),
               },
@@ -418,11 +418,11 @@ async function evaluateSingleTenantAutoCastDeadman(
 
     const reason = isDisconnected ? "telemetry_disconnected" : "v3_health_outage";
     const subject = isDisconnected
-      ? `[遥测中断] V3 状态中枢超过 ${Math.round(syncAgeMin ?? staleThreshold)} 分钟未上报 - OPL Status`
+      ? `[遥测中断] V4 状态中枢超过 ${Math.round(syncAgeMin ?? staleThreshold)} 分钟未上报 - OPL Status`
       : `[红线告警] ${health.headline} - OPL Status`;
-    const title = isDisconnected ? "V3 状态中枢遥测同步中断" : health.headline;
+    const title = isDisconnected ? "V4 状态中枢遥测同步中断" : health.headline;
     const summaryText = isDisconnected
-      ? `已超过 ${Math.round(syncAgeMin ?? staleThreshold)} 分钟未收到 V3 状态中枢快照（最后接收：${bundle.liveFloor.receivedAt}）。`
+      ? `已超过 ${Math.round(syncAgeMin ?? staleThreshold)} 分钟未收到 V4 状态中枢快照（最后接收：${bundle.liveFloor.receivedAt}）。`
       : health.subheadline;
     const details = isDisconnected
       ? [
@@ -449,7 +449,7 @@ async function evaluateSingleTenantAutoCastDeadman(
           occurredAt: nowIso,
         });
       } catch {
-        alertRes = { status: "failed", detail: "V3 告警发送异常" };
+        alertRes = { status: "failed", detail: "V4 告警发送异常" };
       }
     }
 
@@ -626,7 +626,7 @@ export async function handleTestAutoCastAlert(request: Request, env: Env): Promi
       `纳管账号：${acctCount} 个 · 主题域：${topicCount} 个`,
       `正式已交付：${rec.funnel.totalSeries} 季 / ${rec.funnel.sealedEpisodes} 集`,
       `线上已核验：${rec.funnel.liveTotalEpisodes} 集（对齐 ${rec.funnel.liveAlignedEpisodes} 集）`,
-      `智能静默策略：仅在 V3 状态中枢遥测中断 ≥${staleMin} 分钟或中枢报告 outage 时推送`,
+      `智能静默策略：仅在 V4 状态中枢遥测中断 ≥${staleMin} 分钟或中枢报告 outage 时推送`,
     ],
     occurredAt: nowIso,
   });

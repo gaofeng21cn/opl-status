@@ -59,8 +59,8 @@ describe("AutoCast pluggable view registry, 2+2 cognitive switcher & pixel bundl
     const sampleAc: AutoCastView = {
       ownerEmail: "owner@example.com",
       overallState: "operational",
-      headline: "V3 状态中枢运行平稳",
-      headlineEn: "V3 State Hub Healthy",
+      headline: "V4 状态中枢运行平稳",
+      headlineEn: "V4 State Hub Healthy",
       subheadline: "守恒恒等已对齐",
       subheadlineEn: "Conservation invariant aligned",
       staleRunningMinutes: 20,

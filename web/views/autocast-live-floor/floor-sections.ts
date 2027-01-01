@@ -155,7 +155,7 @@ export function buildAutoCastLiveFloorHtml(
             g.online
               ? g.uptimeSeconds > 0
                 ? tr(`自动续跑守护 · ${fmtUptime(g.uptimeSeconds)}`, `Auto-Resume · ${fmtUptime(g.uptimeSeconds)}`)
-                : tr("V3 状态中枢在线", "V3 State Hub Online")
+                : tr("V4 状态中枢在线", "V4 State Hub Online")
               : tr("守护待启动", "Guardian Standby"),
           )}
           ${g.online ? infoTipHtml(tr("后台守护运行状态", "Auto-Resume Guardian"), guardianTipLines) : ""}

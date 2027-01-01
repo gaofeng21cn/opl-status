@@ -164,8 +164,8 @@ export function resolveV3Health(v3: AutoCastV3DashboardSnapshot): {
           reasons: [],
         };
       }
-      const headline = vm.headline || v3.health?.headline || (vmState === "operational" ? "V3 状态中枢运行平稳" : "V3 状态中枢存在异常");
-      const headlineEn = vm.headline_en || v3.health?.headline_en || vm.headline || v3.health?.headline || (vmState === "operational" ? "V3 State Hub healthy" : "V3 State Hub degraded");
+      const headline = vm.headline || v3.health?.headline || (vmState === "operational" ? "V4 状态中枢运行平稳" : "V4 状态中枢存在异常");
+      const headlineEn = vm.headline_en || v3.health?.headline_en || vm.headline || v3.health?.headline || (vmState === "operational" ? "V4 State Hub healthy" : "V4 State Hub degraded");
       return {
         state: vmState,
         headline,
@@ -227,8 +227,8 @@ export function resolveV3Health(v3: AutoCastV3DashboardSnapshot): {
   if (!v3.invariants_ok) {
     return {
       state: "outage",
-      headline: "V3 状态守恒不变量异常",
-      headlineEn: "V3 conservation invariant drift detected",
+      headline: "V4 状态守恒不变量异常",
+      headlineEn: "V4 conservation invariant drift detected",
       subheadline: `分区合计 ${cc.sum_partitions} 与活跃集数 ${cc.total_active} 不一致或存在重复租约`,
       subheadlineEn: `Partition sum ${cc.sum_partitions} differs from active episodes ${cc.total_active} or duplicate leases exist`,
       reasons: ["invariant_drift"],
@@ -272,8 +272,8 @@ export function resolveV3Health(v3: AutoCastV3DashboardSnapshot): {
     : `${tp.ep_per_hour} ep/h`;
   return {
     state: "operational",
-    headline: `V3 状态中枢运行平稳 · 近 ${tp.window_min} 分钟落盘 ${tp.committed_stages} / 发布回执 ${tp.published_acks}（${dualZh}）`,
-    headlineEn: `V3 State Hub healthy · ${tp.committed_stages} commits / ${tp.published_acks} publish acks in ${tp.window_min}m (${dualEn})`,
+    headline: `V4 状态中枢运行平稳 · 近 ${tp.window_min} 分钟落盘 ${tp.committed_stages} / 发布回执 ${tp.published_acks}（${dualZh}）`,
+    headlineEn: `V4 State Hub healthy · ${tp.committed_stages} commits / ${tp.published_acks} publish acks in ${tp.window_min}m (${dualEn})`,
     subheadline: `守恒恒等 ${cc.aligned_count}/${cc.total_active} 已对齐 · 待制作 ${cc.vault_pending_count} · 平台待同步 ${cc.live_pending_count} · 隔离 ${cc.quarantined_count}`,
     subheadlineEn: `Conserved ${cc.aligned_count}/${cc.total_active} aligned · Vault pending ${cc.vault_pending_count} · Live pending ${cc.live_pending_count} · Quarantined ${cc.quarantined_count}`,
     reasons: [],
@@ -873,7 +873,7 @@ export function normalizeV3SnapshotToLiveFloor(
 
   return {
     schema: "opl.autocast.dashboard_snapshot.v3",
-    collectorHost: (typeof snap.collectorHost === "string" && snap.collectorHost.trim()) || "OPL-V3-STATE-HUB",
+    collectorHost: (typeof snap.collectorHost === "string" && snap.collectorHost.trim()) || "OPL-V4-STATE-HUB",
     collectedAt: collectedAtIso,
     activeWorkCount,
     guardian: {

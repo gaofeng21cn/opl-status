@@ -509,7 +509,7 @@ export function renderAutoCastPage(
   const v3SyncBadgeHtml = (() => {
     const syncSec = ac.liveFloorSyncSeconds ?? null;
     if (syncSec === null) {
-      return `<span class="badge badge-neutral">${esc(tr("V3 状态中枢：待同步", "V3 State Hub: pending"))}</span>`;
+      return `<span class="badge badge-neutral">${esc(tr("V4 状态中枢：待同步", "V4 State Hub: pending"))}</span>`;
     }
     const staleLimitSec = Math.max(60, (ac.staleRunningMinutes || 20) * 60);
     const cls = syncSec >= staleLimitSec ? "badge-bad" : syncSec <= 120 ? "badge-ok" : "badge-neutral";
@@ -519,7 +519,7 @@ export function renderAutoCastPage(
         : syncSec < 3600
           ? tr(`${Math.round(syncSec / 60)}m 前`, `${Math.round(syncSec / 60)}m ago`)
           : tr(`${(syncSec / 3600).toFixed(1)}h 前（失联）`, `${(syncSec / 3600).toFixed(1)}h ago (stale)`);
-    return `<span class="badge ${cls}">${esc(tr(`V3 状态中枢：${ageText}`, `V3 State Hub: ${ageText}`))}</span>`;
+    return `<span class="badge ${cls}">${esc(tr(`V4 状态中枢：${ageText}`, `V4 State Hub: ${ageText}`))}</span>`;
   })();
 
   const configuredConsoleBaseUrl = readLocalReviewConsoleBaseUrl();
@@ -814,10 +814,10 @@ export function renderAutoCastPage(
       ? `<span class="ac-arch-chip ${v3Snap.invariants_ok ? "is-healthy" : "is-warn"} tabular">${esc(
           v3Snap.invariants_ok
             ? tr(
-                `V3 守恒恒等 · ${v3Snap.conservation_check.aligned_count}/${v3Snap.conservation_check.total_active} 已对齐`,
-                `V3 Conserved · ${v3Snap.conservation_check.aligned_count}/${v3Snap.conservation_check.total_active} Aligned`,
+                `V4 守恒恒等 · ${v3Snap.conservation_check.aligned_count}/${v3Snap.conservation_check.total_active} 已对齐`,
+                `V4 Conserved · ${v3Snap.conservation_check.aligned_count}/${v3Snap.conservation_check.total_active} Aligned`,
               )
-            : tr("V3 守恒不变量异常", "V3 Invariant Drift"),
+            : tr("V4 守恒不变量异常", "V4 Invariant Drift"),
         )}</span>`
       : `<span class="ac-arch-chip ${ledgerHealthy ? "is-healthy" : "is-warn"} tabular">${esc(
           ledgerHealthy
@@ -1252,7 +1252,7 @@ export function renderAutoCastPage(
             <div>
               <h2 class="ac-lane-title">
                 <span class="status-dot status-${vw.online ? "operational" : "degraded"}"></span>
-                <span>${esc(tr("多车间生产总控集群", "Multi-Workshop Production Cluster"))} · V3</span>
+                <span>${esc(tr("多车间生产总控集群", "Multi-Workshop Production Cluster"))} · V4</span>
               </h2>
               <p class="ac-lane-sub">${esc(tr("实时集群槽位汇总 · NAS 单副本母版金库交接", "Live cluster slots · NAS single-master vault handoff"))}</p>
             </div>
@@ -1282,7 +1282,7 @@ export function renderAutoCastPage(
               <span class="ac-gate-val tabular">${esc(vaultGateText)}</span>
             </div>
             <div class="ac-gate-pill ${v3Snap?.invariants_ok ? "gate-ok" : "gate-bad"}">
-              <span class="ac-gate-label">${esc(tr("3 · V3 守恒断言", "3 · V3 Conservation"))}</span>
+              <span class="ac-gate-label">${esc(tr("3 · V4 守恒断言", "3 · V4 Conservation"))}</span>
               <span class="ac-gate-val tabular">${esc(v3Snap?.invariants_ok ? tr(`${ac.funnel.liveAlignedEpisodes}/${ac.funnel.plannedEpisodes} 对齐`, `${ac.funnel.liveAlignedEpisodes}/${ac.funnel.plannedEpisodes} aligned`) : tr("待复核", "Check"))}</span>
             </div>
             <div class="ac-gate-pill ${(vw.hostDiskFreeGib ?? 100) >= 25 ? "gate-ok" : "gate-warn"}">
@@ -1465,7 +1465,7 @@ export function renderAutoCastPage(
             <div>
               <h2 class="ac-lane-title">
                 <span class="status-dot status-${vp.online ? "operational" : "outage"}"></span>
-                <span>${esc(tr("矩阵多工位发布总控", "Multi-Station Publish Dispatch"))} · V3</span>
+                <span>${esc(tr("矩阵多工位发布总控", "Multi-Station Publish Dispatch"))} · V4</span>
               </h2>
               <p class="ac-lane-sub">${esc(tr("独立会话并发发布 · 本地 Outbox 幂等回执", "Isolated parallel publish · idempotent local outbox acks"))}</p>
             </div>
