@@ -43,8 +43,32 @@
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--ac-card-shadow-elevated, var(--shadow-card));
   overflow: hidden;
+}
+
+.tenant-onboarding-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.tenant-onboarding-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tenant-name-scope-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(200px, 100%), 1fr));
+  gap: 8px;
 }
 
 @media (max-width: 960px) {
@@ -85,13 +109,15 @@
 }
 
 @media (min-width: 961px) {
-  .rail-cell {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    grid-row: span 3;
-    grid-template-rows: subgrid;
-    row-gap: 4px;
-    align-items: start;
+  @supports (grid-template-rows: subgrid) {
+    .rail-cell {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      grid-row: span 3;
+      grid-template-rows: subgrid;
+      row-gap: 4px;
+      align-items: start;
+    }
   }
 }
 
@@ -191,6 +217,43 @@
 
 .compute-coord-table td.coord-metric-col {
   white-space: nowrap;
+}
+
+.coord-metric-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+@container (width < 680px) {
+  .compute-coord-table td.coord-metric-col {
+    white-space: normal;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  .compute-coord-table td.coord-metric-col .coord-metric-stack {
+    align-items: flex-end;
+    text-align: right;
+    flex: 1 1 140px;
+  }
+  .compute-coord-table td.coord-metric-col .resource-id-sub {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: right;
+  }
+  .compute-coord-table td.coord-metric-col .badge,
+  .compute-coord-table td.coord-metric-col .inv-kind-pill {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+    text-align: right;
+    flex-shrink: 1;
+    line-height: 1.35;
+    border-radius: 7px;
+  }
 }
 
 .coord-chip-list {
@@ -556,7 +619,7 @@ html[data-theme="dark"] .gpu-slot-tile.is-service .gpu-slot-tag {
 
 .host-sys-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
   gap: 8px 12px;
 }
 
@@ -591,6 +654,8 @@ html[data-theme="dark"] .gpu-slot-tile.is-service .gpu-slot-tag {
 
 .collector-meter-item {
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .collector-meter-label {
@@ -603,10 +668,13 @@ html[data-theme="dark"] .gpu-slot-tile.is-service .gpu-slot-tag {
   color: var(--text-muted);
   margin-bottom: 4px;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .collector-meter-label > span:first-child {
   min-width: 0;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -614,7 +682,11 @@ html[data-theme="dark"] .gpu-slot-tile.is-service .gpu-slot-tag {
 
 .collector-meter-label > span:last-child {
   margin-inline-start: auto;
-  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Compact Full-Width Watchdog Strip for Compute Cluster */
@@ -843,6 +915,7 @@ html[data-theme="dark"] .inv-kind-service {
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--bg-page);
+  box-shadow: var(--ac-glass-highlight, none);
   padding: 11px 13px;
   display: flex;
   flex-direction: column;
@@ -850,6 +923,35 @@ html[data-theme="dark"] .inv-kind-service {
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
+}
+
+@supports (grid-template-rows: subgrid) {
+  .storage-pool-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-row: span 5;
+    grid-template-rows: subgrid;
+    row-gap: 6px;
+    align-items: start;
+  }
+}
+
+@media (max-width: 960px) {
+  .storage-pools-grid-writable > .storage-pool-card,
+  .storage-pools-grid-archive > .storage-pool-card {
+    grid-row: auto;
+    grid-template-rows: none;
+  }
+}
+
+@media (max-width: 560px) {
+  .storage-pools-grid {
+    grid-template-columns: 1fr;
+  }
+  .storage-pool-card {
+    grid-row: auto;
+    grid-template-rows: none;
+  }
 }
 
 .storage-pool-card.is-primary {
@@ -1008,19 +1110,15 @@ html[data-theme="dark"] .inv-kind-service {
 .cluster-services-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-@media (max-width: 760px) {
-  .cluster-services-grid {
-    grid-template-columns: 1fr;
-  }
+  column-gap: 10px;
+  row-gap: 10px;
 }
 
 .cluster-service-card {
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--bg-page);
+  box-shadow: var(--ac-glass-highlight, none);
   padding: 11px 13px;
   display: flex;
   flex-direction: column;
@@ -1030,6 +1128,33 @@ html[data-theme="dark"] .inv-kind-service {
   overflow: hidden;
   cursor: pointer;
   transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+@supports (grid-template-rows: subgrid) {
+  .cluster-service-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-row: span 4;
+    grid-template-rows: subgrid;
+    row-gap: 6px;
+    align-items: start;
+  }
+}
+
+@media (max-width: 760px) {
+  .cluster-services-grid {
+    grid-template-columns: 1fr;
+  }
+  .cluster-service-card {
+    grid-row: auto;
+    grid-template-rows: none;
+  }
+}
+
+.cluster-service-specs.is-empty {
+  display: block;
+  margin: 0;
+  min-height: 0;
 }
 
 .cluster-service-card:hover,
@@ -1223,6 +1348,7 @@ html[data-theme="dark"] .badge-sleeping {
   border: 1px solid var(--border);
   border-radius: 11px;
   background: var(--bg-page);
+  box-shadow: var(--ac-glass-highlight, none);
   padding: 12px 14px;
   display: flex;
   flex-direction: column;
@@ -1234,13 +1360,25 @@ html[data-theme="dark"] .badge-sleeping {
 }
 
 @media (min-width: 840px) {
-  .fleet-host-card {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    grid-row: span 4;
-    grid-template-rows: subgrid;
-    row-gap: 10px;
-    align-items: stretch;
+  @supports (grid-template-rows: subgrid) {
+    .fleet-host-card {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      grid-row: span 4;
+      grid-template-rows: subgrid;
+      row-gap: 10px;
+      align-items: start;
+    }
+    .fleet-host-card > .fleet-slot-head,
+    .fleet-host-card > .fleet-slot-accel,
+    .fleet-host-card > .fleet-slot-vitals {
+      width: 100%;
+      align-self: stretch;
+    }
+    .fleet-host-card > .fleet-slot-foot {
+      width: 100%;
+      align-self: end;
+    }
   }
 }
 
@@ -1473,9 +1611,10 @@ html[data-theme="dark"] .badge-sleeping {
   gap: 8px 10px;
 }
 
-@container fleet-accel (inline-size < 342px) {
+@container fleet-accel (inline-size < 430px) {
   .fleet-gpu-meters {
     grid-template-columns: 1fr;
+    gap: 6px;
   }
 }
 

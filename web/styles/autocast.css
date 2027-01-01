@@ -139,7 +139,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
   padding: 14px 16px;
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--ac-card-shadow-elevated, var(--shadow-card));
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -311,6 +311,7 @@
   border: 1px solid var(--border);
   border-radius: 12px;
   padding: 14px 15px;
+  box-shadow: var(--ac-glass-highlight, none);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -329,10 +330,18 @@
     grid-row: span 5;
     grid-template-rows: subgrid;
     row-gap: 10px;
-    align-items: stretch;
+    align-items: start;
+  }
+  .ac-account-card > .ac-attr-grid {
+    width: 100%;
+    align-self: stretch;
   }
   .ac-account-card .ac-progress-track {
     align-self: center;
+  }
+  .ac-account-card > .ac-account-metrics {
+    width: 100%;
+    align-self: end;
   }
 }
 
@@ -497,7 +506,7 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
   padding: 16px 18px;
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--ac-card-shadow-elevated, var(--shadow-card));
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -513,7 +522,12 @@
     grid-row: span 4;
     grid-template-rows: subgrid;
     row-gap: 12px;
-    align-items: stretch;
+    align-items: start;
+  }
+  .ac-lane-card > .ac-runner-box,
+  .ac-lane-card > .ac-gates-grid {
+    width: 100%;
+    align-self: stretch;
   }
 }
 
@@ -797,6 +811,12 @@
   margin-top: 10px;
 }
 
+.ac-guardrail-grid.is-five-cols {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin-top: 0;
+  margin-bottom: 14px;
+}
+
 .ac-guard-cell {
   background: var(--bg-subtle);
   border: 1px solid var(--border);
@@ -813,12 +833,16 @@
 .ac-guard-cell .k {
   font-size: 11.5px;
   color: var(--text-muted);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .ac-guard-cell .v {
   font-size: 16px;
   font-weight: 700;
   margin-top: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 /* 4. Series Reconciliation Matrix — Top/Bottom Aligned Series Cards */
@@ -893,7 +917,8 @@
 .ac-series-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(248px, 100%), 1fr));
-  gap: 10px;
+  column-gap: 10px;
+  row-gap: 10px;
 }
 
 .ac-series-card {
@@ -901,6 +926,7 @@
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 11px 12px;
+  box-shadow: var(--ac-glass-highlight, none);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -908,6 +934,38 @@
   max-width: 100%;
   overflow: hidden;
   transition: border-color 0.15s ease;
+}
+
+.ac-series-ep-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+@supports (grid-template-rows: subgrid) {
+  .ac-series-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-row: span 4;
+    grid-template-rows: subgrid;
+    row-gap: 8px;
+    align-items: start;
+  }
+  .ac-series-card > .ac-series-foot {
+    width: 100%;
+    align-self: end;
+  }
+}
+
+@media (max-width: 560px) {
+  .ac-series-grid {
+    grid-template-columns: 1fr;
+  }
+  .ac-series-card {
+    grid-row: auto;
+    grid-template-rows: none;
+  }
 }
 
 .ac-series-card:hover {
@@ -1199,7 +1257,8 @@
   .ac-compass-split {
     grid-template-columns: 1fr;
   }
-  .ac-guardrail-grid {
+  .ac-guardrail-grid,
+  .ac-guardrail-grid.is-five-cols {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
@@ -1208,9 +1267,15 @@
   .ac-funnel-grid,
   .ac-gates-grid,
   .ac-bays-grid,
-  .ac-guardrail-grid,
   .ac-attr-grid {
     grid-template-columns: 1fr;
+  }
+  .ac-guardrail-grid,
+  .ac-guardrail-grid.is-five-cols {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ac-guardrail-grid.is-five-cols > .ac-guard-cell:last-child {
+    grid-column: 1 / -1;
   }
   .ac-account-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -5947,8 +6012,8 @@ html.ac-lf-dragging-active * {
   flex-direction: column;
   gap: 4px;
   width: 100%;
-  margin-top: 2px;
-  padding-top: 7px;
+  margin-top: 0;
+  padding-top: 9px;
   border-top: 1px dashed color-mix(in srgb, var(--border) 78%, transparent);
 }
 

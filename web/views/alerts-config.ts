@@ -480,21 +480,25 @@ export function createAlertsController(deps: AlertsControllerDeps): {
               <div class="bind-panel">
                 <div class="bind-panel-head">
                   <strong>${esc(tr("方式 1：绑定 OPL Cloud 账号（推荐 · 立即同步）", "Method 1: Bind OPL Cloud Account (Recommended)"))}</strong>
-                  ${boundAccounts.length > 0 ? `<button type="button" id="sync-accounts-btn" class="btn btn-sm">${esc(tr("刷新设备列表", "Refresh Devices"))}</button>` : ""}
+                  ${boundAccounts.length > 0 ? `<button type="button" id="sync-accounts-btn" class="btn btn-sm">${esc(tr("刷新设备列表", "Refresh Devices"))}</button>` : `<span class="badge badge-ok">${esc(tr("自动同步", "Auto Sync"))}</span>`}
                 </div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+                <div class="bind-panel-action">
                   <input id="bind-account-email" class="input-ctrl" style="flex:1 1 160px;min-width:0" type="email" value="${esc(currentUserEmail)}" placeholder="${esc(tr("输入 OPL Cloud 登录邮箱", "Enter OPL Cloud email"))}" />
                   <button type="button" id="bind-account-btn" class="btn btn-primary btn-sm">${esc(tr("绑定并同步", "Bind & Sync"))}</button>
                 </div>
-                ${boundAccountRows}
+                <div class="bind-panel-body">${boundAccountRows}</div>
               </div>
 
               <div class="bind-panel">
                 <div class="bind-panel-head">
                   <strong>${esc(tr("方式 2：OPL Link 手机扫码直连（立即生效）", "Method 2: Scan QR with OPL Link Mobile"))}</strong>
-                  <button type="button" id="start-qr-bind-btn" class="btn btn-sm">${esc(activeQrBind ? tr("重新生成二维码", "Regenerate QR") : tr("生成绑定二维码", "Generate Pairing QR"))}</button>
+                  <span class="badge badge-neutral">${esc(tr("HPKE 端到端", "HPKE E2EE"))}</span>
                 </div>
-                ${qrSectionHtml}
+                <div class="bind-panel-action">
+                  <button type="button" id="start-qr-bind-btn" class="btn btn-sm">${esc(activeQrBind ? tr("重新生成二维码", "Regenerate QR") : tr("生成绑定二维码", "Generate Pairing QR"))}</button>
+                  <span class="bind-panel-action-hint">${esc(tr("单次有效 · 扫码自动交换公钥", "One-time code · auto key exchange"))}</span>
+                </div>
+                <div class="bind-panel-body">${qrSectionHtml}</div>
               </div>
             </div>
 
