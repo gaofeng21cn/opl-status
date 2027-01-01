@@ -172,13 +172,13 @@ export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageS
 
   const sharedGovernanceHtml = shared
     ? `
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:12px;margin-bottom:14px">
-        <div style="padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column;gap:8px;min-width:0">
+      <div class="tenant-onboarding-grid">
+        <div class="tenant-onboarding-card">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
             <strong style="font-size:13px;min-width:0">${esc(tr("空间可见范围与查看者脱敏策略", "Visibility Scope & Viewer Privacy Policy"))}</strong>
             <span class="badge badge-neutral mono">/spaces/${esc(shared.slug)}</span>
           </div>
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:8px">
+          <div class="tenant-name-scope-grid">
             <input type="text" id="shared-space-name-input" value="${esc(shared.name)}" placeholder="${esc(tr("共享大屏名称（如：课题组计算资源）", "Shared dashboard name (e.g. Lab Compute Pool)"))}" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px;min-width:0;width:100%;max-width:100%" />
             <select id="shared-space-visibility-select" style="padding:6px 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-card);color:var(--text-primary);font-size:12.5px;min-width:0;width:100%;max-width:100%">
               <option value="internal_members" ${shared.visibilityMode === "internal_members" ? "selected" : ""}>${esc(tr("内部成员自动只读可见（推荐）", "Internal members read-only (Recommended)"))}</option>
@@ -267,7 +267,7 @@ export function renderTenantAccessPanel(hi: HomeInfraView, state: HomeInfraPageS
       </div>
       ${newTokenBanner}
       ${sharedGovernanceHtml}
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:12px;margin-bottom:14px">
+      <div class="tenant-onboarding-grid">
         <div style="padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--bg-subtle);display:flex;flex-direction:column;gap:8px;min-width:0">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;min-width:0">
             <strong style="font-size:13px;min-width:0">${esc(tr("接入方式一（零安装）：网页直配云端定时探活", "Option 1 (Zero-Install): Cloud HTTP Availability Probes"))}</strong>

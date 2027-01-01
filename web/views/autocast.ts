@@ -1900,8 +1900,10 @@ export function renderAutoCastPage(
               ${s.mediaKind && s.mediaKind !== "video" ? `<span class="ac-mini-tag">${esc(formatMediaKindLabel(s.mediaKind))}</span>` : ""}
               ${seriesHeldCount > 0 ? `<span class="ac-mini-tag is-hold tabular">${esc(tr(`暂扣 ${seriesHeldCount}`, `Held ${seriesHeldCount}`))}</span>` : ""}
             </div>
-            <div class="ac-ep-cells">${cellsHtml}</div>
-            ${matchHintHtml}
+            <div class="ac-series-ep-body">
+              <div class="ac-ep-cells">${cellsHtml}</div>
+              ${matchHintHtml}
+            </div>
             <div class="ac-series-foot">
               <span class="tabular">${esc(isPlanningOnly ? tr("排产筹备中", "In Planning") : tr(`核验 ${s.liveVerifiedCount}/${s.plannedCount} 篇${s.stagedPendingCount > 0 ? ` · 待发 ${s.stagedPendingCount}` : ""}${s.liveOutdatedCount > 0 ? ` · 待更 ${s.liveOutdatedCount}` : ""}`, `Verified ${s.liveVerifiedCount}/${s.plannedCount}${s.stagedPendingCount > 0 ? ` · Queued ${s.stagedPendingCount}` : ""}${s.liveOutdatedCount > 0 ? ` · Rev ${s.liveOutdatedCount}` : ""}`))}</span>
               <span class="tabular">${esc(s.views > 0 ? `▶ ${fmtCompactNum(s.views)} · ★ ${fmtCompactNum(s.collects)}` : isPlanningOnly ? tr("待投产", "Pre-launch") : tr("待首发/累积中", "Staged / Accumulating"))}</span>
@@ -2190,7 +2192,7 @@ export function renderAutoCastPage(
         ${
           hasTrafficInScope
             ? `
-          <div class="ac-guardrail-grid" style="grid-template-columns:repeat(5,minmax(0,1fr));margin-bottom:14px">
+          <div class="ac-guardrail-grid is-five-cols">
             <div class="ac-guard-cell"><div class="k">${esc(tr("累计总播放", "Total Views"))}</div><div class="v tabular">${fmtCompactNum(scopedMetrics.totalViews)}</div></div>
             <div class="ac-guard-cell"><div class="k">${esc(tr("累计总收藏", "Total Saves"))}</div><div class="v tabular">${fmtCompactNum(scopedMetrics.totalCollects)}</div></div>
             <div class="ac-guard-cell"><div class="k">${esc(tr("累计总点赞", "Total Likes"))}</div><div class="v tabular">${fmtCompactNum(scopedMetrics.totalLikes)}</div></div>

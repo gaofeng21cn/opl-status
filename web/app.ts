@@ -399,7 +399,7 @@ function renderChunkLoadingPlaceholder(text: string, kpiCount = 4): void {
         <span class="banner-sub" style="margin:0">${esc(text)}</span>
         <span class="sk-bar" style="width:92px"></span>
       </div>
-      <div class="route-skeleton-kpis" style="grid-template-columns:repeat(${kpiCount},minmax(0,1fr))">${cards}</div>
+      <div class="route-skeleton-kpis ${kpiCount === 3 ? "is-cols-3" : ""}">${cards}</div>
       <div class="route-skeleton-panel" aria-hidden="true">
         <span class="sk-bar sk-bar-sm"></span>
         <span class="sk-bar" style="width:94%;height:14px"></span>

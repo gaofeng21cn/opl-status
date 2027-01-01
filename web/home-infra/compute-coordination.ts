@@ -149,15 +149,12 @@ export function renderClusterServicesStrip(
       const roleMetric = allMetrics.find((m) => roleKeySet.has(m.label));
       const detailMetrics = allMetrics.filter((m) => !roleKeySet.has(m.label)).slice(0, 3);
       const specsToShow = detailMetrics.length > 0 ? detailMetrics : allMetrics.slice(0, 3);
-      const specsHtml =
-        specsToShow.length > 0
-          ? `<div class="cluster-service-specs">${specsToShow
-              .map(
-                (m) =>
-                  `<div class="cluster-service-spec-row"><span class="cluster-service-spec-k">${esc(m.label)}</span><strong class="cluster-service-spec-v mono">${esc(m.value)}</strong></div>`,
-              )
-              .join("")}</div>`
-          : "";
+      const specsHtml = `<div class="cluster-service-specs${specsToShow.length === 0 ? " is-empty" : ""}">${specsToShow
+        .map(
+          (m) =>
+            `<div class="cluster-service-spec-row"><span class="cluster-service-spec-k">${esc(m.label)}</span><strong class="cluster-service-spec-v mono">${esc(m.value)}</strong></div>`,
+        )
+        .join("")}</div>`;
       return `
         <article class="cluster-service-card" data-jump-tab="home" data-jump-node="${esc(n.id)}" tabindex="0" role="button" title="${esc(tr("点击在下方拓扑图中查看此公共服务详情", "Click to inspect this shared service in the topology"))}">
           <div class="cluster-service-head">
@@ -382,16 +379,16 @@ export function renderClusterCoordinationSection(
 
     const aiFreeCell =
       isInferenceService && discrete.length > 0
-        ? `<strong>${esc(tr(`常驻服务 (${discrete.length} 卡)`, `Service (${discrete.length} GPUs)`))}</strong><div class="resource-id-sub mono">${esc(tr(`均载 ${avgUtil.toFixed(0)}% · 显存 ${(usedVramMib / 1024).toFixed(0)}/${(totalVramMib / 1024).toFixed(0)} GiB`, `Avg ${avgUtil.toFixed(0)}% · VRAM ${(usedVramMib / 1024).toFixed(0)}/${(totalVramMib / 1024).toFixed(0)} GiB`))}</div>`
+        ? `<div class="coord-metric-stack"><strong>${esc(tr(`常驻服务 (${discrete.length} 卡)`, `Service (${discrete.length} GPUs)`))}</strong><div class="resource-id-sub mono">${esc(tr(`均载 ${avgUtil.toFixed(0)}% · 显存 ${(usedVramMib / 1024).toFixed(0)}/${(totalVramMib / 1024).toFixed(0)} GiB`, `Avg ${avgUtil.toFixed(0)}% · VRAM ${(usedVramMib / 1024).toFixed(0)}/${(totalVramMib / 1024).toFixed(0)} GiB`))}</div></div>`
         : discrete.length > 0
-          ? `<strong>${esc(tr(`空闲 ${freeCards} / ${discrete.length} 卡`, `${freeCards} / ${discrete.length} Free`))}</strong><div class="resource-id-sub mono">${esc(tr(`余 ${(freeVramMib / 1024).toFixed(1)} / ${(totalVramMib / 1024).toFixed(0)} GiB 显存`, `${(freeVramMib / 1024).toFixed(1)} / ${(totalVramMib / 1024).toFixed(0)} GiB VRAM free`))}</div>`
+          ? `<div class="coord-metric-stack"><strong>${esc(tr(`空闲 ${freeCards} / ${discrete.length} 卡`, `${freeCards} / ${discrete.length} Free`))}</strong><div class="resource-id-sub mono">${esc(tr(`余 ${(freeVramMib / 1024).toFixed(1)} / ${(totalVramMib / 1024).toFixed(0)} GiB 显存`, `${(freeVramMib / 1024).toFixed(1)} / ${(totalVramMib / 1024).toFixed(0)} GiB VRAM free`))}</div></div>`
           : appleGpu && typeof appleGpu.vramTotalMib === "number" && typeof appleGpu.vramUsedMib === "number"
             ? `<span>${esc(tr(`统一内存余 ${Math.max(0, (appleGpu.vramTotalMib - appleGpu.vramUsedMib) / 1024).toFixed(0)} GiB`, `${Math.max(0, (appleGpu.vramTotalMib - appleGpu.vramUsedMib) / 1024).toFixed(0)} GiB Unified Free`))}</span>`
             : `<span style="color:var(--text-muted)">${esc(tr("纯 CPU 节点", "CPU Only"))}</span>`;
 
     const cpuFreeCell =
       totalCores > 0
-        ? `<strong>${esc(tr(`余 ~${freeCores} / ${totalCores} 核`, `~${freeCores} / ${totalCores} Cores Free`))}</strong><div class="resource-id-sub mono">${esc(tr(`余 ${freeMemGib.toFixed(0)} / ${totalMemGib.toFixed(0)} GiB 内存`, `${freeMemGib.toFixed(0)} / ${totalMemGib.toFixed(0)} GiB RAM free`))}</div>`
+        ? `<div class="coord-metric-stack"><strong>${esc(tr(`余 ~${freeCores} / ${totalCores} 核`, `~${freeCores} / ${totalCores} Cores Free`))}</strong><div class="resource-id-sub mono">${esc(tr(`余 ${freeMemGib.toFixed(0)} / ${totalMemGib.toFixed(0)} GiB 内存`, `${freeMemGib.toFixed(0)} / ${totalMemGib.toFixed(0)} GiB RAM free`))}</div></div>`
         : totalMemGib > 0
           ? `<span>${esc(tr(`余 ${freeMemGib.toFixed(0)} / ${totalMemGib.toFixed(0)} GiB 内存`, `${freeMemGib.toFixed(0)} / ${totalMemGib.toFixed(0)} GiB RAM free`))}</span>`
           : `--`;
