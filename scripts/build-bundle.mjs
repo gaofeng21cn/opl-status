@@ -174,6 +174,8 @@ emitPublic("_headers", `/*
 /agents/*
   Cache-Control: public, max-age=300
 /autocast/3d/*
+  ! Content-Security-Policy
+  ! X-Frame-Options
   X-Frame-Options: SAMEORIGIN
   Content-Security-Policy: ${factory3dCsp}
 /autocast/3d/assets/*
@@ -181,11 +183,15 @@ emitPublic("_headers", `/*
 /autocast/3d/models/*
   Cache-Control: public, max-age=31536000, immutable
 /autocast/pixel/*
+  ! Content-Security-Policy
+  ! X-Frame-Options
   X-Frame-Options: SAMEORIGIN
   Content-Security-Policy: ${factory3dCsp}
 /autocast/pixel/assets/*
   Cache-Control: public, max-age=31536000, immutable
 /autocast/views/*
+  ! Content-Security-Policy
+  ! X-Frame-Options
   X-Frame-Options: SAMEORIGIN
   Content-Security-Policy: ${factory3dCsp}
 `);

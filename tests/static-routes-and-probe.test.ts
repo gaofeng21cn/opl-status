@@ -21,9 +21,18 @@ function createMockAssetsFetcher() {
         u.pathname === "/autocast/pixel/index.html" ||
         u.pathname === "/autocast/views/custom/index.html"
       ) {
+        const headers = new Headers({ "Content-Type": "text/html; charset=utf-8" });
+        // Simulate raw Cloudflare ASSETS returning duplicate /* + /autocast/* headers to prove Worker normalization.
+        headers.append(
+          "Content-Security-Policy",
+          "default-src 'self'; frame-ancestors 'none'; base-uri 'self'",
+        );
+        headers.append("Content-Security-Policy", FACTORY_3D_CSP);
+        headers.append("X-Frame-Options", "DENY");
+        headers.append("X-Frame-Options", "SAMEORIGIN");
         return new Response("<!doctype html><title>Static View</title>", {
           status: 200,
-          headers: { "Content-Type": "text/html; charset=utf-8" },
+          headers,
         });
       }
       if (u.pathname === "/autocast/3d/assets/app.js" || u.pathname === "/autocast/pixel/assets/app.js") {
@@ -70,7 +79,11 @@ describe("Static view routes, trailing-slash SPA routes, wrangler config & priva
         const htmlResp = await handleWorkerFetch(new Request(`${env.APP_ORIGIN}${viewPath}`), env);
         expect(htmlResp.status).toBe(200);
         expect(htmlResp.headers.get("Content-Type")).toContain("text/html");
-        expect(htmlResp.headers.get("Content-Security-Policy")).toBe(FACTORY_3D_CSP);
+        const csp = htmlResp.headers.get("Content-Security-Policy") ?? "";
+        expect(csp).toBe(FACTORY_3D_CSP);
+        expect(csp).toContain("'wasm-unsafe-eval'");
+        expect(csp).toContain("frame-ancestors 'self'");
+        expect(csp).not.toContain("frame-ancestors 'none'");
         expect(htmlResp.headers.get("X-Frame-Options")).toBe("SAMEORIGIN");
         expect(htmlResp.headers.get("Referrer-Policy")).toBe("strict-origin-when-cross-origin");
         expect(htmlResp.headers.get("X-Content-Type-Options")).toBe("nosniff");
@@ -133,12 +146,36 @@ describe("Static view routes, trailing-slash SPA routes, wrangler config & priva
     }
   });
 
-  it("declares trailing-slash SPA paths in wrangler.jsonc assets.run_worker_first", () => {
+  it("declares trailing-slash SPA and static view paths in wrangler.jsonc assets.run_worker_first and unsets conflicting _headers", () => {
     const raw = fs.readFileSync(path.resolve(process.cwd(), "wrangler.jsonc"), "utf8");
     const cfg = JSON.parse(raw) as { assets?: { run_worker_first?: string[] } };
     const runFirst = cfg.assets?.run_worker_first ?? [];
-    for (const route of ["/fleet", "/fleet/", "/home-infra", "/home-infra/", "/autocast", "/autocast/", "/alerts", "/alerts/", "/autocast/3d", "/autocast/pixel"]) {
+    for (const route of [
+      "/fleet",
+      "/fleet/",
+      "/home-infra",
+      "/home-infra/",
+      "/autocast",
+      "/autocast/",
+      "/alerts",
+      "/alerts/",
+      "/autocast/3d",
+      "/autocast/3d/*",
+      "/autocast/pixel",
+      "/autocast/pixel/*",
+      "/autocast/views/*",
+    ]) {
       expect(runFirst).toContain(route);
+    }
+
+    const headersFile = fs.readFileSync(path.resolve(process.cwd(), "dist", "public-assets", "_headers"), "utf8");
+    for (const prefix of ["/autocast/3d/*", "/autocast/pixel/*", "/autocast/views/*"]) {
+      const idx = headersFile.indexOf(`${prefix}\n`);
+      expect(idx).toBeGreaterThan(-1);
+      const section = headersFile.slice(idx, idx + 220);
+      expect(section).toContain("! Content-Security-Policy");
+      expect(section).toContain("! X-Frame-Options");
+      expect(section).toContain("X-Frame-Options: SAMEORIGIN");
     }
   });
 
