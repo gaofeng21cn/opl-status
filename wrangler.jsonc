@@ -23,7 +23,10 @@
       "/alerts/",
       "/spaces/*",
       "/autocast/3d",
-      "/autocast/pixel"
+      "/autocast/3d/*",
+      "/autocast/pixel",
+      "/autocast/pixel/*",
+      "/autocast/views/*"
     ]
   },
   "observability": {
