@@ -20,7 +20,7 @@ import {
   handleTestAutoCastAlert,
 } from "./routes/autocast.ts";
 import { evaluateHomeInfraDeadman, handleIngestHomeInfra, handleTestHomeInfraAlert } from "./routes/home-infra.ts";
-import { jsonResponse, nextUtcMidnightIso, securityHeaders, verifySameOrigin } from "./routes/http.ts";
+import { factory3dSecurityHeaders, jsonResponse, nextUtcMidnightIso, securityHeaders, verifySameOrigin } from "./routes/http.ts";
 import { handleIngestHost, handleIngestOplLinkPush } from "./routes/ingest.ts";
 import { handleSharedSpacesApi } from "./routes/shared-spaces.ts";
 import {
@@ -57,7 +57,20 @@ export {
   type CollectionOptions,
 };
 
-const SPA_HTML_ROUTES = new Set(["/", "/index.html", "/fleet", "/home-infra", "/autocast", "/alerts", "/spaces/new"]);
+const SPA_HTML_ROUTES = new Set([
+  "/",
+  "/index.html",
+  "/fleet",
+  "/fleet/",
+  "/home-infra",
+  "/home-infra/",
+  "/autocast",
+  "/autocast/",
+  "/alerts",
+  "/alerts/",
+  "/spaces/new",
+  "/spaces/new/",
+]);
 
 export function isSpaHtmlPath(path: string): boolean {
   return SPA_HTML_ROUTES.has(path) || /^\/spaces\/[a-zA-Z0-9_-]+\/?$/.test(path);
@@ -68,6 +81,45 @@ export function tryServeStaticAsset(request: Request, url: URL, method: string):
   if (isSpaHtmlPath(url.pathname)) {
     const headers = securityHeaders("text/html; charset=utf-8", "no-cache, must-revalidate");
     return new Response(method === "HEAD" ? null : EMBEDDED_ASSETS.indexHtml, { status: 200, headers });
+  }
+  return null;
+}
+
+export async function tryServeStaticViewAsset(
+  request: Request,
+  url: URL,
+  method: string,
+  env: Env,
+): Promise<Response | null> {
+  if (method !== "GET" && method !== "HEAD") return null;
+  const path = url.pathname;
+  if (path === "/autocast/3d" || path === "/autocast/pixel") {
+    return new Response(null, {
+      status: 302,
+      headers: { Location: `${path}/${url.search}` },
+    });
+  }
+  if (
+    (path.startsWith("/autocast/3d/") || path.startsWith("/autocast/pixel/") || path.startsWith("/autocast/views/")) &&
+    env.ASSETS
+  ) {
+    const normalizedPath = path.endsWith("/") ? `${path}index.html` : path;
+    const assetReq = new Request(`${url.origin}${normalizedPath}`, { method, headers: request.headers });
+    const assetResp = await env.ASSETS.fetch(assetReq).catch(() => null);
+    if (assetResp && (assetResp.status === 200 || assetResp.status === 304)) {
+      const isImmutable = path.includes("/assets/") || path.includes("/models/");
+      const cacheControl = isImmutable ? "public, max-age=31536000, immutable" : "no-cache, must-revalidate";
+      const fallbackType = normalizedPath.endsWith(".html") ? "text/html; charset=utf-8" : "application/octet-stream";
+      const contentType = assetResp.headers.get("Content-Type") || fallbackType;
+      const headers = new Headers(assetResp.headers);
+      factory3dSecurityHeaders(contentType, cacheControl).forEach((value, key) => {
+        headers.set(key, value);
+      });
+      return new Response(method === "HEAD" ? null : assetResp.body, {
+        status: assetResp.status,
+        headers,
+      });
+    }
   }
   return null;
 }
@@ -84,6 +136,8 @@ export async function tryServePublicAssetFromBinding(
     path.startsWith("/api/") ||
     path.startsWith("/auth/") ||
     path.startsWith("/internal/") ||
+    path === "/autocast/3d" ||
+    path === "/autocast/pixel" ||
     path.startsWith("/autocast/3d/") ||
     path.startsWith("/autocast/pixel/") ||
     path.startsWith("/autocast/views/")
@@ -260,6 +314,11 @@ export async function handleHttpRequest(request: Request, env: Env, ctx?: Execut
   const staticResp = tryServeStaticAsset(request, url, method);
   if (staticResp) {
     return staticResp;
+  }
+
+  const staticViewResp = await tryServeStaticViewAsset(request, url, method, env);
+  if (staticViewResp) {
+    return staticViewResp;
   }
 
   const assetResp = await tryServePublicAssetFromBinding(request, url, method, env);

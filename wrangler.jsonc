@@ -14,9 +14,13 @@
       "/auth/*",
       "/internal/*",
       "/fleet",
+      "/fleet/",
       "/home-infra",
+      "/home-infra/",
       "/autocast",
+      "/autocast/",
       "/alerts",
+      "/alerts/",
       "/spaces/*",
       "/autocast/3d",
       "/autocast/pixel"

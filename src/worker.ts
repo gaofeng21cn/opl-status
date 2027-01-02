@@ -1,5 +1,11 @@
 import { getAlertSettings, normalizeAlertSettings, saveAlertSettings } from "./alerts/dispatcher.ts";
-import { handleHttpRequest, handleScheduledRun, tryServePublicAssetFromBinding, tryServeStaticAsset } from "./api.ts";
+import {
+  handleHttpRequest,
+  handleScheduledRun,
+  tryServePublicAssetFromBinding,
+  tryServeStaticAsset,
+  tryServeStaticViewAsset,
+} from "./api.ts";
 import { getActiveSession, hasSessionCookie, timingSafeEqualStrings } from "./auth/oidc.ts";
 import { computeConfiguredFixedMonthlyCny, TENCENT_STATIC_BASELINE } from "./catalog.ts";
 import {
@@ -8,7 +14,7 @@ import {
   handleEdgeCapabilityRequest,
   purgeLocalEdgeStatusCache,
 } from "./edge/federation.ts";
-import { FACTORY_3D_CSP, matchesIfNoneMatch } from "./routes/http.ts";
+import { matchesIfNoneMatch } from "./routes/http.ts";
 import {
   ingestRawAutoCastLiveFloorSnapshot,
   persistAutoCastProductionSnapshot,
@@ -702,6 +708,15 @@ export async function handleWorkerFetch(
       });
     }
 
+    const edgeStaticViewResp = await tryServeStaticViewAsset(request, url, method, env);
+    if (edgeStaticViewResp) {
+      return new Response(edgeStaticViewResp.body, {
+        status: edgeStaticViewResp.status,
+        statusText: edgeStaticViewResp.statusText,
+        headers: cloneHeadersWithBackend(edgeStaticViewResp.headers, "edge-assets"),
+      });
+    }
+
     const edgeAssetResp = await tryServePublicAssetFromBinding(request, url, method, env);
     if (edgeAssetResp) {
       return new Response(edgeAssetResp.body, {
@@ -709,39 +724,6 @@ export async function handleWorkerFetch(
         statusText: edgeAssetResp.statusText,
         headers: cloneHeadersWithBackend(edgeAssetResp.headers, "edge-static"),
       });
-    }
-
-    const staticViewRoots = ["/autocast/3d", "/autocast/pixel"];
-    if ((method === "GET" || method === "HEAD") && staticViewRoots.includes(path)) {
-      return new Response(null, {
-        status: 302,
-        headers: { Location: `${path}/${url.search}` },
-      });
-    }
-
-    if (
-      (method === "GET" || method === "HEAD") &&
-      (path.startsWith("/autocast/3d/") || path.startsWith("/autocast/pixel/") || path.startsWith("/autocast/views/")) &&
-      env.ASSETS
-    ) {
-      const normalizedPath = path.endsWith("/") ? `${path}index.html` : path;
-      const assetReq = new Request(`${url.origin}${normalizedPath}`, { method, headers: request.headers });
-      const assetResp = await env.ASSETS.fetch(assetReq).catch(() => null);
-      if (assetResp && (assetResp.status === 200 || assetResp.status === 304)) {
-        const isImmutable = path.includes("/assets/") || path.includes("/models/");
-        const headers = cloneHeadersWithBackend(assetResp.headers, "edge-assets");
-        headers.set(
-          "Cache-Control",
-          isImmutable ? "public, max-age=31536000, immutable" : "no-cache, must-revalidate",
-        );
-        headers.set("X-Content-Type-Options", "nosniff");
-        headers.set("X-Frame-Options", "SAMEORIGIN");
-        headers.set("Content-Security-Policy", FACTORY_3D_CSP);
-        return new Response(method === "HEAD" ? null : assetResp.body, {
-          status: assetResp.status,
-          headers,
-        });
-      }
     }
 
     const isAnonymousPublicStatusGet =
