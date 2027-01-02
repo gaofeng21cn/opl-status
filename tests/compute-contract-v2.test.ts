@@ -399,6 +399,46 @@ print(json.dumps({"payload": payload, "cg": cg_stats}))
       expect(out.cg.researcher.source).toBe("cgroup_v2");
       expect(out.cg.researcher.cpuPct).toBeGreaterThan(300);
       expect(out.cg.researcher.rssKib).toBe(4 * 1024 * 1024);
+
+      // Verify zero-subprocess Linux /proc/net/route, /proc/<pid>/stat, and non-ZFS skip helpers
+      const procRoot = path.join(tmpDir, "proc");
+      fs.mkdirSync(path.join(procRoot, "net"), { recursive: true });
+      fs.mkdirSync(path.join(procRoot, "4242"), { recursive: true });
+      // 192.0.2.1 in little-endian hex is 010200C0; compute native endian in Python
+      fs.writeFileSync(path.join(procRoot, "uptime"), "1000.0 500.0\n");
+      fs.writeFileSync(
+        path.join(procRoot, "4242/stat"),
+        "4242 (py worker (v2)) S 1 1 1 0 -1 0 0 0 0 0 500 100 0 0 20 0 1 0 1000 0 2048 0\n",
+      );
+      const linuxPy = `
+import importlib.util, json, socket, struct
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("private_probe", ${JSON.stringify(probeScript)})
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+mod.ROOT_FS = Path(${JSON.stringify(tmpDir)})
+gw_hex = "%08X" % struct.unpack("=I", socket.inet_aton("192.0.2.1"))[0]
+(mod.ROOT_FS / "proc" / "net" / "route").write_text(
+    "Iface\\tDestination\\tGateway\\tFlags\\n"
+    "eth0\\t00000000\\t%s\\t0003\\n" % gw_hex,
+    encoding="utf-8",
+)
+gw = mod._read_linux_default_gateway()
+rows = mod._read_linux_proc_entries({0: "root"})
+# Ensure zfs subprocess is never called when mount table has no zfs mounts
+called = []
+mod.run_text_cmd = lambda *a, **k: (called.append(a), (0, "", ""))[1]
+zfs_map = mod.read_zfs_dataset_used_map({"/": ("/dev/sda1", "ext4")})
+print(json.dumps({"gw": gw, "rows": rows, "zfs_called": len(called), "zfs_map": zfs_map}))
+`;
+      const linuxOut = JSON.parse(execFileSync("python3", ["-c", linuxPy], { encoding: "utf-8", timeout: 15000 }));
+      expect(linuxOut.gw).toBe("192.0.2.1");
+      expect(linuxOut.rows).toHaveLength(1);
+      expect(linuxOut.rows[0][1]).toBe(4242);
+      expect(linuxOut.rows[0][4]).toBe("py worker (v2)");
+      expect(linuxOut.rows[0][2]).toBeGreaterThan(0);
+      expect(linuxOut.zfs_called).toBe(0);
+      expect(linuxOut.zfs_map).toEqual({});
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
