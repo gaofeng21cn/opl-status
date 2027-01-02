@@ -378,7 +378,7 @@ export async function runPublicHttpProbes(
         eventType: decision.transition.eventType,
         serviceId: `dl-prewarm:${targetHostId}`,
         serviceName: `${svc.name} 静默预热`,
-        tier: svc.tier,
+        tier: "p2",
         region: svc.region,
         visibility: "private",
         severity: decision.transition.severity,

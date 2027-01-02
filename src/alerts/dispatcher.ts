@@ -25,6 +25,11 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const NOTIFIED_INCIDENT_TTL_SEC = 30 * 86_400;
 
 export function defaultAlertSettings(env: Env): AlertSettings {
+  const brandEmailMinTier = (INSTANCE_CONFIG.brand as { defaultEmailMinTier?: ServiceTier }).defaultEmailMinTier;
+  const emailMinTier: ServiceTier | undefined =
+    brandEmailMinTier === "p0" || brandEmailMinTier === "p1" || brandEmailMinTier === "p2"
+      ? brandEmailMinTier
+      : undefined;
   return {
     enabled: true,
     minTier: "p1",
@@ -36,6 +41,7 @@ export function defaultAlertSettings(env: Env): AlertSettings {
       fromAddress: env.ALERT_EMAIL_FROM?.trim() || INSTANCE_CONFIG.brand.defaultAlertFromAddress,
       fromName: INSTANCE_CONFIG.brand.defaultAlertFromName,
       recipients: [],
+      ...(emailMinTier ? { minTier: emailMinTier } : {}),
     },
     oplLinkPush: {
       enabled: true,
@@ -77,6 +83,10 @@ export function normalizeAlertSettings(raw: unknown, fallback: AlertSettings): A
   const fromAddress = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fromAddressRaw)
     ? fromAddressRaw
     : fallback.email.fromAddress;
+  const emailMinTier: ServiceTier | undefined =
+    emailRaw.minTier === "p0" || emailRaw.minTier === "p1" || emailRaw.minTier === "p2"
+      ? emailRaw.minTier
+      : fallback.email.minTier;
 
   const pushRaw = (obj.oplLinkPush && typeof obj.oplLinkPush === "object"
     ? obj.oplLinkPush
@@ -174,6 +184,7 @@ export function normalizeAlertSettings(raw: unknown, fallback: AlertSettings): A
           ? emailRaw.fromName.trim().slice(0, 80)
           : fallback.email.fromName,
       recipients: [...new Set(recipients)],
+      ...(emailMinTier ? { minTier: emailMinTier } : {}),
     },
     oplLinkPush: {
       enabled: pushRaw.enabled !== undefined ? Boolean(pushRaw.enabled) : fallback.oplLinkPush.enabled,
@@ -1032,6 +1043,8 @@ export async function dispatchIncidentTransitions(
   if (!settings.enabled) return;
 
   const minRank = tierRank(settings.minTier);
+  const brandEmailMinTier = (INSTANCE_CONFIG.brand as { defaultEmailMinTier?: ServiceTier }).defaultEmailMinTier;
+  const emailMinRank = tierRank(settings.email.minTier ?? brandEmailMinTier ?? settings.minTier);
   const parsedNowMs = Date.parse(nowIso);
   const nowMs = Number.isFinite(parsedNowMs) ? parsedNowMs : Date.now();
   const fromDomain =
@@ -1078,7 +1091,7 @@ export async function dispatchIncidentTransitions(
     });
     const jobs: Array<Promise<"sent" | "partial" | "failed" | "skipped">> = [];
 
-    if (settings.email.enabled) {
+    if (settings.email.enabled && tierRank(tr.tier) <= emailMinRank) {
       jobs.push(
         sendEmailChannel(env, settings, content).then(async (res) => {
           await recordAlertDelivery(env.DB, {
