@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import zlib from "node:zlib";
 import deployConfig from "../../config/deploy.config.json" with { type: "json" };
-import { handleHttpRequest, handleScheduledRun } from "../api.ts";
+import { handleHttpRequest, handleScheduledRun, isSpaHtmlPath } from "../api.ts";
 import { timingSafeEqualStrings } from "../auth/oidc.ts";
 import { CAPABILITIES_CONFIG, INSTANCE_CONFIG } from "../catalog.ts";
 import { factory3dSecurityHeaders, securityHeaders } from "../routes/http.ts";
@@ -50,7 +50,7 @@ export function tryServeFactory3dNodeAsset(
     return new Response("Forbidden", { status: 403 });
   }
   const isFactory = pathname.startsWith("/autocast/3d/") || pathname.startsWith("/autocast/pixel/") || pathname.startsWith("/autocast/views/");
-  const isSpaRoute = decodedRel === "/" || decodedRel === "/index.html" || ["/fleet", "/home-infra", "/autocast", "/alerts", "/spaces/new"].includes(decodedRel) || /^\/spaces\/[a-zA-Z0-9_-]+\/?$/.test(decodedRel);
+  const isSpaRoute = isSpaHtmlPath(decodedRel);
   const relFile = isSpaRoute ? "index.html" : decodedRel.endsWith("/") ? `${decodedRel.slice(1)}index.html` : decodedRel.slice(1);
   const resolvedRoot = path.resolve(publicAssetsRoot);
   const targetPath = path.resolve(resolvedRoot, relFile);

@@ -655,7 +655,7 @@ def _read_darwin_sysctl_batch(keys):
     if not keys:
         return result
     try:
-        out = check_output_text(["sysctl"] + list(keys), timeout=2.0)
+        out = check_output_text(["sysctl", "-i"] + list(keys), timeout=2.0)
         for ln in out.splitlines():
             if ":" in ln:
                 k, v = ln.split(":", 1)
