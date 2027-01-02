@@ -108,6 +108,9 @@ export function App() {
   const [followedStageIdx, setFollowedStageIdx] = useState<number>(0);
   const [soundEnabled, setSoundEnabled] = useState(false);
   const [paused, setPaused] = useState(false);
+  const [tabHidden, setTabHidden] = useState(() =>
+    typeof document !== 'undefined' ? document.hidden : false,
+  );
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [resetSignal, setResetSignal] = useState(0);
   const [reducedMotion, setReducedMotion] = useState(() =>
@@ -170,6 +173,12 @@ export function App() {
     const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  useEffect(() => {
+    const onVisChange = () => setTabHidden(document.hidden);
+    document.addEventListener('visibilitychange', onVisChange);
+    return () => document.removeEventListener('visibilitychange', onVisChange);
   }, []);
 
   useEffect(() => {
@@ -275,12 +284,19 @@ export function App() {
       }
     };
 
-    void fetchLive();
-    const timer = window.setInterval(() => {
+    if (!document.hidden) {
       void fetchLive();
+    }
+    const onVis = () => {
+      if (!document.hidden) void fetchLive();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void fetchLive();
     }, 10000);
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', onVis);
       window.clearInterval(timer);
     };
   }, [activePreset, demoEnabled, searchParams]);
@@ -338,6 +354,7 @@ export function App() {
           hoveredStageId={hoveredStageId}
           followedTokenId={followedTokenId}
           paused={paused}
+          tabHidden={tabHidden}
           reducedMotion={reducedMotion}
           resetSignal={resetSignal}
           onSelectStage={setSelectedStageId}

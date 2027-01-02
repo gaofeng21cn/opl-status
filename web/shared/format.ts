@@ -95,12 +95,6 @@ export function fmtGib(gib: number | null | undefined): string {
   return `${gib.toFixed(1)} GiB`;
 }
 
-export function daysUntil(dateStr: string, nowMs = Date.now()): number | null {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
-  const target = Date.parse(`${dateStr}T00:00:00Z`);
-  return Math.ceil((target - nowMs) / 86_400_000);
-}
-
 export function buildDateSeries(days: number, endIso: string): string[] {
   const parsed = Date.parse(`${endIso.slice(0, 10)}T00:00:00Z`);
   const baseMs = Number.isNaN(parsed) ? Date.now() : parsed;
