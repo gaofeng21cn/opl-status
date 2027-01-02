@@ -408,23 +408,6 @@
   gap: 8px;
 }
 
-.user-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 999px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  font-size: 0.79rem;
-  color: var(--text-primary);
-  max-width: 196px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .account-dropdown {
   position: relative;
   display: inline-flex;

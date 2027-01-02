@@ -163,6 +163,9 @@ export class LiveAutocastPixelStage {
   private destroyed = false;
   private resizeObserver: ResizeObserver | null = null;
   private onSelectStage?: (stageId: FactoryStageId | null) => void;
+  private onPointerMove: ((e: PointerEvent) => void) | null = null;
+  private onPointerUp: (() => void) | null = null;
+  private onVisibilityChange: (() => void) | null = null;
 
   private constructor(
     app: Application,
@@ -221,6 +224,9 @@ export class LiveAutocastPixelStage {
       if (stage.destroyed || stage.paused || !stage.visible || document.hidden) return;
       stage.tick(Math.min(ticker.deltaMS / 1000, 0.05) * stage.speedMul);
     });
+    stage.onVisibilityChange = () => stage.syncTicker();
+    document.addEventListener('visibilitychange', stage.onVisibilityChange);
+    stage.syncTicker();
     return stage;
   }
 
@@ -245,14 +251,16 @@ export class LiveAutocastPixelStage {
       this.drag.wx = this.world.x;
       this.drag.wy = this.world.y;
     });
-    window.addEventListener('pointermove', (e) => {
+    this.onPointerMove = (e: PointerEvent) => {
       if (!this.drag.active || this.destroyed) return;
       this.world.x = this.drag.wx + (e.clientX - this.drag.x);
       this.world.y = this.drag.wy + (e.clientY - this.drag.y);
-    });
-    window.addEventListener('pointerup', () => {
+    };
+    this.onPointerUp = () => {
       this.drag.active = false;
-    });
+    };
+    window.addEventListener('pointermove', this.onPointerMove);
+    window.addEventListener('pointerup', this.onPointerUp);
     canvas.addEventListener(
       'wheel',
       (e) => {
@@ -292,12 +300,23 @@ export class LiveAutocastPixelStage {
     this.applySpotlight();
   }
 
+  private syncTicker(): void {
+    const shouldRun = !this.destroyed && !this.paused && this.visible && !document.hidden;
+    if (shouldRun) {
+      if (!this.app.ticker.started) this.app.ticker.start();
+    } else if (this.app.ticker.started) {
+      this.app.ticker.stop();
+    }
+  }
+
   public setPaused(p: boolean): void {
     this.paused = p;
+    this.syncTicker();
   }
 
   public setVisible(v: boolean): void {
     this.visible = v;
+    this.syncTicker();
   }
 
   public setSpeed(mul: number): void {
@@ -752,6 +771,19 @@ export class LiveAutocastPixelStage {
 
   public destroy(): void {
     this.destroyed = true;
+    this.syncTicker();
+    if (this.onVisibilityChange) {
+      document.removeEventListener('visibilitychange', this.onVisibilityChange);
+      this.onVisibilityChange = null;
+    }
+    if (this.onPointerMove) {
+      window.removeEventListener('pointermove', this.onPointerMove);
+      this.onPointerMove = null;
+    }
+    if (this.onPointerUp) {
+      window.removeEventListener('pointerup', this.onPointerUp);
+      this.onPointerUp = null;
+    }
     this.resizeObserver?.disconnect();
     this.clearWorld();
     this.app.destroy(true, { children: true });

@@ -89,15 +89,23 @@ export function App() {
         }
       }
     };
-    void fetchLive();
-    const timer = window.setInterval(() => {
+    const shouldPoll = () => visible && !document.hidden;
+    if (shouldPoll()) {
       void fetchLive();
+    }
+    const onVis = () => {
+      if (shouldPoll()) void fetchLive();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    const timer = window.setInterval(() => {
+      if (shouldPoll()) void fetchLive();
     }, 10000);
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', onVis);
       window.clearInterval(timer);
     };
-  }, [activePreset, demoEnabled]);
+  }, [activePreset, demoEnabled, visible]);
 
   const model = useMemo(() => {
     if (activePreset === 'live') {

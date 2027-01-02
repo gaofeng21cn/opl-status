@@ -2536,19 +2536,6 @@ a.ac-mode-tab {
   height: 4px;
 }
 
-.ac-lf-node-vitals {
-  margin-top: auto;
-  padding-top: 7px;
-  border-top: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px 10px;
-  font-size: 11px;
-  color: var(--text-muted);
-  min-width: 0;
-}
-
 .ac-lf-node-foot {
   margin-top: auto;
   padding-top: 7px;
@@ -2577,15 +2564,6 @@ a.ac-mode-tab {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-.ac-lf-node-vitals-metrics {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  font-weight: 600;
-  color: var(--text-primary);
 }
 
 .ac-lf-cat-tag {
@@ -3198,38 +3176,6 @@ a.ac-mode-tab {
 
 .ac-lf-pools-disclosure > summary::-webkit-details-marker {
   display: none;
-}
-
-.ac-lf-pools-summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  cursor: pointer;
-  user-select: none;
-}
-
-.ac-lf-pools-summary-left h2 {
-  margin: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 15px;
-}
-
-.ac-lf-pools-summary-right {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.ac-lf-pools-chevron {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--text-muted);
-  padding-left: 4px;
 }
 
 @media (max-width: 1079px) {
@@ -6056,13 +6002,6 @@ html.ac-lf-dragging-active * {
   padding-block: 1px;
 }
 
-.ac-lf-toolbar-sep {
-  width: 1px;
-  height: 18px;
-  background: var(--border);
-  flex-shrink: 0;
-}
-
 .ac-lf-sched-acct-cell {
   display: inline-flex;
   align-items: center;
@@ -6093,12 +6032,6 @@ html.ac-lf-dragging-active * {
   margin-inline-end: 2px;
 }
 
-.ac-lf-queue-filter-clear {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
 .ac-lf-deck-card,
 .ac-lf-v3-acct-grid {
   scroll-margin-top: 84px;
@@ -6126,10 +6059,6 @@ html.ac-lf-dragging-active * {
 }
 
 @media (max-width: 720px) {
-  .ac-lf-toolbar-sep {
-    display: none;
-  }
-
   .ac-lf-subitem-plat-row {
     flex-direction: column;
     align-items: flex-start;

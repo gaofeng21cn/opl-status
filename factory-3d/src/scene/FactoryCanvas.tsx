@@ -89,6 +89,11 @@ function LightingRig({ theme }: LightingRigProps) {
   const rimRef = useRef<THREE.DirectionalLight>(null);
   const fillRef = useRef<THREE.DirectionalLight>(null);
   const bgTarget = useRef(new THREE.Color(theme.bg));
+  const ambColorTarget = useRef(new THREE.Color(theme.ambientColor));
+  const hemiSkyTarget = useRef(new THREE.Color(theme.hemiSky));
+  const hemiGroundTarget = useRef(new THREE.Color(theme.hemiGround));
+  const keyColorTarget = useRef(new THREE.Color(theme.keyLightColor));
+  const rimColorTarget = useRef(new THREE.Color(theme.rimLightColor));
 
   useFrame((_, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
@@ -100,7 +105,8 @@ function LightingRig({ theme }: LightingRigProps) {
     }
 
     if (ambRef.current) {
-      ambRef.current.color.lerp(new THREE.Color(theme.ambientColor), dt * 6);
+      ambColorTarget.current.set(theme.ambientColor);
+      ambRef.current.color.lerp(ambColorTarget.current, dt * 6);
       ambRef.current.intensity = THREE.MathUtils.damp(
         ambRef.current.intensity,
         theme.ambientIntensity,
@@ -109,8 +115,10 @@ function LightingRig({ theme }: LightingRigProps) {
       );
     }
     if (hemiRef.current) {
-      hemiRef.current.color.lerp(new THREE.Color(theme.hemiSky), dt * 6);
-      hemiRef.current.groundColor.lerp(new THREE.Color(theme.hemiGround), dt * 6);
+      hemiSkyTarget.current.set(theme.hemiSky);
+      hemiGroundTarget.current.set(theme.hemiGround);
+      hemiRef.current.color.lerp(hemiSkyTarget.current, dt * 6);
+      hemiRef.current.groundColor.lerp(hemiGroundTarget.current, dt * 6);
       hemiRef.current.intensity = THREE.MathUtils.damp(
         hemiRef.current.intensity,
         theme.hemiIntensity,
@@ -119,7 +127,8 @@ function LightingRig({ theme }: LightingRigProps) {
       );
     }
     if (keyRef.current) {
-      keyRef.current.color.lerp(new THREE.Color(theme.keyLightColor), dt * 6);
+      keyColorTarget.current.set(theme.keyLightColor);
+      keyRef.current.color.lerp(keyColorTarget.current, dt * 6);
       keyRef.current.intensity = THREE.MathUtils.damp(
         keyRef.current.intensity,
         theme.keyLightIntensity,
@@ -128,7 +137,8 @@ function LightingRig({ theme }: LightingRigProps) {
       );
     }
     if (rimRef.current) {
-      rimRef.current.color.lerp(new THREE.Color(theme.rimLightColor), dt * 6);
+      rimColorTarget.current.set(theme.rimLightColor);
+      rimRef.current.color.lerp(rimColorTarget.current, dt * 6);
       rimRef.current.intensity = THREE.MathUtils.damp(
         rimRef.current.intensity,
         theme.rimLightIntensity,
@@ -337,6 +347,7 @@ interface FactoryCanvasProps {
   hoveredStageId: FactoryStageId | null;
   followedTokenId: number | null;
   paused: boolean;
+  tabHidden?: boolean;
   reducedMotion: boolean;
   resetSignal: number;
   onSelectStage: (id: FactoryStageId | null) => void;
@@ -352,6 +363,7 @@ export function FactoryCanvas({
   hoveredStageId,
   followedTokenId,
   paused,
+  tabHidden = false,
   reducedMotion,
   resetSignal,
   onSelectStage,
@@ -375,6 +387,7 @@ export function FactoryCanvas({
 
   return (
     <Canvas
+      frameloop={tabHidden ? 'demand' : 'always'}
       orthographic
       shadows="percentage"
       dpr={[1, 2]}

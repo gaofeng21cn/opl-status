@@ -1939,7 +1939,8 @@ function tickAutoCastLiveClocks(): void {
     if (!iso) return;
     const t = Date.parse(iso);
     if (Number.isFinite(t)) {
-      el.textContent = fmtTickStopwatch((nowMs - t) / 1000);
+      const next = fmtTickStopwatch((nowMs - t) / 1000);
+      if (el.textContent !== next) el.textContent = next;
     }
   });
   appRoot.querySelectorAll<HTMLElement>("[data-live-ago-since]").forEach((el) => {
@@ -1947,13 +1948,15 @@ function tickAutoCastLiveClocks(): void {
     if (!iso) return;
     const t = Date.parse(iso);
     if (Number.isFinite(t)) {
-      el.textContent = fmtTickAgo((nowMs - t) / 1000);
+      const next = fmtTickAgo((nowMs - t) / 1000);
+      if (el.textContent !== next) el.textContent = next;
     }
   });
   appRoot.querySelectorAll<HTMLElement>("[data-live-countdown-to]").forEach((el) => {
     const iso = el.dataset.liveCountdownTo;
     if (!iso) return;
-    el.textContent = fmtTickCountdown(iso, nowMs);
+    const next = fmtTickCountdown(iso, nowMs);
+    if (el.textContent !== next) el.textContent = next;
   });
 }
 
@@ -2178,6 +2181,7 @@ function ensureAutoCastLiveStream(): void {
         stopAutoCastLiveStream();
         return;
       }
+      if (document.hidden) return;
       if (!autoCastLiveEs && Date.now() >= localSseRetryAfterMs) {
         tryConnectLocalFactorySse();
       }
@@ -2208,11 +2212,11 @@ function stopAutoCastLiveStream(): void {
 
 void loadStatus();
 setInterval(() => {
+  if (document.hidden) return;
   updateFooterSyncDisplay();
   const activeTag = document.activeElement?.tagName ?? "";
   const isEditingForm = activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT";
   if (
-    !document.hidden &&
     !isEditingForm &&
     (currentView === "fleet" ||
       currentView === "home-infra" ||
@@ -2240,6 +2244,7 @@ setInterval(() => {
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) {
     updateFooterSyncDisplay();
+    tickAutoCastLiveClocks();
     if (
       (currentView === "status" ||
         currentView === "fleet" ||

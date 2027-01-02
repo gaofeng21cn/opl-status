@@ -670,13 +670,18 @@ export function ConveyorSystem({
     [],
   );
 
+  const baseColorTarget = useRef(new THREE.Color(theme.beltBase));
+  const chevronColorTarget = useRef(new THREE.Color(theme.beltChevron));
+
   useFrame((_, rawDelta) => {
     const dt = Math.min(rawDelta, 0.05);
     const speed = paused || reducedMotion ? 0 : Math.min(1.75, Math.max(0, globalFlowSpeed));
     offsetRef.current += dt * speed * 1.25;
 
-    beltMaterial.uniforms.uBaseColor!.value.lerp(new THREE.Color(theme.beltBase), 0.12);
-    beltMaterial.uniforms.uChevronColor!.value.lerp(new THREE.Color(theme.beltChevron), 0.12);
+    baseColorTarget.current.set(theme.beltBase);
+    chevronColorTarget.current.set(theme.beltChevron);
+    beltMaterial.uniforms.uBaseColor!.value.lerp(baseColorTarget.current, 0.12);
+    beltMaterial.uniforms.uChevronColor!.value.lerp(chevronColorTarget.current, 0.12);
     beltMaterial.uniforms.uOffset!.value = offsetRef.current;
 
     if (followedTokenId === null) {

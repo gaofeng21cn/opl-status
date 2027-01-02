@@ -1,4 +1,3 @@
-export type SceneKind = 'hpc' | 'autocast';
 export type PixelTheme = 'day' | 'night';
 
 export interface Palette {
@@ -129,15 +128,6 @@ export const NIGHT_PALETTE: Palette = {
   coral: '#fb7185',
   cream: '#f1f5f9',
 };
-
-export const FACTION_COLORS = {
-  coral: { main: '#ef6c57', light: '#ff9d8c', dark: '#be4636' },
-  cobalt: { main: '#2b8ce6', light: '#6cb8ff', dark: '#1c63a8' },
-  mint: { main: '#14b886', light: '#5be0b6', dark: '#0e8560' },
-  violet: { main: '#8b5cf6', light: '#b898ff', dark: '#6238c4' },
-  amber: { main: '#e69b22', light: '#ffc663', dark: '#ab6f11' },
-  rose: { main: '#e4588a', light: '#ff92b7', dark: '#aa3760' },
-} as const;
 
 export function getPalette(theme: PixelTheme): Palette {
   return theme === 'night' ? NIGHT_PALETTE : DAY_PALETTE;

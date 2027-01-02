@@ -682,7 +682,6 @@
   color: var(--bad-ink);
 }
 
-.host-metrics strong.text-warn,
 .text-warn {
   color: var(--warn-ink);
   font-weight: 600;
