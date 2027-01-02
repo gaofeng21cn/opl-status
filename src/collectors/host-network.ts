@@ -390,7 +390,7 @@ export async function processHostNetworkTelemetry(
         eventType: decision.transition.eventType,
         serviceId: `dl-prewarm:${hostId}`,
         serviceName: `${hostLabel} 下载镜像静默预热`,
-        tier: hostTier,
+        tier: "p2",
         region,
         visibility: "private",
         severity: decision.transition.severity,

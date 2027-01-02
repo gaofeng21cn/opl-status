@@ -1287,4 +1287,132 @@ describe("Dual-Cloud Active-Passive Failover, Edge Federation, Email Fallback & 
       else HOST_MAP.delete("opl-hub-hk");
     }
   });
+
+  it("enforces per-service minFailStreak, downgrades dl-prewarm to p2, and gates email via email.minTier", async () => {
+    const { recordChecksAndIncidents, setKvCache } = await import("../src/storage.ts");
+    const { SERVICE_MAP, SERVICES } = await import("../src/catalog.ts");
+    const { processHostNetworkTelemetry } = await import("../src/collectors/host-network.ts");
+    const { dispatchIncidentTransitions, saveAlertSettings, defaultAlertSettings } = await import("../src/alerts/dispatcher.ts");
+
+    // 1. minFailStreak: 4 requires 4 consecutive failed probes before opening an incident
+    const db = createTestD1();
+    const targetSvc = SERVICES[0]!;
+    const prevSvc = SERVICE_MAP.get(targetSvc.id);
+    SERVICE_MAP.set(targetSvc.id, { ...targetSvc, minFailStreak: 4 });
+    try {
+      for (let i = 1; i <= 3; i += 1) {
+        const ts = `2027-01-02T00:0${i}:00Z`;
+        const trs = await recordChecksAndIncidents(
+          db,
+          [{ serviceId: targetSvc.id, checkedAt: ts, ok: false, state: "outage", statusCode: 0, latencyMs: 6000, detail: {} }],
+          ts,
+        );
+        expect(trs).toEqual([]);
+      }
+      const trs4 = await recordChecksAndIncidents(
+        db,
+        [{ serviceId: targetSvc.id, checkedAt: "2027-01-02T00:04:00Z", ok: false, state: "outage", statusCode: 0, latencyMs: 6000, detail: {} }],
+        "2027-01-02T00:04:00Z",
+      );
+      expect(trs4).toHaveLength(1);
+      expect(trs4[0]?.summary).toContain("连续 4 次探活未通过");
+    } finally {
+      if (prevSvc) SERVICE_MAP.set(targetSvc.id, prevSvc);
+      else SERVICE_MAP.delete(targetSvc.id);
+    }
+
+    // 2. dl-prewarm transition emits tier: "p2" (never p1 email noise; total failure opens immediately)
+    const pwRes = await processHostNetworkTelemetry(
+      db,
+      "opl-hub-hk",
+      "hk",
+      {
+        hostId: "opl-hub-hk",
+        collectedAt: "2027-01-02T01:00:00Z",
+        host: { eth0RxBytes: 1000, eth0TxBytes: 1000 },
+        dlCache: {
+          prewarm: { enabled: true, checkedTargets: 2, failedTargets: 2, lastError: "timeout", lastDurationMs: 1200 },
+        },
+        alerts: {},
+      } as unknown as Parameters<typeof processHostNetworkTelemetry>[3],
+      "2027-01-02T01:00:00Z",
+    );
+    const pwTr = pwRes.transitions.find((t) => t.serviceId === "dl-prewarm:opl-hub-hk");
+    expect(pwTr?.tier).toBe("p2");
+
+    // 3. email.minTier = "p0" blocks P1 emails while still sending P0 emails
+    const resendPayloads: Array<Record<string, unknown>> = [];
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("api.resend.com/emails")) {
+        resendPayloads.push(JSON.parse(String(init?.body ?? "{}")));
+        return new Response(JSON.stringify({ id: "re_test" }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    });
+    const db2 = createTestD1();
+    const env = {
+      DB: db2,
+      APP_ORIGIN: "https://status.example.test",
+      ALERT_EMAIL_API_KEY: "re_dummy_key",
+      ALERT_EMAIL_FROM: "alerts@example.test",
+    } as unknown as Parameters<typeof dispatchIncidentTransitions>[0];
+    const baseCfg = defaultAlertSettings(env);
+    await saveAlertSettings(
+      env,
+      {
+        ...baseCfg,
+        enabled: true,
+        minTier: "p1",
+        email: { ...baseCfg.email, enabled: true, recipients: ["ops@example.test"], minTier: "p0" },
+      },
+      "ops@example.test",
+      "2027-01-02T01:00:00Z",
+    );
+    await setKvCache(db2, "alert:dummy", { ok: true }, 60, Date.parse("2027-01-02T01:00:00Z"));
+    try {
+      await dispatchIncidentTransitions(
+        env,
+        [
+          {
+            eventType: "incident_open",
+            serviceId: "ppu-frps",
+            serviceName: "医院内网推理隧道",
+            tier: "p1",
+            region: "hk",
+            visibility: "private",
+            severity: "major",
+            statusCode: 0,
+            latencyMs: 6000,
+            summary: "P1 should not email",
+            occurredAt: "2027-01-02T01:05:00Z",
+          },
+        ],
+        "2027-01-02T01:05:00Z",
+      );
+      expect(resendPayloads).toHaveLength(0);
+      await dispatchIncidentTransitions(
+        env,
+        [
+          {
+            eventType: "incident_open",
+            serviceId: "core-api",
+            serviceName: "核心 API",
+            tier: "p0",
+            region: "sv",
+            visibility: "public",
+            severity: "major",
+            statusCode: 503,
+            latencyMs: 1200,
+            summary: "P0 must email",
+            occurredAt: "2027-01-02T01:06:00Z",
+          },
+        ],
+        "2027-01-02T01:06:00Z",
+      );
+      expect(resendPayloads).toHaveLength(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });

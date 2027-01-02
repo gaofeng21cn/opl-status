@@ -195,6 +195,7 @@ export interface ServiceDefinition {
   expectedStatuses?: number[];
   expectedIps?: readonly string[];
   degradedLatencyMs?: number;
+  minFailStreak?: number;
   parseDlHealthz?: boolean;
   pushHost?: string;
   pushProbeKey?: string;
@@ -598,6 +599,7 @@ export interface AlertSettings {
     fromAddress: string;
     fromName: string;
     recipients: string[];
+    minTier?: ServiceTier;
   };
   oplLinkPush: {
     enabled: boolean;

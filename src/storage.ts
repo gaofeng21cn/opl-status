@@ -252,9 +252,11 @@ export async function recordChecksAndIncidents(
 
     prevOkByService.set(rec.serviceId, curOk);
 
-    // Hysteresis incident manager: open on 2 consecutive non-ok probes, resolve on 2 consecutive ok probes
+    // Hysteresis incident manager: open on N consecutive non-ok probes (default 2, configurable per service via minFailStreak), resolve on 2 consecutive ok probes
     const svc = SERVICE_MAP.get(rec.serviceId);
     if (!svc) continue;
+    const requiredStreak = Math.max(2, Math.min(12, Math.round(svc.minFailStreak ?? 2)));
+    const failStreakKey = `probe:fail_streak:${rec.serviceId}`;
     const openBucket = openIncidentsByService.get(rec.serviceId);
     const activeIncident = openBucket && openBucket.length > 0 ? openBucket[0] : undefined;
 
@@ -303,6 +305,54 @@ export async function recordChecksAndIncidents(
           );
           openIncidentsByService.set(rec.serviceId, [activeIncident]);
         }
+      } else if (requiredStreak > 2) {
+        const cachedStreak = await getKvCache<{ streak: number }>(db, failStreakKey, nowIso);
+        const nextStreak = (cachedStreak?.streak ?? 0) + 1;
+        if (nextStreak >= requiredStreak) {
+          await deleteKvCache(db, failStreakKey);
+          const severity: "major" | "minor" = rec.state === "outage" ? "major" : "minor";
+          openIncidentsByService.set(rec.serviceId, [{ id: -1, severity, fail_streak: nextStreak }]);
+          const detailCode = rec.statusCode > 0 ? `HTTP ${rec.statusCode}` : "连接异常或超时";
+          incidentStatements.push(
+            db
+              .prepare(
+                `INSERT INTO incidents (service_id, visibility, severity, status, started_at, title, summary, fail_streak)
+                 SELECT ?1, ?2, ?3, 'open', ?4, ?5, ?6, ?7
+                 WHERE NOT EXISTS (SELECT 1 FROM incidents WHERE service_id = ?1 AND status = 'open')`,
+              )
+              .bind(
+                rec.serviceId,
+                svc.visibility,
+                severity,
+                rec.checkedAt,
+                `${svc.name} 可用性异常`,
+                `连续 ${nextStreak} 次探活未通过（${detailCode}），系统正在持续观测。`,
+                nextStreak,
+              ),
+          );
+          transitions.push({
+            eventType: "incident_open",
+            serviceId: rec.serviceId,
+            serviceName: svc.name,
+            tier: svc.tier,
+            region: svc.region,
+            visibility: svc.visibility,
+            severity,
+            statusCode: rec.statusCode,
+            latencyMs: rec.latencyMs,
+            summary: `连续 ${nextStreak} 次探活未通过（${detailCode}），已触发故障事件。`,
+            occurredAt: rec.checkedAt,
+          });
+        } else {
+          const parsedMs = Date.parse(rec.checkedAt);
+          await setKvCache(
+            db,
+            failStreakKey,
+            { streak: nextStreak },
+            3600,
+            Number.isFinite(parsedMs) ? parsedMs : Date.now(),
+          );
+        }
       } else if (prevOk === 0) {
         const severity: "major" | "minor" = rec.state === "outage" ? "major" : "minor";
         openIncidentsByService.set(rec.serviceId, [{ id: -1, severity, fail_streak: 2 }]);
@@ -337,29 +387,34 @@ export async function recordChecksAndIncidents(
           occurredAt: rec.checkedAt,
         });
       }
-    } else if (activeIncident && prevOk === 1) {
-      const openedSeverity = activeIncident.severity;
-      updatedStreaksByService.delete(rec.serviceId);
-      openIncidentsByService.delete(rec.serviceId);
-      incidentStatements.push(
-        db
-          .prepare(`UPDATE incidents SET status = 'resolved', resolved_at = ?1 WHERE service_id = ?2 AND status = 'open'`)
-          .bind(rec.checkedAt, rec.serviceId),
-      );
-      transitions.push({
-        eventType: "incident_resolved",
-        serviceId: rec.serviceId,
-        serviceName: svc.name,
-        tier: svc.tier,
-        region: svc.region,
-        visibility: svc.visibility,
-        severity: openedSeverity,
-        openedSeverity,
-        statusCode: rec.statusCode,
-        latencyMs: rec.latencyMs,
-        summary: "连续 2 次探测通过，服务已恢复正常。",
-        occurredAt: rec.checkedAt,
-      });
+    } else {
+      if (requiredStreak > 2 && prevOk === 0) {
+        await deleteKvCache(db, failStreakKey);
+      }
+      if (activeIncident && prevOk === 1) {
+        const openedSeverity = activeIncident.severity;
+        updatedStreaksByService.delete(rec.serviceId);
+        openIncidentsByService.delete(rec.serviceId);
+        incidentStatements.push(
+          db
+            .prepare(`UPDATE incidents SET status = 'resolved', resolved_at = ?1 WHERE service_id = ?2 AND status = 'open'`)
+            .bind(rec.checkedAt, rec.serviceId),
+        );
+        transitions.push({
+          eventType: "incident_resolved",
+          serviceId: rec.serviceId,
+          serviceName: svc.name,
+          tier: svc.tier,
+          region: svc.region,
+          visibility: svc.visibility,
+          severity: openedSeverity,
+          openedSeverity,
+          statusCode: rec.statusCode,
+          latencyMs: rec.latencyMs,
+          summary: "连续 2 次探测通过，服务已恢复正常。",
+          occurredAt: rec.checkedAt,
+        });
+      }
     }
   }
 
