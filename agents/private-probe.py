@@ -11,6 +11,7 @@ WSL2, Proxmox VE, macOS, and NAS appliances) using only the Python standard libr
      and strictly avoids running du on network or multi-ten-TiB storage pools.
 """
 
+import concurrent.futures
 import datetime as dt
 import json
 import os
@@ -20,6 +21,7 @@ import re
 import shutil
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
@@ -157,10 +159,35 @@ def detect_primary_lan_ip():
     return "127.0.0.1"
 
 
+def _read_linux_default_gateway():
+    route_file = ROOT_FS / "proc" / "net" / "route"
+    if not route_file.is_file():
+        return None
+    try:
+        lines = route_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        for ln in lines[1:]:
+            parts = ln.split()
+            if len(parts) < 4:
+                continue
+            dest, gw_hex, flags_hex = parts[1], parts[2], parts[3]
+            if dest != "00000000":
+                continue
+            flags = int(flags_hex, 16)
+            gw_val = int(gw_hex, 16)
+            if (flags & 0x2) and gw_val != 0:
+                return socket.inet_ntoa(struct.pack("=I", gw_val))
+    except Exception:
+        pass
+    return None
+
+
 def detect_default_gateway():
     sys_name = platform.system().lower()
     try:
         if sys_name == "linux":
+            gw = _read_linux_default_gateway()
+            if gw:
+                return gw
             out = check_output_text(["ip", "route", "show", "default"], timeout=2.0)
             m = re.search(r"\bvia\s+(\d+\.\d+\.\d+\.\d+)\b", out)
             if m:
@@ -240,15 +267,18 @@ def get_ignored_users():
     return IGNORED_SYSTEM_USERS | extra
 
 
-def build_human_users_map():
+def _load_passwd_maps():
     sys_name = platform.system().lower()
     min_uid = 501 if sys_name == "darwin" else 1000
     ignored = get_ignored_users()
     humans = set()
     homes = {}
+    uid_to_user = {}
     try:
         for entry in pwd.getpwall():
             uname = entry.pw_name.strip()
+            if uname:
+                uid_to_user[entry.pw_uid] = uname
             if not uname or uname.startswith("_") or uname in ignored:
                 continue
             if min_uid <= entry.pw_uid < 65000:
@@ -261,6 +291,11 @@ def build_human_users_map():
     if cur_user and cur_user not in ignored and not cur_user.startswith("_"):
         humans.add(cur_user)
         homes.setdefault(cur_user, Path.home())
+    return humans, homes, uid_to_user
+
+
+def build_human_users_map():
+    humans, homes, _ = _load_passwd_maps()
     return humans, homes
 
 
@@ -458,37 +493,105 @@ def collect_linux_cgroup_v2_user_stats(human_users, uid_to_user):
     return out_stats
 
 
-def collect_process_table(human_users):
+def _read_linux_proc_entries(uid_to_user):
+    """Read Linux process stats directly from /proc without spawning ps."""
+    proc_root = ROOT_FS / "proc"
+    if not proc_root.is_dir():
+        return None
+    try:
+        uptime_sec = float((proc_root / "uptime").read_text(encoding="utf-8").split()[0])
+    except Exception:
+        return None
+    try:
+        clk_tck = float(os.sysconf("SC_CLK_TCK"))
+        page_kib = max(1, int(os.sysconf("SC_PAGE_SIZE")) // 1024)
+    except Exception:
+        return None
+    if clk_tck <= 0:
+        return None
+
+    rows = []
+    try:
+        with os.scandir(str(proc_root)) as it:
+            for entry in it:
+                name = entry.name
+                if not name.isdigit():
+                    continue
+                try:
+                    pid = int(name)
+                    st = entry.stat()
+                    stat_raw = (proc_root / name / "stat").read_text(encoding="utf-8", errors="replace")
+                    lparen = stat_raw.find("(")
+                    rparen = stat_raw.rfind(")")
+                    if lparen == -1 or rparen <= lparen:
+                        continue
+                    comm = stat_raw[lparen + 1 : rparen]
+                    fields = stat_raw[rparen + 2 :].split()
+                    if len(fields) <= 21:
+                        continue
+                    utime = int(fields[11])
+                    stime = int(fields[12])
+                    starttime = int(fields[19])
+                    rss_pages = max(0, int(fields[21]))
+                    elapsed = max(0.01, uptime_sec - (starttime / clk_tck))
+                    pcpu = max(0.0, ((utime + stime) / clk_tck) / elapsed * 100.0)
+                    rss_kib = rss_pages * page_kib
+                    uname = uid_to_user.get(st.st_uid)
+                    if not uname:
+                        try:
+                            uname = pwd.getpwuid(st.st_uid).pw_name
+                            uid_to_user[st.st_uid] = uname
+                        except Exception:
+                            uname = str(st.st_uid)
+                    rows.append((uname, pid, pcpu, rss_kib, comm))
+                except OSError:
+                    continue
+                except (ValueError, IndexError):
+                    continue
+    except OSError:
+        return None
+    return rows or None
+
+
+def collect_process_table(human_users, uid_to_user=None):
     sys_name = platform.system().lower()
-    ps_cmd = (
-        ["ps", "-axo", "user:32,pid,pcpu,rss,comm"]
-        if sys_name == "linux"
-        else ["ps", "-axo", "user,pid,pcpu,rss,comm"]
-    )
     pid_to_user = {}
     user_stats = {}
     ignored = get_ignored_users()
     include_sys = env_str("PROBE_INCLUDE_SYSTEM_USERS") in ("1", "true", "yes")
 
-    try:
-        out = check_output_text(ps_cmd, timeout=3.5)
-    except Exception:
-        return pid_to_user, user_stats
+    if uid_to_user is None and sys_name == "linux":
+        _, _, uid_to_user = _load_passwd_maps()
+    uid_map = uid_to_user if isinstance(uid_to_user, dict) else {}
 
-    for idx, raw_ln in enumerate(out.splitlines()):
-        if idx == 0:
-            continue
-        parts = raw_ln.strip().split(None, 4)
-        if len(parts) < 5:
-            continue
-        uname, pid_s, pcpu_s, rss_s, comm_raw = parts
+    parsed_rows = None
+    if sys_name == "linux":
+        parsed_rows = _read_linux_proc_entries(uid_map)
+
+    if parsed_rows is None:
+        ps_cmd = (
+            ["ps", "-axo", "user:32,pid,pcpu,rss,comm"]
+            if sys_name == "linux"
+            else ["ps", "-axo", "user,pid,pcpu,rss,comm"]
+        )
         try:
-            pid = int(pid_s)
-            pcpu = max(0.0, float(pcpu_s))
-            rss_kib = max(0, int(rss_s))
-        except ValueError:
-            continue
+            out = check_output_text(ps_cmd, timeout=3.5)
+        except Exception:
+            return pid_to_user, user_stats
+        parsed_rows = []
+        for idx, raw_ln in enumerate(out.splitlines()):
+            if idx == 0:
+                continue
+            parts = raw_ln.strip().split(None, 4)
+            if len(parts) < 5:
+                continue
+            uname, pid_s, pcpu_s, rss_s, comm_raw = parts
+            try:
+                parsed_rows.append((uname, int(pid_s), max(0.0, float(pcpu_s)), max(0, int(rss_s)), comm_raw))
+            except ValueError:
+                continue
 
+    for uname, pid, pcpu, rss_kib, comm_raw in parsed_rows:
         pid_to_user[pid] = uname
         if uname in ignored and not include_sys:
             continue
@@ -520,14 +623,7 @@ def collect_process_table(human_users):
             rec["topCommand"] = cmd_base
 
     if sys_name == "linux":
-        uid_to_user = {}
-        if pwd is not None:
-            try:
-                for pw in pwd.getpwall():
-                    uid_to_user[pw.pw_uid] = pw.pw_name
-            except Exception:
-                pass
-        cg_stats = collect_linux_cgroup_v2_user_stats(human_users, uid_to_user)
+        cg_stats = collect_linux_cgroup_v2_user_stats(human_users, uid_map)
         if isinstance(cg_stats, dict) and cg_stats:
             for uname, cg_rec in cg_stats.items():
                 ps_rec = user_stats.get(uname, {})
@@ -549,7 +645,27 @@ def find_smi_binary(names):
     return None
 
 
-def read_ai_accelerators(mem_total_mib, mem_avail_mib, pid_to_user):
+def _resolve_hw_cache_path():
+    uid_num = getattr(os, "geteuid", lambda: 0)()
+    return Path(tempfile.gettempdir()) / ("opl-private-probe-hw-%s.json" % uid_num)
+
+
+def _read_darwin_sysctl_batch(keys):
+    result = {}
+    if not keys:
+        return result
+    try:
+        out = check_output_text(["sysctl"] + list(keys), timeout=2.0)
+        for ln in out.splitlines():
+            if ":" in ln:
+                k, v = ln.split(":", 1)
+                result[k.strip()] = v.strip()
+    except Exception:
+        pass
+    return result
+
+
+def read_ai_accelerators(mem_total_mib, mem_avail_mib, pid_to_user, cpu_brand=None, boot_sec=None):
     user_ai = {}
     if env_str("PROBE_DISABLE_GPU") in ("1", "true", "yes"):
         return [], user_ai
@@ -600,35 +716,36 @@ def read_ai_accelerators(mem_total_mib, mem_avail_mib, pid_to_user):
 
             per_gpu_user_mib = {}
             per_gpu_procs = {}
-            try:
-                proc_out = check_output_text(
-                    [
-                        smi_bin,
-                        "--query-compute-apps=gpu_uuid,pid,used_gpu_memory",
-                        "--format=csv,noheader,nounits",
-                    ],
-                    timeout=2.5,
-                )
-                for raw_ln in proc_out.splitlines():
-                    parts = [p.strip() for p in raw_ln.split(",")]
-                    if len(parts) < 2 or not parts[0] or not parts[1].isdigit():
-                        continue
-                    g_uuid = parts[0]
-                    pid = int(parts[1])
-                    used_mib = parse_opt_float(parts[2]) if len(parts) > 2 else 0.0
-                    used_val = used_mib if used_mib is not None else 0.0
-                    g_idx = uuid_to_idx.get(g_uuid, 0)
-                    per_gpu_procs[g_idx] = per_gpu_procs.get(g_idx, 0) + 1
-                    uname = lookup_pid_owner(pid, pid_to_user)
-                    per_gpu_user_mib.setdefault(g_idx, {})[uname] = (
-                        per_gpu_user_mib.get(g_idx, {}).get(uname, 0.0) + used_val
+            if gpus:
+                try:
+                    proc_out = check_output_text(
+                        [
+                            smi_bin,
+                            "--query-compute-apps=gpu_uuid,pid,used_gpu_memory",
+                            "--format=csv,noheader,nounits",
+                        ],
+                        timeout=2.5,
                     )
-                    ua = user_ai.setdefault(uname, {"cards": set(), "vramMib": 0.0, "procs": 0})
-                    ua["cards"].add(g_idx)
-                    ua["vramMib"] += used_val
-                    ua["procs"] += 1
-            except Exception:
-                pass
+                    for raw_ln in proc_out.splitlines():
+                        parts = [p.strip() for p in raw_ln.split(",")]
+                        if len(parts) < 2 or not parts[0] or not parts[1].isdigit():
+                            continue
+                        g_uuid = parts[0]
+                        pid = int(parts[1])
+                        used_mib = parse_opt_float(parts[2]) if len(parts) > 2 else 0.0
+                        used_val = used_mib if used_mib is not None else 0.0
+                        g_idx = uuid_to_idx.get(g_uuid, 0)
+                        per_gpu_procs[g_idx] = per_gpu_procs.get(g_idx, 0) + 1
+                        uname = lookup_pid_owner(pid, pid_to_user)
+                        per_gpu_user_mib.setdefault(g_idx, {})[uname] = (
+                            per_gpu_user_mib.get(g_idx, {}).get(uname, 0.0) + used_val
+                        )
+                        ua = user_ai.setdefault(uname, {"cards": set(), "vramMib": 0.0, "procs": 0})
+                        ua["cards"].add(g_idx)
+                        ua["vramMib"] += used_val
+                        ua["procs"] += 1
+                except Exception:
+                    pass
 
             is_service_node = env_str("PROBE_NODE_MODE").strip().lower() == "inference_service"
             attr_source = "cgroup_v2" if (ROOT_FS / "sys" / "fs" / "cgroup" / "cgroup.controllers").is_file() else "procfs"
@@ -782,15 +899,41 @@ def read_ai_accelerators(mem_total_mib, mem_avail_mib, pid_to_user):
         and env_str("REPORT_APPLE_GPU", "1") not in ("0", "false", "no")
     ):
         try:
-            chip = check_output_text(["sysctl", "-n", "machdep.cpu.brand_string"], timeout=1.5).strip()
+            chip = (cpu_brand or "").strip()
             gpu_cores = None
-            try:
-                ioreg_out = check_output_text(["ioreg", "-r", "-d", "1", "-c", "IOAccelerator"], timeout=2.0)
-                m_cores = re.search(r'"gpu-core-count"\s*=\s*(\d+)', ioreg_out)
-                if m_cores:
-                    gpu_cores = int(m_cores.group(1))
-            except Exception:
-                pass
+            hw_cache_path = _resolve_hw_cache_path()
+            if boot_sec is not None and hw_cache_path.is_file():
+                try:
+                    hw_cached = json.loads(hw_cache_path.read_text(encoding="utf-8"))
+                    if (
+                        isinstance(hw_cached, dict)
+                        and hw_cached.get("bootSec") == boot_sec
+                        and hw_cached.get("chip")
+                    ):
+                        chip = chip or str(hw_cached["chip"])
+                        gc_val = hw_cached.get("gpuCores")
+                        if isinstance(gc_val, int):
+                            gpu_cores = gc_val
+                except Exception:
+                    pass
+            if not chip:
+                chip = check_output_text(["sysctl", "-n", "machdep.cpu.brand_string"], timeout=1.5).strip()
+            if gpu_cores is None:
+                try:
+                    ioreg_out = check_output_text(["ioreg", "-r", "-d", "1", "-c", "IOAccelerator"], timeout=2.0)
+                    m_cores = re.search(r'"gpu-core-count"\s*=\s*(\d+)', ioreg_out)
+                    if m_cores:
+                        gpu_cores = int(m_cores.group(1))
+                except Exception:
+                    pass
+                if boot_sec is not None and chip:
+                    try:
+                        _atomic_write_json(
+                            hw_cache_path,
+                            {"bootSec": boot_sec, "chip": chip, "gpuCores": gpu_cores},
+                        )
+                    except Exception:
+                        pass
             label = ("%s (%d-core GPU)" % (chip, gpu_cores)) if gpu_cores else ("%s Unified GPU" % chip)
             mem_used = max(0.0, round(mem_total_mib - mem_avail_mib, 1)) if mem_total_mib > 0 else None
             return [
@@ -871,6 +1014,7 @@ def read_dir_rbytes_fast(dir_path, zfs_used_by_mount):
                     return int(val_str)
             except OSError:
                 continue
+        return None
 
     getfattr_bin = shutil.which("getfattr")
     if getfattr_bin:
@@ -884,7 +1028,9 @@ def read_dir_rbytes_fast(dir_path, zfs_used_by_mount):
     return None
 
 
-def read_zfs_dataset_used_map():
+def read_zfs_dataset_used_map(mount_table=None):
+    if mount_table and not any(ft == "zfs" for _, ft in mount_table.values()):
+        return {}
     zfs_bin = shutil.which("zfs")
     if not zfs_bin:
         return {}
@@ -1048,7 +1194,7 @@ def collect_user_storage_cached(human_users, homes_by_user, mount_table):
             roots_to_scan.append((parent_dir, "主目录"))
 
     per_user = {}
-    zfs_map = read_zfs_dataset_used_map()
+    zfs_map = read_zfs_dataset_used_map(mount_table)
     du_bin = shutil.which("du")
     ignored = get_ignored_users()
 
@@ -1210,6 +1356,11 @@ def read_host_vitals():
     mem_avail_mib = 0.0
     temp_c = None
     uptime_sec = None
+    boot_sec = None
+    cpu_brand = None
+    human_users, homes_by_user, uid_to_user = _load_passwd_maps()
+    pid_to_user = {}
+    user_proc_stats = {}
 
     sys_name = platform.system().lower()
     if sys_name == "linux":
@@ -1238,28 +1389,53 @@ def read_host_vitals():
                         break
                 except Exception:
                     continue
+        pid_to_user, user_proc_stats = collect_process_table(human_users, uid_to_user)
     elif sys_name == "darwin":
         try:
-            hw_mem = check_output_text(["sysctl", "-n", "hw.memsize"], timeout=2.0).strip()
-            mem_total_mib = round(int(hw_mem) / (1024.0 * 1024.0), 1)
-            vm_out = check_output_text(["vm_stat"], timeout=2.0)
-            ps_m = re.search(r"page size of (\d+) bytes", vm_out)
-            page_size = int(ps_m.group(1)) if ps_m else 16384
-            free_pages = 0
-            for key in ("Pages free", "Pages inactive", "Pages speculative"):
-                m = re.search(r"%s:\s+(\d+)\." % key, vm_out)
-                if m:
-                    free_pages += int(m.group(1))
-            mem_avail_mib = round(min(mem_total_mib, (free_pages * page_size) / (1024.0 * 1024.0)), 1)
+            mem_bytes = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+            if mem_bytes > 0:
+                mem_total_mib = round(mem_bytes / (1024.0 * 1024.0), 1)
         except Exception:
             pass
-        try:
-            bt = check_output_text(["sysctl", "-n", "kern.boottime"], timeout=2.0)
-            m = re.search(r"sec\s*=\s*(\d+)", bt)
-            if m:
-                uptime_sec = max(0, int(time.time()) - int(m.group(1)))
-        except Exception:
-            pass
+
+        sysctl_keys = ["kern.boottime"]
+        if mem_total_mib <= 0:
+            sysctl_keys.append("hw.memsize")
+        if platform.machine().lower() in ("arm64", "aarch64"):
+            sysctl_keys.append("machdep.cpu.brand_string")
+
+        # Overlap slow `ps` scan with lightweight `vm_stat` and batched `sysctl`.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            fut_ps = pool.submit(collect_process_table, human_users, uid_to_user)
+            fut_vm = pool.submit(check_output_text, ["vm_stat"], 2.0)
+            fut_sc = pool.submit(_read_darwin_sysctl_batch, sysctl_keys)
+            try:
+                pid_to_user, user_proc_stats = fut_ps.result()
+            except Exception:
+                pid_to_user, user_proc_stats = {}, {}
+            sc_map = fut_sc.result()
+            if mem_total_mib <= 0 and sc_map.get("hw.memsize", "").isdigit():
+                mem_total_mib = round(int(sc_map["hw.memsize"]) / (1024.0 * 1024.0), 1)
+            cpu_brand = sc_map.get("machdep.cpu.brand_string") or None
+            bt_raw = sc_map.get("kern.boottime", "")
+            m_bt = re.search(r"sec\s*=\s*(\d+)", bt_raw)
+            if m_bt:
+                boot_sec = int(m_bt.group(1))
+                uptime_sec = max(0, int(time.time()) - boot_sec)
+            try:
+                vm_out = fut_vm.result()
+                ps_m = re.search(r"page size of (\d+) bytes", vm_out)
+                page_size = int(ps_m.group(1)) if ps_m else 16384
+                free_pages = 0
+                for key in ("Pages free", "Pages inactive", "Pages speculative"):
+                    m = re.search(r"%s:\s+(\d+)\." % key, vm_out)
+                    if m:
+                        free_pages += int(m.group(1))
+                mem_avail_mib = round(min(mem_total_mib, (free_pages * page_size) / (1024.0 * 1024.0)), 1)
+            except Exception:
+                pass
+    else:
+        pid_to_user, user_proc_stats = collect_process_table(human_users, uid_to_user)
 
     try:
         du = shutil.disk_usage(os.sep)
@@ -1267,9 +1443,13 @@ def read_host_vitals():
     except OSError:
         disk_used_pct = 0.0
 
-    human_users, homes_by_user = build_human_users_map()
-    pid_to_user, user_proc_stats = collect_process_table(human_users)
-    gpus, user_ai_stats = read_ai_accelerators(mem_total_mib, mem_avail_mib, pid_to_user)
+    gpus, user_ai_stats = read_ai_accelerators(
+        mem_total_mib,
+        mem_avail_mib,
+        pid_to_user,
+        cpu_brand=cpu_brand,
+        boot_sec=boot_sec,
+    )
 
     if temp_c is None and gpus:
         gpu_temps = [float(g["tempC"]) for g in gpus if isinstance(g.get("tempC"), (int, float))]
