@@ -63,9 +63,20 @@ describe("Dual-Cloud Active-Passive Failover, Edge Federation, Email Fallback & 
   it("serves SPA HTML, app.js, split chunks, and static assets directly at the edge (X-OPL-Backend: edge-static) with inline theme boot and zero upstream fetches", async () => {
     const { EMBEDDED_ASSETS } = await import("../src/ui/embedded-assets.generated.ts");
     const db = createTestD1();
+    const fsMod = await import("node:fs");
+    const pathMod = await import("node:path");
+    const publicDir = pathMod.resolve(process.cwd(), "dist", "public-assets");
     const env = makeEnv(db, {
       PRIMARY_ORIGIN: "https://primary.example.test",
       PRIMARY_PROXY_SECRET: "shared-edge-bridge-key-0123456789",
+      ASSETS: {
+        async fetch(input: RequestInfo | URL) {
+          const u = new URL(typeof input === "string" || input instanceof URL ? String(input) : input.url);
+          const fp = pathMod.join(publicDir, u.pathname.replace(/^\/+/, ""));
+          if (!fp.startsWith(publicDir) || !fsMod.existsSync(fp)) return new Response("Not Found", { status: 404 });
+          return new Response(fsMod.readFileSync(fp), { status: 200, headers: { "Content-Type": fp.endsWith(".css") ? "text/css" : "application/javascript" } });
+        },
+      } as Fetcher,
     });
 
     const upstreamFetch = vi.fn(async () => new Response("should not be called", { status: 500 }));
@@ -74,7 +85,7 @@ describe("Dual-Cloud Active-Passive Failover, Edge Federation, Email Fallback & 
     expect(EMBEDDED_ASSETS.indexHtml).not.toContain('src="/theme-boot.js"');
     expect(EMBEDDED_ASSETS.indexHtml).toContain("<script>");
 
-    const chunkNames = Object.keys((EMBEDDED_ASSETS as { chunks?: Record<string, string> }).chunks ?? {});
+    const chunkNames = (EMBEDDED_ASSETS as { chunkNames?: string[] }).chunkNames ?? [];
     expect(chunkNames.length).toBeGreaterThanOrEqual(1);
     const sampleChunk = chunkNames[0]!;
 

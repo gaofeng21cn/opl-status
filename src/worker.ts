@@ -1,5 +1,5 @@
 import { getAlertSettings, normalizeAlertSettings, saveAlertSettings } from "./alerts/dispatcher.ts";
-import { handleHttpRequest, handleScheduledRun, tryServeStaticAsset } from "./api.ts";
+import { handleHttpRequest, handleScheduledRun, tryServePublicAssetFromBinding, tryServeStaticAsset } from "./api.ts";
 import { getActiveSession, hasSessionCookie, timingSafeEqualStrings } from "./auth/oidc.ts";
 import { computeConfiguredFixedMonthlyCny, TENCENT_STATIC_BASELINE } from "./catalog.ts";
 import {
@@ -187,6 +187,92 @@ async function mirrorTenantIngestToStandbyD1(
   }
 }
 
+function parseJsonObject(bytes: ArrayBuffer | undefined): Record<string, unknown> {
+  if (!bytes || bytes.byteLength === 0) return {};
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
+function readQueryOrBodyField(
+  request: Request,
+  key: string,
+  bodyBytes: ArrayBuffer | undefined,
+): string {
+  const fromQuery = new URL(request.url).searchParams.get(key)?.trim() ?? "";
+  if (fromQuery) return fromQuery;
+  return String(parseJsonObject(bodyBytes)[key] ?? "").trim();
+}
+
+async function mirrorCreatedTenantToken(
+  env: Env,
+  tenantSub: string,
+  tenantEmail: string,
+  respClone: Response | null,
+  nowIso: string,
+): Promise<void> {
+  if (!respClone) return;
+  const data = (await respClone.json().catch(() => null)) as {
+    ok?: boolean;
+    token?: string;
+    tokenInfo?: { id?: string; label?: string; scopes?: string[] };
+  } | null;
+  if (!data?.ok || !data.token) return;
+  await createTenantIngestToken(
+    env,
+    {
+      tenantSub,
+      tenantEmail,
+      label: data.tokenInfo?.label,
+      scopes: data.tokenInfo?.scopes,
+      explicitRawToken: data.token,
+      explicitTokenId: data.tokenInfo?.id,
+    },
+    nowIso,
+  );
+}
+
+async function upsertSharedSpaceRecord(
+  db: D1Database,
+  row: {
+    slug: string;
+    name: string;
+    description: string;
+    visibilityMode: string;
+    viewerDomains: string[];
+    hideIpForViewers: boolean;
+    createdBySub: string;
+    createdByEmail: string;
+    nowIso: string;
+  },
+): Promise<void> {
+  await db.prepare(
+    `INSERT INTO shared_spaces (slug, name, description, visibility_mode, viewer_domains, hide_ip_for_viewers, created_by_sub, created_by_email, created_at, updated_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
+     ON CONFLICT(slug) DO UPDATE SET
+       name = excluded.name,
+       description = excluded.description,
+       visibility_mode = excluded.visibility_mode,
+       viewer_domains = excluded.viewer_domains,
+       hide_ip_for_viewers = excluded.hide_ip_for_viewers,
+       updated_at = excluded.updated_at`,
+  )
+    .bind(
+      row.slug,
+      row.name,
+      row.description,
+      row.visibilityMode,
+      row.viewerDomains.join(","),
+      row.hideIpForViewers ? 1 : 0,
+      row.createdBySub,
+      row.createdByEmail,
+      row.nowIso,
+    )
+    .run();
+}
+
 async function mirrorTenantMutationToStandbyD1(
   request: Request,
   path: string,
@@ -200,39 +286,14 @@ async function mirrorTenantMutationToStandbyD1(
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
 
-  if (method === "POST" && path === "/api/tenant/tokens" && respClone) {
-    const data = (await respClone.json().catch(() => null)) as {
-      ok?: boolean;
-      token?: string;
-      tokenInfo?: { id?: string; label?: string; scopes?: string[] };
-    } | null;
-    if (data?.ok && data.token) {
-      await createTenantIngestToken(
-        env,
-        {
-          tenantSub: session.sub,
-          tenantEmail: session.email,
-          label: data.tokenInfo?.label,
-          scopes: data.tokenInfo?.scopes,
-          explicitRawToken: data.token,
-          explicitTokenId: data.tokenInfo?.id,
-        },
-        nowIso,
-      );
-    }
+  if (method === "POST" && path === "/api/tenant/tokens") {
+    await mirrorCreatedTenantToken(env, session.sub, session.email, respClone, nowIso);
     return;
   }
 
   if (method === "DELETE" && path === "/api/tenant/tokens") {
-    const url = new URL(request.url);
-    let tokenId = url.searchParams.get("id")?.trim() ?? "";
-    if (!tokenId && reqBodyBytes && reqBodyBytes.byteLength > 0) {
-      const parsed = JSON.parse(new TextDecoder().decode(reqBodyBytes)) as { id?: string };
-      tokenId = String(parsed.id ?? "").trim();
-    }
-    if (tokenId) {
-      await revokeTenantIngestToken(env.DB, session.sub, tokenId);
-    }
+    const tokenId = readQueryOrBodyField(request, "id", reqBodyBytes);
+    if (tokenId) await revokeTenantIngestToken(env.DB, session.sub, tokenId);
     return;
   }
 
@@ -319,49 +380,26 @@ async function mirrorSharedSpaceMutationToStandbyD1(
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
 
-  const parseReqJson = (): Record<string, unknown> => {
-    if (!reqBodyBytes || reqBodyBytes.byteLength === 0) return {};
-    try {
-      return JSON.parse(new TextDecoder().decode(reqBodyBytes)) as Record<string, unknown>;
-    } catch {
-      return {};
-    }
-  };
+  const parseReqJson = () => parseJsonObject(reqBodyBytes);
 
   if (cleanPath === "/api/spaces" && method === "POST") {
     const body = parseReqJson();
     const slug = normalizeSharedSpaceSlug(body.slug);
     const name = String(body.name ?? "").trim().slice(0, 64);
     if (!slug || !name) return;
-    const description = String(body.description ?? "").trim().slice(0, 160);
-    const visibilityMode = normalizeVisibilityMode(body.visibilityMode);
-    const viewerDomains = normalizeDomainList(body.viewerDomains);
-    const hideIpForViewers = body.hideIpForViewers !== false;
     const creatorEmail = session.email.trim().toLowerCase();
 
-    await env.DB.prepare(
-      `INSERT INTO shared_spaces (slug, name, description, visibility_mode, viewer_domains, hide_ip_for_viewers, created_by_sub, created_by_email, created_at, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
-       ON CONFLICT(slug) DO UPDATE SET
-         name = excluded.name,
-         description = excluded.description,
-         visibility_mode = excluded.visibility_mode,
-         viewer_domains = excluded.viewer_domains,
-         hide_ip_for_viewers = excluded.hide_ip_for_viewers,
-         updated_at = excluded.updated_at`,
-    )
-      .bind(
-        slug,
-        name,
-        description,
-        visibilityMode,
-        viewerDomains.join(","),
-        hideIpForViewers ? 1 : 0,
-        session.sub,
-        creatorEmail,
-        nowIso,
-      )
-      .run();
+    await upsertSharedSpaceRecord(env.DB, {
+      slug,
+      name,
+      description: String(body.description ?? "").trim().slice(0, 160),
+      visibilityMode: normalizeVisibilityMode(body.visibilityMode),
+      viewerDomains: normalizeDomainList(body.viewerDomains),
+      hideIpForViewers: body.hideIpForViewers !== false,
+      createdBySub: session.sub,
+      createdByEmail: creatorEmail,
+      nowIso,
+    });
 
     const adminEmails = new Set<string>([creatorEmail, ...parseEmailBatch(body.adminEmails)]);
     const viewerEmails = parseEmailBatch(body.viewerEmails).filter((em) => !adminEmails.has(em));
@@ -437,29 +475,17 @@ async function mirrorSharedSpaceMutationToStandbyD1(
         : respMeta?.hideIpForViewers ?? space?.hideIpForViewers ?? true;
     const creatorEmail = respMeta?.createdByEmail || ownerEmail;
 
-    await env.DB.prepare(
-      `INSERT INTO shared_spaces (slug, name, description, visibility_mode, viewer_domains, hide_ip_for_viewers, created_by_sub, created_by_email, created_at, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
-       ON CONFLICT(slug) DO UPDATE SET
-         name = excluded.name,
-         description = excluded.description,
-         visibility_mode = excluded.visibility_mode,
-         viewer_domains = excluded.viewer_domains,
-         hide_ip_for_viewers = excluded.hide_ip_for_viewers,
-         updated_at = excluded.updated_at`,
-    )
-      .bind(
-        slug,
-        nextName,
-        nextDesc,
-        nextVis,
-        nextDomains.join(","),
-        nextHideIp ? 1 : 0,
-        space?.createdBySub || session.sub,
-        creatorEmail,
-        nowIso,
-      )
-      .run();
+    await upsertSharedSpaceRecord(env.DB, {
+      slug,
+      name: nextName,
+      description: nextDesc,
+      visibilityMode: nextVis,
+      viewerDomains: nextDomains,
+      hideIpForViewers: nextHideIp,
+      createdBySub: space?.createdBySub || session.sub,
+      createdByEmail: creatorEmail,
+      nowIso,
+    });
 
     await ensureTenantSpace(
       env,
@@ -511,12 +537,7 @@ async function mirrorSharedSpaceMutationToStandbyD1(
   }
 
   if (subRoute === "members" && method === "DELETE") {
-    const url = new URL(request.url);
-    let targetEmail = (url.searchParams.get("email") ?? "").trim().toLowerCase();
-    if (!targetEmail) {
-      const body = parseReqJson();
-      targetEmail = String(body.email ?? "").trim().toLowerCase();
-    }
+    const targetEmail = readQueryOrBodyField(request, "email", reqBodyBytes).toLowerCase();
     if (targetEmail) {
       await env.DB.prepare(`DELETE FROM shared_space_members WHERE space_slug = ?1 AND member_email = ?2`)
         .bind(slug, targetEmail)
@@ -525,39 +546,14 @@ async function mirrorSharedSpaceMutationToStandbyD1(
     return;
   }
 
-  if (method === "POST" && subRoute === "tokens" && respClone) {
-    const data = (await respClone.json().catch(() => null)) as {
-      ok?: boolean;
-      token?: string;
-      tokenInfo?: { id?: string; label?: string; scopes?: string[] };
-    } | null;
-    if (data?.ok && data.token) {
-      await createTenantIngestToken(
-        env,
-        {
-          tenantSub: vaultSub,
-          tenantEmail: ownerEmail,
-          label: data.tokenInfo?.label,
-          scopes: data.tokenInfo?.scopes,
-          explicitRawToken: data.token,
-          explicitTokenId: data.tokenInfo?.id,
-        },
-        nowIso,
-      );
-    }
+  if (method === "POST" && subRoute === "tokens") {
+    await mirrorCreatedTenantToken(env, vaultSub, ownerEmail, respClone, nowIso);
     return;
   }
 
   if (method === "DELETE" && subRoute === "tokens") {
-    const url = new URL(request.url);
-    let tokenId = url.searchParams.get("id")?.trim() ?? "";
-    if (!tokenId) {
-      const parsed = parseReqJson();
-      tokenId = String(parsed.id ?? "").trim();
-    }
-    if (tokenId) {
-      await revokeTenantIngestToken(env.DB, vaultSub, tokenId);
-    }
+    const tokenId = readQueryOrBodyField(request, "id", reqBodyBytes);
+    if (tokenId) await revokeTenantIngestToken(env.DB, vaultSub, tokenId);
     return;
   }
 
@@ -611,12 +607,7 @@ async function mirrorSharedSpaceMutationToStandbyD1(
   }
 
   if (subRoute === "collectors" && method === "DELETE") {
-    const url = new URL(request.url);
-    let targetHost = (url.searchParams.get("host") ?? "").trim();
-    if (!targetHost) {
-      const body = parseReqJson();
-      targetHost = String(body.host ?? "").trim();
-    }
+    const targetHost = readQueryOrBodyField(request, "host", reqBodyBytes);
     if (!targetHost) return;
     const tenantRecord = await ensureTenantSpace(
       env,
@@ -708,6 +699,15 @@ export async function handleWorkerFetch(
         status: edgeStaticResp.status,
         statusText: edgeStaticResp.statusText,
         headers: cloneHeadersWithBackend(edgeStaticResp.headers, "edge-static"),
+      });
+    }
+
+    const edgeAssetResp = await tryServePublicAssetFromBinding(request, url, method, env);
+    if (edgeAssetResp) {
+      return new Response(edgeAssetResp.body, {
+        status: edgeAssetResp.status,
+        statusText: edgeAssetResp.statusText,
+        headers: cloneHeadersWithBackend(edgeAssetResp.headers, "edge-static"),
       });
     }
 
