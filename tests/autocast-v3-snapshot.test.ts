@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   defaultAlertSettings,
   listAlertDeliveries,
@@ -4669,13 +4669,19 @@ describe("AutoCast V3 Dashboard Snapshot Single-Hop Normalization & Rendering", 
     expect(pubStage?.queuedBreakdown?.some((b) => b.key === "swap_copy" && b.count === 107)).toBe(true);
 
     setUiLocale("zh-CN");
-    const htmlZh = buildAutoCastLiveFloorHtml(
-      { liveFloor: lf, reconciledSeries: [] } as unknown as AutoCastView,
-      { view: "factory", liveAccountFilter: null } as unknown as Parameters<typeof buildAutoCastLiveFloorHtml>[1],
-    );
-    expect(htmlZh).toContain("换文案 107");
-    expect(htmlZh).toContain("冷静期冻结至 01-01");
-    expect(htmlZh).toContain("冻结 6 类写入");
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(nowIso));
+      const htmlZh = buildAutoCastLiveFloorHtml(
+        { liveFloor: lf, reconciledSeries: [] } as unknown as AutoCastView,
+        { view: "factory", liveAccountFilter: null } as unknown as Parameters<typeof buildAutoCastLiveFloorHtml>[1],
+      );
+      expect(htmlZh).toContain("换文案 107");
+      expect(htmlZh).toContain("冷静期冻结至 01-01");
+      expect(htmlZh).toContain("冻结 6 类写入");
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it("enforces Fail-Safe zero-raw-code leak on unregistered machine strings & consumes RFC 9457 dual-plane bottlenecks + L0 tier", () => {
     const nowIso = "2026-12-26T08:00:00Z";
