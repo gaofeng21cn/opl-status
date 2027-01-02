@@ -595,17 +595,7 @@
 }
 
 .gpu-slot-tile.is-service .gpu-slot-tag {
-  color: #6d28d9;
-}
-
-@media (prefers-color-scheme: dark) {
-  .gpu-slot-tile.is-service .gpu-slot-tag {
-    color: #c4b5fd;
-  }
-}
-
-html[data-theme="dark"] .gpu-slot-tile.is-service .gpu-slot-tag {
-  color: #c4b5fd;
+  color: light-dark(#6d28d9, #c4b5fd);
 }
 
 .gpu-slot-metrics {
@@ -741,36 +731,19 @@ html[data-theme="dark"] .gpu-slot-tile.is-service .gpu-slot-tag {
 
 .inv-kind-vm {
   background: color-mix(in srgb, #6366f1 12%, var(--bg-card));
-  color: #4f46e5;
+  color: light-dark(#4f46e5, #a5b4fc);
   border-color: color-mix(in srgb, #6366f1 34%, var(--border));
 }
 
 .inv-kind-lxc {
   background: color-mix(in srgb, #0d9488 12%, var(--bg-card));
-  color: #0f766e;
+  color: light-dark(#0f766e, #5eead4);
   border-color: color-mix(in srgb, #0d9488 34%, var(--border));
 }
 
 .inv-kind-physical {
   background: var(--bg-subtle);
   color: var(--text-muted);
-}
-
-@media (prefers-color-scheme: dark) {
-  .inv-kind-vm {
-    color: #a5b4fc;
-  }
-  .inv-kind-lxc {
-    color: #5eead4;
-  }
-}
-
-html[data-theme="dark"] .inv-kind-vm {
-  color: #a5b4fc;
-}
-
-html[data-theme="dark"] .inv-kind-lxc {
-  color: #5eead4;
 }
 
 .home-inventory-table tbody tr.inv-row-host th,
@@ -837,18 +810,8 @@ html[data-theme="dark"] .inv-kind-lxc {
 
 .inv-kind-service {
   background: color-mix(in srgb, #7c3aed 13%, var(--bg-card));
-  color: #6d28d9;
+  color: light-dark(#6d28d9, #c4b5fd);
   border-color: color-mix(in srgb, #7c3aed 36%, var(--border));
-}
-
-@media (prefers-color-scheme: dark) {
-  .inv-kind-service {
-    color: #c4b5fd;
-  }
-}
-
-html[data-theme="dark"] .inv-kind-service {
-  color: #c4b5fd;
 }
 
 .btn-copy-ssh {
@@ -1266,38 +1229,15 @@ html[data-theme="dark"] .inv-kind-service {
    Fleet Real-Time Host Monitor (Swiss-Grid 4-Row Subgrid + S4 Sleeping Semantics)
    ========================================================================== */
 .status-sleeping {
-  background: #6366f1;
-  box-shadow: 0 0 0 3px color-mix(in srgb, #6366f1 20%, transparent);
+  background: light-dark(#6366f1, #818cf8);
+  box-shadow: 0 0 0 3px light-dark(color-mix(in srgb, #6366f1 20%, transparent), rgba(129, 140, 248, 0.22));
 }
 
 .badge-sleeping {
-  background: color-mix(in srgb, #6366f1 13%, var(--bg-card));
-  color: #4338ca;
-  border: 1px solid color-mix(in srgb, #6366f1 34%, var(--border));
+  background: light-dark(color-mix(in srgb, #6366f1 13%, var(--bg-card)), rgba(99, 102, 241, 0.18));
+  color: light-dark(#4338ca, #c7d2fe);
+  border: 1px solid light-dark(color-mix(in srgb, #6366f1 34%, var(--border)), rgba(129, 140, 248, 0.38));
   white-space: nowrap;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .status-sleeping {
-    background: #818cf8;
-    box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.22);
-  }
-  :root:not([data-theme="light"]) .badge-sleeping {
-    background: rgba(99, 102, 241, 0.18);
-    color: #c7d2fe;
-    border-color: rgba(129, 140, 248, 0.38);
-  }
-}
-
-html[data-theme="dark"] .status-sleeping {
-  background: #818cf8;
-  box-shadow: 0 0 0 3px rgba(129, 140, 248, 0.22);
-}
-
-html[data-theme="dark"] .badge-sleeping {
-  background: rgba(99, 102, 241, 0.18);
-  color: #c7d2fe;
-  border-color: rgba(129, 140, 248, 0.38);
 }
 
 .fleet-monitor-head {

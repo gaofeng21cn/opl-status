@@ -59,241 +59,49 @@ export {
 
 const SPA_HTML_ROUTES = new Set(["/", "/index.html", "/fleet", "/home-infra", "/autocast", "/alerts", "/spaces/new"]);
 
-function fnv1aHex(input: string): string {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < input.length; i += 1) {
-    h ^= input.charCodeAt(i);
-    h = Math.imul(h, 0x01000193);
-  }
-  return (h >>> 0).toString(16).padStart(8, "0");
-}
-
-const decodedBinaryCache = new Map<string, Uint8Array<ArrayBuffer>>();
-const assetEtagCache = new Map<string, string>();
-
-function getDecodedBinaryAsset(key: string, b64: string): Uint8Array<ArrayBuffer> {
-  const hit = decodedBinaryCache.get(key);
-  if (hit) return hit;
-  const raw = atob(b64);
-  const bytes = new Uint8Array(new ArrayBuffer(raw.length));
-  for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
-  decodedBinaryCache.set(key, bytes);
-  return bytes;
-}
-
-function getAssetEtag(key: string, contentSample: string): string {
-  const hit = assetEtagCache.get(key);
-  if (hit) return hit;
-  const tag = `"opl-${fnv1aHex(`${contentSample.length}:${contentSample.slice(0, 512)}:${contentSample.slice(-512)}`)}"`;
-  assetEtagCache.set(key, tag);
-  return tag;
-}
-
-function serveStaticTextAsset(
-  request: Request,
-  method: string,
-  key: string,
-  body: string,
-  contentType: string,
-  cacheControl: string,
-): Response {
-  const etag = getAssetEtag(key, body);
-  const headers = securityHeaders(contentType, cacheControl);
-  headers.set("ETag", etag);
-  const inm = request.headers.get("If-None-Match");
-  if (inm && inm.split(",").some((t) => t.trim() === etag || t.trim() === `W/${etag}`)) {
-    return new Response(null, { status: 304, headers });
-  }
-  return new Response(method === "HEAD" ? null : body, { status: 200, headers });
-}
-
-function serveStaticBinaryAsset(
-  request: Request,
-  method: string,
-  key: string,
-  b64: string,
-  contentType: string,
-  cacheControl: string,
-): Response {
-  const etag = getAssetEtag(key, b64);
-  const headers = securityHeaders(contentType, cacheControl);
-  headers.set("ETag", etag);
-  const inm = request.headers.get("If-None-Match");
-  if (inm && inm.split(",").some((t) => t.trim() === etag || t.trim() === `W/${etag}`)) {
-    return new Response(null, { status: 304, headers });
-  }
-  const bytes = method === "HEAD" ? null : getDecodedBinaryAsset(key, b64);
-  return new Response(bytes, { status: 200, headers });
-}
-
-function getEmbeddedChunkAssets(): Record<string, string> {
-  const raw = EMBEDDED_ASSETS as { chunks?: Record<string, string> };
-  return raw.chunks && typeof raw.chunks === "object" ? raw.chunks : {};
-}
-
-function getEmbeddedCssChunkAssets(): Record<string, string> {
-  const raw = EMBEDDED_ASSETS as { cssChunks?: Record<string, string> };
-  return raw.cssChunks && typeof raw.cssChunks === "object" ? raw.cssChunks : {};
+export function isSpaHtmlPath(path: string): boolean {
+  return SPA_HTML_ROUTES.has(path) || /^\/spaces\/[a-zA-Z0-9_-]+\/?$/.test(path);
 }
 
 export function tryServeStaticAsset(request: Request, url: URL, method: string): Response | null {
-  const isGetOrHead = method === "GET" || method === "HEAD";
-  if (!isGetOrHead) return null;
-  const path = url.pathname;
-  const isSharedSpaceSpaRoute = /^\/spaces\/[a-zA-Z0-9_-]+\/?$/.test(path);
-  if (SPA_HTML_ROUTES.has(path) || isSharedSpaceSpaRoute) {
-    return serveStaticTextAsset(
-      request,
-      method,
-      "index.html",
-      EMBEDDED_ASSETS.indexHtml,
-      "text/html; charset=utf-8",
-      "no-cache, must-revalidate",
-    );
-  }
-  const hasVersionQuery = url.searchParams.has("v");
-  const assetCacheControl = hasVersionQuery ? "public, max-age=31536000, immutable" : "no-cache, must-revalidate";
-  if (path === "/app.js") {
-    return serveStaticTextAsset(
-      request,
-      method,
-      "app.js",
-      EMBEDDED_ASSETS.appJs,
-      "application/javascript; charset=utf-8",
-      assetCacheControl,
-    );
-  }
-  if (path.startsWith("/chunks/")) {
-    const chunkName = path.slice("/chunks/".length);
-    const chunkMap = getEmbeddedChunkAssets();
-    if (
-      chunkName &&
-      !chunkName.includes("/") &&
-      !chunkName.includes("..") &&
-      Object.prototype.hasOwnProperty.call(chunkMap, chunkName)
-    ) {
-      return serveStaticTextAsset(
-        request,
-        method,
-        `chunks/${chunkName}`,
-        chunkMap[chunkName]!,
-        "application/javascript; charset=utf-8",
-        "public, max-age=31536000, immutable",
-      );
-    }
-    return null;
-  }
-  if (path === "/theme-boot.js") {
-    return serveStaticTextAsset(
-      request,
-      method,
-      "theme-boot.js",
-      EMBEDDED_ASSETS.themeBootJs,
-      "application/javascript; charset=utf-8",
-      assetCacheControl,
-    );
-  }
-  if (path === "/styles.css") {
-    return serveStaticTextAsset(
-      request,
-      method,
-      "styles.css",
-      EMBEDDED_ASSETS.stylesCss,
-      "text/css; charset=utf-8",
-      assetCacheControl,
-    );
-  }
-  if (path.startsWith("/styles/")) {
-    const cssName = path.slice("/styles/".length);
-    const cssMap = getEmbeddedCssChunkAssets();
-    if (
-      cssName &&
-      !cssName.includes("/") &&
-      !cssName.includes("..") &&
-      Object.prototype.hasOwnProperty.call(cssMap, cssName)
-    ) {
-      return serveStaticTextAsset(
-        request,
-        method,
-        `styles/${cssName}`,
-        cssMap[cssName]!,
-        "text/css; charset=utf-8",
-        assetCacheControl,
-      );
-    }
-    return null;
-  }
-  if (path === "/opl-app-icon.webp" || path === "/favicon.webp") {
-    return serveStaticBinaryAsset(
-      request,
-      method,
-      "icon.webp",
-      EMBEDDED_ASSETS.iconWebpBase64,
-      "image/webp",
-      assetCacheControl,
-    );
-  }
-  if (path === "/opl-app-icon-dark.webp") {
-    return serveStaticBinaryAsset(
-      request,
-      method,
-      "icon-dark.webp",
-      EMBEDDED_ASSETS.iconDarkWebpBase64,
-      "image/webp",
-      assetCacheControl,
-    );
-  }
-  if (path === "/apple-touch-icon.png") {
-    return serveStaticBinaryAsset(
-      request,
-      method,
-      "apple-touch-icon.png",
-      EMBEDDED_ASSETS.appleTouchIconBase64,
-      "image/png",
-      assetCacheControl,
-    );
-  }
-  if (path === "/opl-og-card.png") {
-    return serveStaticBinaryAsset(
-      request,
-      method,
-      "og-card.png",
-      EMBEDDED_ASSETS.ogCardPngBase64,
-      "image/png",
-      assetCacheControl,
-    );
-  }
-  if (path === "/manifest.webmanifest") {
-    return serveStaticTextAsset(
-      request,
-      method,
-      "manifest.webmanifest",
-      EMBEDDED_ASSETS.manifestJson,
-      "application/manifest+json; charset=utf-8",
-      "public, max-age=3600",
-    );
-  }
-  if (path === "/agents/private-probe.py") {
-    return serveStaticTextAsset(
-      request,
-      method,
-      "private-probe.py",
-      EMBEDDED_ASSETS.privateProbePy,
-      "text/x-python; charset=utf-8",
-      "public, max-age=300",
-    );
-  }
-  if (path === "/agents/install-private-probe.sh") {
-    return serveStaticTextAsset(
-      request,
-      method,
-      "install-private-probe.sh",
-      EMBEDDED_ASSETS.installPrivateProbeSh,
-      "text/x-shellscript; charset=utf-8",
-      "public, max-age=300",
-    );
+  if (method !== "GET" && method !== "HEAD") return null;
+  if (isSpaHtmlPath(url.pathname)) {
+    const headers = securityHeaders("text/html; charset=utf-8", "no-cache, must-revalidate");
+    return new Response(method === "HEAD" ? null : EMBEDDED_ASSETS.indexHtml, { status: 200, headers });
   }
   return null;
+}
+
+export async function tryServePublicAssetFromBinding(
+  request: Request,
+  url: URL,
+  method: string,
+  env: Env,
+): Promise<Response | null> {
+  if ((method !== "GET" && method !== "HEAD") || !env.ASSETS) return null;
+  const path = url.pathname;
+  if (
+    path.startsWith("/api/") ||
+    path.startsWith("/auth/") ||
+    path.startsWith("/internal/") ||
+    path.startsWith("/autocast/3d/") ||
+    path.startsWith("/autocast/pixel/") ||
+    path.startsWith("/autocast/views/")
+  ) {
+    return null;
+  }
+  const assetResp = await env.ASSETS.fetch(
+    new Request(`${url.origin}${path}${url.search}`, { method, headers: request.headers }),
+  ).catch(() => null);
+  if (!assetResp || (assetResp.status !== 200 && assetResp.status !== 304)) return null;
+  const headers = new Headers(assetResp.headers);
+  if (path.startsWith("/chunks/") || path.startsWith("/styles/") || url.searchParams.has("v")) {
+    headers.set("Cache-Control", "public, max-age=31536000, immutable");
+  }
+  return new Response(method === "HEAD" ? null : assetResp.body, {
+    status: assetResp.status,
+    headers,
+  });
 }
 
 const TENANT_ROUTES: ReadonlyMap<string, (req: Request, env: Env, ctx?: ExecutionContext) => Promise<Response>> =
@@ -452,6 +260,11 @@ export async function handleHttpRequest(request: Request, env: Env, ctx?: Execut
   const staticResp = tryServeStaticAsset(request, url, method);
   if (staticResp) {
     return staticResp;
+  }
+
+  const assetResp = await tryServePublicAssetFromBinding(request, url, method, env);
+  if (assetResp) {
+    return assetResp;
   }
 
   return jsonResponse({ error: "not_found" }, 404);

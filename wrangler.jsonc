@@ -8,7 +8,19 @@
   "assets": {
     "directory": "./dist/public-assets",
     "binding": "ASSETS",
-    "run_worker_first": true
+    "not_found_handling": "none",
+    "run_worker_first": [
+      "/api/*",
+      "/auth/*",
+      "/internal/*",
+      "/fleet",
+      "/home-infra",
+      "/autocast",
+      "/alerts",
+      "/spaces/*",
+      "/autocast/3d",
+      "/autocast/pixel"
+    ]
   },
   "observability": {
     "enabled": true,

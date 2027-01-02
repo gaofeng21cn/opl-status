@@ -7,7 +7,8 @@ import deployConfig from "../../config/deploy.config.json" with { type: "json" }
 import { handleHttpRequest, handleScheduledRun } from "../api.ts";
 import { timingSafeEqualStrings } from "../auth/oidc.ts";
 import { CAPABILITIES_CONFIG, INSTANCE_CONFIG } from "../catalog.ts";
-import { factory3dSecurityHeaders } from "../routes/http.ts";
+import { factory3dSecurityHeaders, securityHeaders } from "../routes/http.ts";
+import { createHash } from "node:crypto";
 import type { Env } from "../types.ts";
 import { GcsGenerationConflictError, GcsSqliteStore } from "./gcs-store.ts";
 
@@ -17,6 +18,9 @@ const STATIC_MIME_TYPES: Record<string, string> = {
   ".mjs": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
+  ".py": "text/x-python; charset=utf-8",
+  ".sh": "text/x-shellscript; charset=utf-8",
   ".glb": "model/gltf-binary",
   ".svg": "image/svg+xml",
   ".png": "image/png",
@@ -24,53 +28,52 @@ const STATIC_MIME_TYPES: Record<string, string> = {
   ".ico": "image/x-icon",
 };
 
+const nodePublicAssetCache = new Map<string, { bytes: Buffer; etag: string }>();
+
 export function tryServeFactory3dNodeAsset(
   reqUrl: URL,
   method: string,
   publicAssetsRoot = path.resolve(process.cwd(), "dist", "public-assets"),
+  ifNoneMatch?: string | null,
 ): Response | null {
   if (method !== "GET" && method !== "HEAD") return null;
   const pathname = reqUrl.pathname;
   if (pathname === "/autocast/3d" || pathname === "/autocast/pixel") {
-    return new Response(null, {
-      status: 302,
-      headers: { Location: `${pathname}/${reqUrl.search}` },
-    });
+    return new Response(null, { status: 302, headers: { Location: `${pathname}/${reqUrl.search}` } });
   }
-  if (
-    !pathname.startsWith("/autocast/3d/") &&
-    !pathname.startsWith("/autocast/pixel/") &&
-    !pathname.startsWith("/autocast/views/")
-  ) {
+  if (pathname.startsWith("/api/") || pathname.startsWith("/auth/") || pathname.startsWith("/internal/")) {
     return null;
   }
   let decodedRel: string;
-  try {
-    decodedRel = decodeURIComponent(pathname);
-  } catch {
-    return new Response("Bad Request", { status: 400 });
-  }
-  if (decodedRel.includes("..") || decodedRel.includes("\\") || decodedRel.includes("\0")) {
+  try { decodedRel = decodeURIComponent(pathname); } catch { return new Response("Bad Request", { status: 400 }); }
+  if (decodedRel.includes("..") || decodedRel.includes("\\") || decodedRel.includes("\0") || decodedRel === "/_headers") {
     return new Response("Forbidden", { status: 403 });
   }
-  const relFile = decodedRel.endsWith("/") ? `${decodedRel.slice(1)}index.html` : decodedRel.slice(1);
+  const isFactory = pathname.startsWith("/autocast/3d/") || pathname.startsWith("/autocast/pixel/") || pathname.startsWith("/autocast/views/");
+  const isSpaRoute = decodedRel === "/" || decodedRel === "/index.html" || ["/fleet", "/home-infra", "/autocast", "/alerts", "/spaces/new"].includes(decodedRel) || /^\/spaces\/[a-zA-Z0-9_-]+\/?$/.test(decodedRel);
+  const relFile = isSpaRoute ? "index.html" : decodedRel.endsWith("/") ? `${decodedRel.slice(1)}index.html` : decodedRel.slice(1);
   const resolvedRoot = path.resolve(publicAssetsRoot);
   const targetPath = path.resolve(resolvedRoot, relFile);
-  if (!targetPath.startsWith(`${resolvedRoot}${path.sep}`)) {
-    return new Response("Forbidden", { status: 403 });
-  }
-  if (!fs.existsSync(targetPath) || !fs.statSync(targetPath).isFile()) {
-    return null;
+  if (!targetPath.startsWith(`${resolvedRoot}${path.sep}`)) return new Response("Forbidden", { status: 403 });
+  if (!fs.existsSync(targetPath) || !fs.statSync(targetPath).isFile()) return null;
+
+  let cached = nodePublicAssetCache.get(targetPath);
+  if (!cached) {
+    const bytes = fs.readFileSync(targetPath);
+    const etag = `"opl-${createHash("sha256").update(bytes).digest("hex").slice(0, 12)}"`;
+    cached = { bytes, etag };
+    if (nodePublicAssetCache.size < 128) nodePublicAssetCache.set(targetPath, cached);
   }
   const ext = path.extname(targetPath).toLowerCase();
   const contentType = STATIC_MIME_TYPES[ext] ?? "application/octet-stream";
-  const isImmutable = pathname.includes("/assets/") || pathname.includes("/models/");
-  const headers = factory3dSecurityHeaders(
-    contentType,
-    isImmutable ? "public, max-age=31536000, immutable" : "no-cache, must-revalidate",
-  );
-  const bytes = method === "HEAD" ? null : fs.readFileSync(targetPath);
-  return new Response(bytes, { status: 200, headers });
+  const isImmutable = pathname.includes("/assets/") || pathname.includes("/models/") || pathname.startsWith("/chunks/") || pathname.startsWith("/styles/") || reqUrl.searchParams.has("v");
+  const cacheControl = isSpaRoute ? "no-cache, must-revalidate" : isImmutable ? "public, max-age=31536000, immutable" : pathname === "/manifest.webmanifest" ? "public, max-age=3600" : pathname.startsWith("/agents/") ? "public, max-age=300" : "no-cache, must-revalidate";
+  const headers = isFactory ? factory3dSecurityHeaders(contentType, cacheControl) : securityHeaders(contentType, cacheControl);
+  headers.set("ETag", cached.etag);
+  if (ifNoneMatch && ifNoneMatch.split(",").some((t) => t.trim() === cached!.etag || t.trim() === `W/${cached!.etag}`)) {
+    return new Response(null, { status: 304, headers });
+  }
+  return new Response(method === "HEAD" ? null : new Uint8Array(cached.bytes), { status: 200, headers });
 }
 
 const DEFAULT_CONFIGURED_HOST = (() => {
@@ -340,7 +343,7 @@ export function createNodeRequestHandler(
 
       const { ctx, flushTasks } = makeExecutionContext();
 
-      const factory3dResp = tryServeFactory3dNodeAsset(reqUrl, method);
+      const factory3dResp = tryServeFactory3dNodeAsset(reqUrl, method, undefined, headers.get("if-none-match"));
       if (factory3dResp) {
         await sendWebResponse(req, res, factory3dResp);
         return;
